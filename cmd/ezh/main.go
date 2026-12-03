@@ -20,13 +20,13 @@ var planned = map[string]string{
 	"ls":      "M1",
 	"kill":    "M1",
 	"serve":   "M1",
-	"lsp":     "M3",
-	"mcp":     "M5",
-	"agent":   "M5",
-	"plugin":  "M7",
-	"grammar": "M2",
 	"doctor":  "M1",
 	"clean":   "M1",
+	"mcp":     "M2",
+	"agent":   "M2",
+	"grammar": "M3",
+	"lsp":     "M4",
+	"plugin":  "M7",
 }
 
 func main() {
