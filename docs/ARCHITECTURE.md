@@ -107,7 +107,7 @@ internal/
 
 1. **IDE как MCP-сервер.** `ezh mcp --session myproj` — stdio-мост к сокету сессии. Его добавляют в Claude Code, Codex и другие MCP-совместимые агенты, и они получают инструменты IDE (см. 4.2). Агент работает в своём терминале или в панели IDE, а редактирует через IDE.
 2. **IDE как ACP-клиент** (Agent Client Protocol, открытый протокол «редактор ↔ агент»). IDE сама запускает агента, показывает чат в tool window, стримит его план и диффы и спрашивает разрешения на действия.
-3. **Агент в PTY-панели.** Встроенный терминал, в котором просто запущен `claude` / `codex` / `aider`. Панель живёт в сервере, поэтому агент продолжает работать после detach. Переменная `EZH_SESSION` в окружении позволяет агенту найти сокет без настройки.
+3. **Агент в PTY-панели.** Встроенный терминал, в котором просто запущен `claude`, `kimi`, `opencode`, `pi`, `codex` или `aider`. Панель живёт в сервере, поэтому агент продолжает работать после detach. Переменная `EZH_SESSION` в окружении позволяет агенту найти сокет без настройки. Для Kimi Code CLI, OpenCode CLI и Pi отдельный протокол не нужен: они запускаются как обычные команды и получают тот же Core API через `ezh mcp`.
 
 ### 4.2 Инструменты Core API для агентов
 
@@ -325,7 +325,7 @@ ezh ls                     # сессии, клиенты, агенты, ста�
 ezh kill <session>
 ezh serve --headless [path]
 ezh mcp --session <s>      # stdio MCP-мост для агентов
-ezh agent run [--worktree X] [--mode propose|direct] -- claude ...
+ezh agent run [--worktree X] [--mode propose|direct] -- claude ...   # или kimi, opencode, pi, codex
 ezh plugin add|rm|update|sync|list
 ezh grammar fetch <lang>
 ezh lsp install <name>
@@ -356,11 +356,11 @@ ezh mcp config             # напечатать MCP-сниппет для аг
 |---|---|---|
 | **M0** Ядро | ✅ буфер (piece table); ✅ ядро на выделениях + раскладки vim/select; ✅ открытие и атомарное сохранение, regex-подсветка, мышь, `[editor]` в config.toml; ✅ **перечитывание файлов, изменённых снаружи** (fsnotify на папку, переживает rename; чистый буфер перечитывается одним undo-шагом с автором «диск», при несохранённых правках — конфликт: `:e!` взять с диска, `:w!` оставить своё; дифф — вместе с diff review в M2) | Комфортно править один файл, даже когда Claude Code параллельно правит его на диске |
 | **M1** Клиент–сервер | ✅ Unix-сокет и JSON-RPC 2.0 с версией протокола; ✅ attach/detach (`Ctrl-q d`, `:detach`), несколько клиентов; ✅ `ezh ls`, `attach`, `kill`, `serve --headless`, `doctor`, `clean`; ✅ базовый Core API (`buffer.list/read/edit/save`, `ui.reveal`, `events.subscribe`, события `buffer.changed`/`buffer.saved`); ✅ файл на диске сторожит сервер | Закрыл терминал, открыл — всё на месте |
-| **M2** Claude | IDE-протокол Claude Code (раздел 4.1, п. 0): выделение как контекст, правки Claude — ревью-диффом в ezh, открытые файлы и несохранённые изменения; авторство и отдельный undo для агента; PTY-панель для `claude`; `ezh mcp` | **Бутстрап:** ezh разрабатывается в ezh вместе с Claude Code |
+| **M2** Claude | IDE-протокол Claude Code (раздел 4.1, п. 0): выделение как контекст, правки Claude — ревью-диффом в ezh, открытые файлы и несохранённые изменения; авторство и отдельный undo для агента; PTY-панель для `claude` (тем же путём запускаются `kimi`, `opencode`, `pi`); `ezh mcp` | **Бутстрап:** ezh разрабатывается в ezh вместе с Claude Code |
 | **M3** IDE-оболочка | Дерево проекта, вкладки, сплиты, Search Everywhere, Find Action, контекстные меню, tree-sitter | Навигация по проекту без внешних инструментов |
 | **M4** LSP | Diagnostics (сразу отдаются и Claude), completion, goto, rename, code actions | Комфортная работа на Go/TS/Rust |
 | **M5** Git | Gutter, hunks, commit-окно, blame, log | Ежедневная работа с git без выхода |
-| **M6** Агенты II | Политики прав, changeset-ревью для любых MCP-агентов, ACP-клиент с чат-окном, worktree-изоляция, уведомления, очередь вопросов, TaskRunner | Несколько агентов параллельно в разных worktree |
+| **M6** Агенты II | Политики прав, changeset-ревью для любых MCP-агентов, ACP-клиент с чат-окном, worktree-изоляция, уведомления, очередь вопросов, TaskRunner; нормальная интеграция Kimi Code CLI, OpenCode CLI и Pi: автозапуск в PTY-панели, `EZH_SESSION`, статусы в `ezh ls` и журнал действий | Несколько агентов параллельно в разных worktree |
 | **M7** Плагины | Установка из git, lock, Lua API, process-плагины | Сторонний плагин ставится одной командой |
 | позже | DAP-отладчик, merge-tool, удалённые сессии по SSH, WASM-плагины | |
 
