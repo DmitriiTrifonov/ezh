@@ -9,5 +9,6 @@
   - No allocations per frame in the render path.
   - CGO stays off until tree-sitter lands (M2), and then only behind a build tag (`notreesitter` = pure-Go build).
   - Size budget: binary <= 15 MB stripped (`make size`).
-- Keymaps: every editing behaviour gets a scenario test (start text + keys → expected text) that runs under both `vim` and `select` keymaps.
+- Editing: `internal/edit` is the keymap-independent core (selections in the inclusive Kakoune model, motions, text objects, registers, undo via buffer snapshots). `internal/vim` only translates keys into calls to it.
+- Keymaps: every editing behaviour gets a scenario in `internal/vim/scenario_test.go` (start text + keys → expected text, with `|` for a cursor and `«»` for a selection) that runs under both `vim` and `select`. `TestRandomKeys` must stay green: it feeds random keys, checks for panics and selection invariants, and prints a minimized reproducer when it fails.
 - Before finishing: `make check` and `gofmt -l .` must be clean.

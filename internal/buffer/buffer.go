@@ -124,6 +124,17 @@ func (b *Buffer) ApplyAt(version uint64, author Author, edits ...Edit) (uint64, 
 	return b.Apply(author, edits...)
 }
 
+// Restore makes the buffer's content equal to a snapshot taken from this
+// same buffer earlier (undo/redo). Text added since stays in the add buffer,
+// so restoring is O(1). It counts as a change and bumps the version.
+func (b *Buffer) Restore(s Snapshot) {
+	if len(s.st.add) > len(b.st.add) || len(s.st.orig) != len(b.st.orig) {
+		panic("buffer: Restore with a snapshot of another buffer")
+	}
+	b.root = s.root
+	b.version++
+}
+
 // Insert is a convenience for a single insertion.
 func (b *Buffer) Insert(off int, text []byte, author Author) error {
 	_, err := b.Apply(author, Edit{Start: off, End: off, Text: text})
