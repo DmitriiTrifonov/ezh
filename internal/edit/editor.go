@@ -68,6 +68,10 @@ func (e *Editor) Text() Text { return e.buf.Snapshot() }
 // Sels returns a copy of the selections, sorted by position.
 func (e *Editor) Sels() []Range { return slices.Clone(e.sels) }
 
+// AppendSels appends the selections to dst (no allocation when dst has
+// room): the render path uses it every frame.
+func (e *Editor) AppendSels(dst []Range) []Range { return append(dst, e.sels...) }
+
 // SetSels replaces the selections; they are sorted and overlapping ones are
 // merged. An empty list leaves the selections unchanged.
 func (e *Editor) SetSels(sels []Range) {
@@ -325,6 +329,44 @@ func (e *Editor) deleteAtPoints(spans []Span) {
 		sels[i] = Cursor(p)
 	}
 	e.SetSels(sels)
+}
+
+// ApplyExternal applies edits that did not come from this editor's keys
+// (the file changed on disk, later an agent) as one undo step. edits must be
+// sorted and non-overlapping, as for buffer.Apply. Selections keep their
+// place: a position after an edit shifts with it, a position inside a
+// replaced region moves to the region's start.
+func (e *Editor) ApplyExternal(author buffer.Author, edits ...buffer.Edit) error {
+	if len(edits) == 0 {
+		return nil
+	}
+	mapPos := func(p int) int {
+		delta := 0
+		for _, ed := range edits {
+			switch {
+			case p < ed.Start:
+				return p + delta
+			case p < ed.End:
+				return ed.Start + delta
+			}
+			delta += len(ed.Text) - (ed.End - ed.Start)
+		}
+		return p + delta
+	}
+	e.End()
+	e.Begin()
+	if _, err := e.buf.Apply(author, edits...); err != nil {
+		e.open = false // nothing changed: no undo step
+		return err
+	}
+	e.dirty = true
+	e.End()
+	sels := make([]Range, len(e.sels))
+	for i, r := range e.sels {
+		sels[i] = Range{Anchor: mapPos(r.Anchor), Head: mapPos(r.Head), Goal: -1}
+	}
+	e.SetSels(sels)
+	return nil
 }
 
 // replace swaps every span for the matching text (nil texts: delete) in one

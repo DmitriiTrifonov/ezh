@@ -1,0 +1,57 @@
+package ui
+
+// CursorShape is how the terminal cursor is drawn.
+type CursorShape uint8
+
+const (
+	CursorHidden CursorShape = iota
+	CursorBlock
+	CursorBar
+)
+
+// Cursor is where the terminal cursor goes after a frame.
+type Cursor struct {
+	X, Y  int
+	Shape CursorShape
+}
+
+// Theme is the set of styles the core paints with. Text uses the terminal's
+// own colors so ezh fits light and dark terminals; accents use the 256-color
+// palette, which every terminal ezh targets supports.
+type Theme struct {
+	Text, Gutter, GutterCur, Tilde  Style
+	Selection, Cursor               Style
+	Status, StatusDim               Style
+	ModeNormal, ModeInsert, ModeSel Style
+	Message, Error                  Style
+	// Syntax is indexed by syntax.Kind.
+	Syntax [8]Style
+}
+
+// DefaultTheme returns the built-in theme.
+func DefaultTheme() Theme {
+	t := Theme{
+		Gutter:     Style{Fg: Palette(240)},
+		GutterCur:  Style{Fg: Palette(250), Attr: Bold},
+		Tilde:      Style{Fg: Palette(238)},
+		Selection:  Style{Bg: Palette(238)},
+		Cursor:     Style{Attr: Reverse},
+		Status:     Style{Fg: Palette(252), Bg: Palette(236)},
+		StatusDim:  Style{Fg: Palette(245), Bg: Palette(236)},
+		ModeNormal: Style{Fg: Palette(235), Bg: Palette(110), Attr: Bold},
+		ModeInsert: Style{Fg: Palette(235), Bg: Palette(107), Attr: Bold},
+		ModeSel:    Style{Fg: Palette(235), Bg: Palette(173), Attr: Bold},
+		Error:      Style{Fg: Palette(167), Attr: Bold},
+	}
+	t.Syntax = [8]Style{
+		{},                               // plain
+		{Fg: Palette(244), Attr: Italic}, // comment
+		{Fg: Palette(107)},               // string
+		{Fg: Palette(173)},               // number
+		{Fg: Palette(140)},               // keyword
+		{Fg: Palette(73)},                // type
+		{Fg: Palette(173)},               // constant
+		{Fg: Palette(110)},               // function
+	}
+	return t
+}

@@ -13,6 +13,16 @@ type Vim struct {
 
 func (v *Vim) Name() string { return "vim" }
 
+func (v *Vim) EnterSelection() {
+	v.pending = nil
+	for _, r := range v.ed.Sels() {
+		if !r.Collapsed() {
+			v.mode = Visual
+			return
+		}
+	}
+}
+
 type vimCmd struct {
 	reg    rune
 	count  int

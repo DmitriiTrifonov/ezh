@@ -15,6 +15,11 @@ type Select struct {
 
 func (k *Select) Name() string { return "select" }
 
+func (k *Select) EnterSelection() {
+	k.pending = nil
+	k.lineSel = false
+}
+
 type selCmd struct {
 	reg   rune
 	count int

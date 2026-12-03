@@ -1,0 +1,182 @@
+package client
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+
+	"github.com/DmitriiTrifonov/ezh/internal/config"
+	"github.com/DmitriiTrifonov/ezh/internal/core"
+	"github.com/DmitriiTrifonov/ezh/internal/vim"
+)
+
+func TestKeyName(t *testing.T) {
+	for _, tc := range []struct {
+		ev   *tcell.EventKey
+		want string
+	}{
+		{tcell.NewEventKey(tcell.KeyRune, 'x', 0), "x"},
+		{tcell.NewEventKey(tcell.KeyRune, 'ж', 0), "ж"},
+		{tcell.NewEventKey(tcell.KeyRune, ' ', 0), " "},
+		{tcell.NewEventKey(tcell.KeyRune, ';', tcell.ModAlt), "<A-;>"},
+		{tcell.NewEventKey(tcell.KeyRune, 0x12, 0), "<C-r>"}, // raw control code
+		{tcell.NewEventKey(tcell.KeyCtrlS, 0, tcell.ModCtrl), "<C-s>"},
+		{tcell.NewEventKey(tcell.KeyRune, 'r', tcell.ModCtrl), "<C-r>"},
+		{tcell.NewEventKey(tcell.KeyEsc, 0, 0), "<Esc>"},
+		{tcell.NewEventKey(tcell.KeyEnter, 0, 0), "<CR>"},
+		{tcell.NewEventKey(tcell.KeyBackspace2, 0, 0), "<BS>"},
+		{tcell.NewEventKey(tcell.KeyBackspace, 0, 0), "<BS>"},
+		{tcell.NewEventKey(tcell.KeyTab, 0, 0), "<Tab>"},
+		{tcell.NewEventKey(tcell.KeyLeft, 0, 0), "<Left>"},
+		{tcell.NewEventKey(tcell.KeyPgDn, 0, 0), "<PgDn>"},
+		{tcell.NewEventKey(tcell.KeyF5, 0, 0), ""},
+	} {
+		if got := keyName(tc.ev); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.ev.Name(), got, tc.want)
+		}
+	}
+}
+
+func TestMouseTranslate(t *testing.T) {
+	var s mouseState
+	ev := func(x, y int, b tcell.ButtonMask) *tcell.EventMouse { return tcell.NewEventMouse(x, y, b, 0) }
+	steps := []struct {
+		ev   *tcell.EventMouse
+		want core.MouseAction
+		ok   bool
+	}{
+		{ev(1, 1, tcell.Button1), core.Press, true},
+		{ev(1, 1, tcell.Button1), 0, false}, // no movement
+		{ev(2, 1, tcell.Button1), core.Drag, true},
+		{ev(2, 1, tcell.ButtonNone), core.Release, true},
+		{ev(2, 1, tcell.ButtonNone), 0, false},
+		{ev(2, 1, tcell.WheelDown), core.WheelDown, true},
+		{ev(2, 1, tcell.Button3), 0, false}, // right button: unused
+	}
+	for i, st := range steps {
+		m, ok := s.translate(st.ev)
+		if ok != st.ok || (ok && m.Action != st.want) {
+			t.Errorf("step %d: got %v %v, want %v %v", i, m.Action, ok, st.want, st.ok)
+		}
+	}
+}
+
+// session runs the real client loop on a simulated screen.
+type session struct {
+	t    *testing.T
+	scr  tcell.SimulationScreen
+	done chan error
+	path string
+}
+
+func start(t *testing.T, content string) *session {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := core.New(config.Default().Editor, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scr := tcell.NewSimulationScreen("UTF-8")
+	s := &session{t: t, scr: scr, done: make(chan error, 1), path: path}
+	go func() { s.done <- run(scr, c, Options{Mouse: true}) }()
+	s.waitFor("NORMAL")
+	return s
+}
+
+func (s *session) screen() string {
+	cells, w, _ := s.scr.GetContents()
+	var b strings.Builder
+	for i, c := range cells {
+		if i > 0 && i%w == 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(string(c.Runes))
+	}
+	return b.String()
+}
+
+func (s *session) waitFor(text string) {
+	s.t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(s.screen(), text) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.t.Fatalf("screen never showed %q:\n%s", text, s.screen())
+}
+
+// typeKeys injects keys in the keymaps' notation. (InjectKeyBytes loops
+// forever on control bytes in tcell v2.13.10, so keys go in one by one.)
+func (s *session) typeKeys(keys string) {
+	special := map[string]tcell.Key{"<Esc>": tcell.KeyEsc, "<CR>": tcell.KeyEnter, "<BS>": tcell.KeyBackspace2}
+	for _, k := range vim.Keys(keys) {
+		if sk, ok := special[k]; ok {
+			s.scr.InjectKey(sk, 0, 0)
+			continue
+		}
+		for _, r := range k {
+			s.scr.InjectKey(tcell.KeyRune, r, 0)
+		}
+	}
+}
+
+func (s *session) wait() {
+	s.t.Helper()
+	select {
+	case err := <-s.done:
+		if err != nil {
+			s.t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		s.t.Fatalf("editor did not quit:\n%s", s.screen())
+	}
+}
+
+func TestSessionEditAndSave(t *testing.T) {
+	s := start(t, "hello\n")
+	s.typeKeys("Aworld<Esc>")
+	s.waitFor("helloworld")
+	s.typeKeys(":wq<CR>")
+	s.wait()
+	if b, _ := os.ReadFile(s.path); string(b) != "helloworld\n" {
+		t.Fatalf("file %q", b)
+	}
+}
+
+func TestSessionReloadsExternalChange(t *testing.T) {
+	s := start(t, "before\n")
+	// An agent rewrites the file the way Claude Code does: new file, rename.
+	tmp := s.path + ".tmp"
+	os.WriteFile(tmp, []byte("after an agent edit\n"), 0o644)
+	if err := os.Rename(tmp, s.path); err != nil {
+		t.Fatal(err)
+	}
+	s.waitFor("after an agent edit")
+	s.waitFor("reloaded")
+	// The watch survives the rename: a second change is seen too.
+	os.WriteFile(s.path, []byte("second change\n"), 0o644)
+	s.waitFor("second change")
+	s.typeKeys(":q<CR>")
+	s.wait()
+}
+
+func TestSessionMouse(t *testing.T) {
+	s := start(t, "one two three\n")
+	s.scr.InjectMouse(4+4, 0, tcell.Button1, 0) // "t" of two
+	s.scr.InjectMouse(4+4, 0, tcell.ButtonNone, 0)
+	s.waitFor("1:5")
+	s.typeKeys("dw:wq<CR>")
+	s.wait()
+	if b, _ := os.ReadFile(s.path); string(b) != "one three\n" {
+		t.Fatalf("file %q", b)
+	}
+}

@@ -132,6 +132,7 @@ var scenarios = []scenario{
 	{name: "open line", in: "|a\nb", vim: "ox<Esc>", sel: "ox<Esc>", want: "a\n|x\nb"},
 	{name: "open line above", in: "a\n|b", vim: "Ox<Esc>", sel: "Ox<Esc>", want: "a\n|x\nb"},
 	{name: "backspace", in: "ab|c", vim: "i<BS><BS>X<Esc>", sel: "i<BS><BS>X<Esc>", want: "|Xc"},
+	{name: "arrows in insert", in: "|ab\ncd", vim: "a<Right>X<Down><BS><Esc>", sel: "a<Right>X<Down><BS><Esc>", want: "abX\n|c"},
 	{name: "insert into empty", in: "|", vim: "ihello<Esc>", sel: "ihello<Esc>", want: "hell|o"},
 	{name: "sticky column", in: "abc|d\nx\nabcd", vim: "jj", sel: "jj", want: "abcd\nx\nabc|d"},
 	{name: "multi-cursor insert", in: "|ab\ncd", sel: "CIx<Esc>", want: "|xab\n|xcd"},

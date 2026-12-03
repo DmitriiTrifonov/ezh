@@ -37,6 +37,13 @@ type Keymap interface {
 	Name() string
 	Mode() Mode
 	Feed(key string)
+	// Pending reports a half-typed command (d, 2, "a, f …): the next key
+	// belongs to it.
+	Pending() bool
+	// EnterSelection is called after something other than keys (the mouse)
+	// set non-collapsed selections: vim enters Visual mode, select keeps
+	// them as they are.
+	EnterSelection()
 }
 
 // New returns the keymap called name ("vim" or "select") driving ed.
@@ -136,6 +143,8 @@ type common struct {
 
 func (c *common) Mode() Mode { return c.mode }
 
+func (c *common) Pending() bool { return len(c.pending) > 0 }
+
 // record must be called with every key before it is handled.
 func (c *common) record(key string) {
 	if c.replaying {
@@ -219,6 +228,33 @@ func (c *common) insertKey(key string) {
 		ed.DeleteForward()
 	case "<CR>":
 		ed.InsertText("\n")
+	case "<Left>", "<Right>", "<Up>", "<Down>", "<Home>", "<End>":
+		ed.Map(func(s edit.Text, r edit.Range) edit.Range {
+			p, goal := r.Head, -1
+			switch key {
+			case "<Left>":
+				if p > edit.LineStart(s, p) {
+					p = edit.Prev(s, p)
+				}
+			case "<Right>":
+				if p < edit.LineEnd(s, p) {
+					p = edit.Next(s, p)
+				}
+			case "<Up>", "<Down>":
+				n := 1
+				if key == "<Up>" {
+					n = -1
+				}
+				p, goal = edit.Vertical(s, p, n, r.Goal)
+			case "<Home>":
+				p = edit.LineStart(s, p)
+			case "<End>":
+				p = edit.LineEnd(s, p)
+			}
+			nr := edit.Cursor(p)
+			nr.Goal = goal
+			return nr
+		})
 	default:
 		if r := keyRune(key); r != 0 {
 			ed.InsertText(string(r))

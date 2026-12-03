@@ -1,0 +1,490 @@
+// Package core owns editor state (buffers, windows, commands, events). All
+// of it belongs to one goroutine (docs/ARCHITECTURE.md, section 13): the
+// client calls Key, Mouse, DiskChanged and Render from its event loop, and
+// in M1 the server's core loop does the same for every attached client.
+//
+// M0 has one document in one window; the command line understands :w, :q,
+// :wq, :x, :e, :keys and :<line>.
+package core
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/DmitriiTrifonov/ezh/internal/config"
+	"github.com/DmitriiTrifonov/ezh/internal/edit"
+	"github.com/DmitriiTrifonov/ezh/internal/ui"
+	"github.com/DmitriiTrifonov/ezh/internal/vim"
+)
+
+// Core is the editor state.
+type Core struct {
+	cfg   config.Editor
+	theme ui.Theme
+	doc   *Doc
+	km    vim.Keymap
+
+	w, h      int // screen size
+	top, left int // first visible line, first visible display column
+
+	cmd    []rune // the : command being typed
+	inCmd  bool
+	msg    string
+	msgErr bool
+	quit   bool
+
+	pasting bool
+	paste   []rune
+
+	press struct {
+		down   bool
+		pos    int
+		x, y   int
+		at     time.Time
+		clicks int
+	}
+	now func() time.Time
+
+	// Reused by every frame so rendering does not allocate.
+	line []byte
+	sels []edit.Range
+	num  []byte
+}
+
+// New opens path ("" for a scratch buffer) with the given settings.
+func New(cfg config.Editor, path string) (*Core, error) {
+	c := &Core{cfg: cfg, theme: ui.DefaultTheme(), now: time.Now, w: 80, h: 24}
+	if err := c.open(path); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *Core) open(path string) error {
+	d, isNew, err := openDoc(path)
+	if err != nil {
+		return err
+	}
+	km, err := vim.New(c.cfg.Keys, d.ed)
+	if err != nil {
+		return err
+	}
+	c.doc, c.km, c.top, c.left = d, km, 0, 0
+	if isNew {
+		c.info(fmt.Sprintf("%q [new file]", d.short()))
+	}
+	return nil
+}
+
+// Quit reports that the editor should exit.
+func (c *Core) Quit() bool { return c.quit }
+
+// WatchPath is the file whose changes on disk the client should report with
+// DiskChanged ("" for none).
+func (c *Core) WatchPath() string { return c.doc.Path }
+
+// Doc returns the open document.
+func (c *Core) Doc() *Doc { return c.doc }
+
+// Mode returns the keymap mode.
+func (c *Core) Mode() vim.Mode { return c.km.Mode() }
+
+// Message returns the current message and whether it is an error.
+func (c *Core) Message() (string, bool) { return c.msg, c.msgErr }
+
+// Warn shows a problem the client ran into (no file watcher, …).
+func (c *Core) Warn(s string) { c.fail(s) }
+
+// Title is the terminal window title.
+func (c *Core) Title() string {
+	name := c.doc.Name
+	if name == "" {
+		name = "[scratch]"
+	}
+	if c.doc.Dirty() {
+		return "ezh — " + name + " [+]"
+	}
+	return "ezh — " + name
+}
+
+func (c *Core) info(s string)   { c.msg, c.msgErr = s, false }
+func (c *Core) fail(s string)   { c.msg, c.msgErr = s, true }
+func (c *Core) textRows() int   { return max(c.h-2, 1) }
+func (c *Core) text() edit.Text { return c.doc.ed.Text() }
+
+// Resize sets the screen size.
+func (c *Core) Resize(w, h int) {
+	c.w, c.h = max(w, 1), max(h, 1)
+	c.follow()
+}
+
+// Key handles one key in the keymaps' notation ("x", "<Esc>", "<C-r>").
+func (c *Core) Key(k string) {
+	if c.pasting {
+		if r := keyText(k); r != 0 {
+			c.paste = append(c.paste, r)
+		}
+		return
+	}
+	c.msg = ""
+	if c.inCmd {
+		c.cmdKey(k)
+		return
+	}
+	insert := c.km.Mode() == vim.Insert
+	switch k {
+	case "<C-s>":
+		c.exec("w")
+		return
+	case "<C-q>":
+		c.exec("q")
+		return
+	case "<PgDn>", "<PgUp>":
+		c.page(k == "<PgDn>", c.textRows()-2)
+		return
+	case "<C-d>", "<C-u>", "<C-f>", "<C-b>":
+		if !insert {
+			n := c.textRows() / 2
+			if k == "<C-f>" || k == "<C-b>" {
+				n = c.textRows() - 2
+			}
+			c.page(k == "<C-d>" || k == "<C-f>", n)
+			return
+		}
+	case "<C-c>":
+		if !insert && !c.km.Pending() && c.km.Mode() == vim.Normal {
+			c.info("type :q to quit, :q! to discard changes")
+			return
+		}
+		k = "<Esc>"
+	}
+	if k == ":" && c.km.Mode() == vim.Normal && !c.km.Pending() {
+		c.inCmd, c.cmd = true, c.cmd[:0]
+		return
+	}
+	c.km.Feed(k)
+	c.follow()
+}
+
+// keyText is the character a key inserts, or 0.
+func keyText(k string) rune {
+	switch k {
+	case "<CR>":
+		return '\n'
+	case "<Tab>":
+		return '\t'
+	case "<Space>":
+		return ' '
+	case "<lt>":
+		return '<'
+	}
+	if r := []rune(k); len(r) == 1 {
+		return r[0]
+	}
+	return 0
+}
+
+// Paste brackets a terminal paste: keys between Paste(true) and Paste(false)
+// are inserted as text before the cursor in one undo step, whatever the
+// mode, instead of being run as commands.
+func (c *Core) Paste(start bool) {
+	if start {
+		c.pasting, c.paste = true, c.paste[:0]
+		return
+	}
+	c.pasting = false
+	if len(c.paste) == 0 {
+		return
+	}
+	text := string(c.paste)
+	if c.inCmd {
+		c.cmd = append(c.cmd, []rune(strings.ReplaceAll(text, "\n", " "))...)
+		return
+	}
+	ed := c.doc.ed
+	if c.km.Mode() == vim.Insert {
+		ed.InsertText(text)
+	} else {
+		ed.Begin()
+		ed.Map(func(_ edit.Text, r edit.Range) edit.Range { return edit.Cursor(r.Lo()) })
+		ed.InsertText(text)
+		ed.ClampNormal()
+		ed.End()
+	}
+	c.follow()
+}
+
+// page moves the cursor and the view by n lines.
+func (c *Core) page(down bool, n int) {
+	n = max(n, 1)
+	if !down {
+		n = -n
+	}
+	s := c.text()
+	c.top = min(max(c.top+n, 0), edit.LastLine(s))
+	c.doc.ed.Map(func(s edit.Text, r edit.Range) edit.Range {
+		p, goal := edit.Vertical(s, r.Head, n, r.Goal)
+		if c.km.Mode() != vim.Insert {
+			p = edit.ClampNormal(s, p)
+		}
+		nr := edit.Cursor(p)
+		nr.Goal = goal
+		return nr
+	})
+	c.follow()
+}
+
+// primary is the selection the terminal cursor and the status line follow:
+// the last one, which is also the newest one added with C.
+func (c *Core) primary() edit.Range {
+	c.sels = c.doc.ed.AppendSels(c.sels[:0])
+	return c.sels[len(c.sels)-1]
+}
+
+// follow scrolls so the primary cursor is visible with scroll_off lines
+// around it.
+func (c *Core) follow() {
+	s := c.text()
+	head := c.primary().Head
+	line := edit.LineOf(s, head)
+	rows := c.textRows()
+	so := min(c.cfg.ScrollOff, (rows-1)/2)
+	if line < c.top+so {
+		c.top = max(line-so, 0)
+	}
+	if line > c.top+rows-1-so {
+		c.top = line - (rows - 1 - so)
+	}
+	col := c.displayCol(s, head)
+	if tw := c.w - c.gutterWidth(s); tw > 0 {
+		if col < c.left {
+			c.left = col
+		}
+		if col >= c.left+tw {
+			c.left = col - tw + 1
+		}
+	}
+}
+
+// loadLine copies line into c.line and returns its start offset.
+func (c *Core) loadLine(s edit.Text, line int) int {
+	start, _ := s.LineStart(line)
+	end, _ := s.LineEnd(line)
+	c.line = c.line[:0]
+	s.Chunks(start, end, func(_ int, data []byte) bool {
+		c.line = append(c.line, data...)
+		return true
+	})
+	return start
+}
+
+// displayCol is the display column of off within its line.
+func (c *Core) displayCol(s edit.Text, off int) int {
+	line := edit.LineOf(s, off)
+	start := c.loadLine(s, line)
+	col := 0
+	for i := 0; i < len(c.line) && start+i < off; {
+		r, n := utf8.DecodeRune(c.line[i:])
+		_, w := ui.Glyph(r, col, c.cfg.TabWidth)
+		col += w
+		i += n
+	}
+	return col
+}
+
+// DiskChanged is called by the client when the open file changed on disk.
+// A clean buffer reloads (one undo step, so u brings back the old text); a
+// buffer with unsaved edits keeps them and marks the conflict.
+func (c *Core) DiskChanged() {
+	d := c.doc
+	if d.Path == "" {
+		return
+	}
+	data, err := os.ReadFile(d.Path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if !d.gone {
+			d.gone = true
+			c.fail(fmt.Sprintf("%q was deleted on disk; :w writes it again", d.short()))
+		}
+		return
+	case err != nil:
+		c.fail(fmt.Sprintf("%q changed on disk but cannot be read: %v", d.short(), err))
+		return
+	}
+	if bytes.Equal(data, d.buf.Snapshot().Bytes()) {
+		d.saved, d.conflict, d.gone = d.buf.Version(), false, false
+		return
+	}
+	if d.Dirty() {
+		if !d.conflict {
+			d.conflict = true
+			c.fail(fmt.Sprintf("%q changed on disk and you have unsaved edits: :e! loads the disk version, :w! keeps yours", d.short()))
+		}
+		return
+	}
+	if err := d.reload(data); err != nil {
+		c.fail("reload: " + err.Error())
+		return
+	}
+	if c.km.Mode() != vim.Insert {
+		d.ed.ClampNormal()
+	}
+	c.info(fmt.Sprintf("%q reloaded: it changed on disk (u undoes)", d.short()))
+	c.follow()
+}
+
+// cmdKey edits the : command line.
+func (c *Core) cmdKey(k string) {
+	switch k {
+	case "<Esc>", "<C-c>":
+		c.inCmd = false
+	case "<CR>":
+		c.inCmd = false
+		c.exec(string(c.cmd))
+	case "<BS>":
+		if len(c.cmd) == 0 {
+			c.inCmd = false
+		} else {
+			c.cmd = c.cmd[:len(c.cmd)-1]
+		}
+	case "<C-u>":
+		c.cmd = c.cmd[:0]
+	default:
+		if r := keyText(k); r != 0 && r != '\n' {
+			c.cmd = append(c.cmd, r)
+		}
+	}
+}
+
+// exec runs a : command.
+func (c *Core) exec(line string) {
+	f := strings.Fields(line)
+	if len(f) == 0 {
+		return
+	}
+	name, arg := f[0], strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), f[0]))
+	bang := strings.HasSuffix(name, "!")
+	name = strings.TrimSuffix(name, "!")
+	d := c.doc
+	switch name {
+	case "w", "write":
+		c.write(arg, bang)
+	case "q", "quit":
+		if d.Dirty() && !bang {
+			c.fail("unsaved changes: :w saves, :q! discards them")
+			return
+		}
+		c.quit = true
+	case "wq", "x", "exit":
+		if name == "wq" || d.Dirty() || arg != "" {
+			if !c.write(arg, bang) {
+				return
+			}
+		}
+		c.quit = true
+	case "e", "edit":
+		c.edit(arg, bang)
+	case "keys":
+		if arg == "" {
+			c.info("keys = " + c.km.Name())
+			return
+		}
+		km, err := vim.New(arg, d.ed)
+		if err != nil {
+			c.fail(err.Error())
+			return
+		}
+		d.ed.ClampNormal()
+		c.km, c.cfg.Keys = km, arg
+		c.info("keys = " + arg)
+	default:
+		if n, err := strconv.Atoi(name); err == nil {
+			s := c.text()
+			d.ed.SetSels([]edit.Range{edit.Cursor(edit.GotoLine(s, n-1))})
+			c.km.Feed("<Esc>")
+			c.follow()
+			return
+		}
+		c.fail(fmt.Sprintf("unknown command :%s", name))
+	}
+}
+
+func (c *Core) write(arg string, bang bool) bool {
+	d := c.doc
+	if arg != "" {
+		abs, err := filepath.Abs(arg)
+		if err != nil {
+			c.fail(err.Error())
+			return false
+		}
+		if abs != d.Path {
+			if _, err := os.Stat(abs); err == nil && !bang {
+				c.fail(fmt.Sprintf("%q exists: :w! %s overwrites it", arg, arg))
+				return false
+			}
+			d.setPath(abs)
+			d.conflict, d.gone = false, false
+		}
+	}
+	if d.Path == "" {
+		c.fail("no file name: :w <path>")
+		return false
+	}
+	if d.conflict && !bang {
+		c.fail(fmt.Sprintf("%q changed on disk since it was loaded: :w! overwrites it, :e! loads it", d.short()))
+		return false
+	}
+	n, err := d.save()
+	if err != nil {
+		c.fail("write: " + err.Error())
+		return false
+	}
+	c.info(fmt.Sprintf("%q %dL, %dB written", d.short(), d.buf.Snapshot().LineCount(), n))
+	return true
+}
+
+func (c *Core) edit(arg string, bang bool) {
+	d := c.doc
+	if arg == "" || filepath.Clean(arg) == d.Name || arg == d.Path {
+		if d.Path == "" {
+			c.fail("no file name: :e <path>")
+			return
+		}
+		if d.Dirty() && !bang {
+			c.fail("unsaved changes: :e! discards them and loads the file")
+			return
+		}
+		data, err := os.ReadFile(d.Path)
+		if err != nil {
+			c.fail(err.Error())
+			return
+		}
+		c.km.Feed("<Esc>")
+		if err := d.reload(data); err != nil {
+			c.fail(err.Error())
+			return
+		}
+		d.ed.ClampNormal()
+		c.info(fmt.Sprintf("%q loaded from disk (u undoes)", d.short()))
+		c.follow()
+		return
+	}
+	if d.Dirty() && !bang {
+		c.fail(fmt.Sprintf("unsaved changes in %q: :w first, or :e! %s to discard them", d.short(), arg))
+		return
+	}
+	if err := c.open(arg); err != nil {
+		c.fail(err.Error())
+		return
+	}
+	c.follow()
+}

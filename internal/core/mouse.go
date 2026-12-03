@@ -1,0 +1,147 @@
+package core
+
+import (
+	"time"
+	"unicode/utf8"
+
+	"github.com/DmitriiTrifonov/ezh/internal/edit"
+	"github.com/DmitriiTrifonov/ezh/internal/ui"
+	"github.com/DmitriiTrifonov/ezh/internal/vim"
+)
+
+// MouseAction is what the left button or the wheel did.
+type MouseAction uint8
+
+const (
+	Press MouseAction = iota
+	Drag
+	Release
+	WheelUp
+	WheelDown
+)
+
+// Mouse is a mouse event in screen cells.
+type Mouse struct {
+	X, Y   int
+	Action MouseAction
+}
+
+const (
+	multiClick  = 400 * time.Millisecond
+	wheelStep   = 3
+	maxClickRun = 3 // single, double (word), triple (line)
+)
+
+// Mouse handles a mouse event (docs/ARCHITECTURE.md, section 6): a click
+// puts the cursor, a double click selects a word, a triple click a line,
+// dragging selects (vim enters Visual mode), the wheel scrolls without
+// moving the cursor.
+func (c *Core) Mouse(m Mouse) {
+	if c.pasting {
+		return
+	}
+	switch m.Action {
+	case WheelUp, WheelDown:
+		n := wheelStep
+		if m.Action == WheelUp {
+			n = -n
+		}
+		c.top = min(max(c.top+n, 0), edit.LastLine(c.text()))
+		return
+	case Release:
+		c.press.down = false
+		return
+	}
+
+	if m.Action == Press && c.inCmd {
+		c.inCmd = false
+	}
+	pos, ok := c.hit(m.X, m.Y)
+	if !ok {
+		return
+	}
+	ed := c.doc.ed
+	s := c.text()
+
+	if m.Action == Drag {
+		if !c.press.down {
+			return
+		}
+		if c.km.Mode() == vim.Insert {
+			c.km.Feed("<Esc>")
+			s = c.text()
+		}
+		if m.Y >= c.textRows() { // dragging below the text scrolls
+			c.top = min(c.top+1, edit.LastLine(s))
+		}
+		anchor := edit.ClampNormal(s, c.press.pos)
+		ed.SetSels([]edit.Range{{Anchor: anchor, Head: edit.ClampNormal(s, pos), Goal: -1}})
+		c.km.EnterSelection()
+		c.follow()
+		return
+	}
+
+	// Press.
+	now := c.now()
+	if c.press.clicks > 0 && m.X == c.press.x && m.Y == c.press.y && now.Sub(c.press.at) < multiClick {
+		c.press.clicks = c.press.clicks%maxClickRun + 1
+	} else {
+		c.press.clicks = 1
+	}
+	c.press.down, c.press.pos, c.press.x, c.press.y, c.press.at = true, pos, m.X, m.Y, now
+
+	if c.km.Mode() == vim.Insert && c.press.clicks == 1 {
+		ed.SetSels([]edit.Range{edit.Cursor(pos)}) // stay in insert mode, like an IDE
+		return
+	}
+	if c.km.Pending() || c.km.Mode() != vim.Normal {
+		c.km.Feed("<Esc>") // leave insert or visual mode, drop a half-typed command
+		s = c.text()
+	}
+	switch c.press.clicks {
+	case 1:
+		ed.SetSels([]edit.Range{edit.Cursor(edit.ClampNormal(s, pos))})
+	case 2:
+		start, end, ok := edit.Object(s, pos, 'w', true)
+		if !ok || end <= start {
+			ed.SetSels([]edit.Range{edit.Cursor(edit.ClampNormal(s, pos))})
+			break
+		}
+		ed.SetSels([]edit.Range{{Anchor: start, Head: edit.Prev(s, end), Goal: -1}})
+		c.km.EnterSelection()
+	case 3:
+		sp := edit.LineSpan(s, pos, pos)
+		// The head may sit on the '\n': the whole line with its newline.
+		ed.SetSels([]edit.Range{{Anchor: sp.Start, Head: max(edit.Prev(s, sp.End), sp.Start), Goal: -1}})
+		c.km.EnterSelection()
+	}
+	c.follow()
+}
+
+// hit maps a screen cell to a text offset: past the end of a line is its
+// end, the gutter is the line start, below the text is the last line.
+func (c *Core) hit(x, y int) (int, bool) {
+	if y < 0 || x < 0 {
+		return 0, false
+	}
+	s := c.text()
+	y = min(y, c.textRows()-1)
+	line := min(c.top+y, edit.LastLine(s))
+	start := c.loadLine(s, line)
+	gw := c.gutterWidth(s)
+	if x < gw {
+		return start, true
+	}
+	target := c.left + x - gw
+	col := 0
+	for i := 0; i < len(c.line); {
+		r, n := utf8.DecodeRune(c.line[i:])
+		_, w := ui.Glyph(r, col, c.cfg.TabWidth)
+		if target < col+w {
+			return start + i, true
+		}
+		col += w
+		i += n
+	}
+	return start + len(c.line), true
+}

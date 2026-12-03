@@ -17,7 +17,7 @@ import (
 func TestRandomKeys(t *testing.T) {
 	pool := strings.Fields(`h j k l w W b B e E 0 ^ $ g G f t F T r x X D C s S Y
 		i a I A o O p P u U . v V d c y m % ; C 2 3 " ( ) " ' { } a b z ж
-		<Esc> <Esc> <Esc> <CR> <BS> <Del> <C-r> <A-;> <Space> <Left> <Down>`)
+		<Esc> <Esc> <Esc> <CR> <BS> <Del> <C-r> <A-;> <Space> <Left> <Down> <Up> <Home> <End>`)
 	texts := []string{"", "x", "\n", "foo bar\n\nbaz(qux, \"q\")\n", "жук  ёж\tend", "a\nb\nc"}
 
 	for _, km := range []string{"vim", "select"} {
