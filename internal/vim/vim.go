@@ -32,6 +32,7 @@ type vimCmd struct {
 	obj    bool   // text object
 	inner  bool
 	double bool // dd cc yy
+	repeat bool // ; or , repeating the last f/t/F/T
 }
 
 func (v *Vim) Feed(key string) {
@@ -60,11 +61,11 @@ var vimActions = map[string]bool{
 	"x": true, "X": true, "D": true, "C": true, "s": true, "S": true, "Y": true,
 	"i": true, "a": true, "I": true, "A": true, "o": true, "O": true,
 	"p": true, "P": true, "u": true, "<C-r>": true, ".": true, "r": true,
-	"v": true, "V": true, "<Esc>": true,
+	"v": true, "V": true, "<Esc>": true, "J": true, "~": true, "*": true, "#": true,
 }
 
 var visualActions = map[string]bool{
-	"<Esc>": true, "v": true, "V": true, "o": true, "x": true, "r": true,
+	"<Esc>": true, "v": true, "V": true, "o": true, "x": true, "r": true, "J": true, "~": true,
 }
 
 func (v *Vim) parse(keys []string) (vimCmd, status) {
@@ -91,7 +92,7 @@ func (v *Vim) parse(keys []string) (vimCmd, status) {
 	}
 	visual := v.mode == Visual || v.mode == VisualLine
 	k := keys[i]
-	if k == "d" || k == "c" || k == "y" {
+	if k == "d" || k == "c" || k == "y" || k == ">" || k == "<" {
 		c.op = k
 		i++
 		if visual {
@@ -124,6 +125,14 @@ func (v *Vim) parse(keys []string) (vimCmd, status) {
 		}
 		i++
 		k = "g" + keys[i]
+	}
+	if k == ";" || k == "," {
+		key, arg, ok := v.findRepeat(k)
+		if !ok {
+			return c, bad
+		}
+		c.key, c.arg, c.repeat = key, arg, true
+		return finish(i + 1)
 	}
 	if m, ok := motions[k]; ok && k != "gh" && k != "gs" && k != "gl" {
 		c.key = k
@@ -172,18 +181,34 @@ func (v *Vim) exec(c vimCmd) {
 			}
 			return edit.Range{Anchor: start, Head: edit.Prev(s, end), Goal: -1}
 		})
-	case motions[c.key].fn != nil:
+	case motions[c.key].valid():
 		v.move(c)
 	default:
 		v.action(c)
 	}
 }
 
+// target runs the motion of c from r.
+func (v *Vim) target(c vimCmd, key string, s edit.Text, r edit.Range, op bool) (int, int, bool) {
+	m := motions[key]
+	if m.arg && !c.repeat {
+		v.lastFind.key, v.lastFind.arg = key, c.arg
+	}
+	if c.repeat && (key == "t" || key == "T") {
+		// Repeating t from just before the character would find it again.
+		if key == "t" {
+			r.Head = edit.Next(s, r.Head)
+		} else {
+			r.Head = edit.Prev(s, r.Head)
+		}
+	}
+	return m.run(v.ed, s, r, c.count, c.arg, op)
+}
+
 func (v *Vim) move(c vimCmd) {
-	m := motions[c.key]
 	visual := v.mode != Normal
 	v.ed.Map(func(s edit.Text, r edit.Range) edit.Range {
-		pos, goal, ok := m.fn(s, r, c.count, c.arg, false)
+		pos, goal, ok := v.target(c, c.key, s, r, false)
 		if !ok {
 			return r
 		}
@@ -225,7 +250,7 @@ func (v *Vim) operator(c vimCmd) {
 				}
 			}
 			m := motions[key]
-			pos, _, ok := m.fn(s, r, c.count, c.arg, true)
+			pos, _, ok := v.target(c, key, s, r, true)
 			if !ok {
 				continue
 			}
@@ -282,15 +307,32 @@ func (v *Vim) apply(op string, reg rune, spans []edit.Span) {
 		ed.SetSels(sels)
 		v.mode = Normal
 		v.finish(false)
+	case ">", "<":
+		ed.Begin()
+		dir := 1
+		if op == "<" {
+			dir = -1
+		}
+		ed.Indent(spans, dir)
+		s := ed.Text()
+		first := spans[0].Start
+		for _, sp := range spans {
+			first = min(first, sp.Start)
+		}
+		ed.SetSels([]edit.Range{edit.Cursor(edit.ClampNormal(s, edit.FirstNonBlank(s, edit.LineStart(s, min(first, s.Len())))))})
+		ed.End()
+		v.mode = Normal
+		v.finish(true)
 	case "c":
 		ed.Begin()
 		ed.Yank(spans, reg)
 		s := ed.Text()
 		for i, sp := range spans {
-			if sp.Linewise { // cc keeps the (now empty) line
+			if sp.Linewise { // cc keeps the (now empty) line and its indentation
 				if r, _ := edit.RuneBefore(s, sp.End); r == '\n' && sp.End > sp.Start {
 					spans[i].End--
 				}
+				spans[i].Start = min(edit.FirstNonBlank(s, sp.Start), spans[i].End)
 				spans[i].Linewise = false
 			}
 		}
@@ -351,6 +393,26 @@ func (v *Vim) action(c vimCmd) {
 		v.repeat(v.Feed)
 	case "r":
 		v.replace(c)
+	case "J":
+		ed.Begin()
+		ed.JoinLines(n1(c.count))
+		ed.End()
+		v.mode = Normal
+		v.finish(true)
+	case "~":
+		v.toggleCase(c)
+	case "*", "#":
+		s := ed.Text()
+		w := wordUnder(s, v.primaryHead())
+		if w == "" {
+			return
+		}
+		re, err := edit.CompileSearch(edit.WordPattern(w))
+		if err != nil {
+			return
+		}
+		ed.Registers().SetSearch(re, c.key == "*")
+		v.move(vimCmd{key: "n", count: c.count})
 	case "v", "V":
 		want := Visual
 		if c.key == "V" {
@@ -398,6 +460,50 @@ func (v *Vim) replace(c vimCmd) {
 			return edit.Cursor(r.Lo())
 		}
 		return edit.Cursor(r.Head)
+	})
+	ed.End()
+	v.mode = Normal
+	v.finish(true)
+}
+
+func (v *Vim) primaryHead() int {
+	sels := v.ed.Sels()
+	return sels[len(sels)-1].Head
+}
+
+// toggleCase is ~: on count characters from the cursor (moving past them),
+// or on the selection in visual mode.
+func (v *Vim) toggleCase(c vimCmd) {
+	ed := v.ed
+	s := ed.Text()
+	var spans []edit.Span
+	for _, r := range ed.Sels() {
+		if v.mode != Normal {
+			sp := edit.SelSpan(s, r)
+			if v.mode == VisualLine {
+				sp = edit.LineSpan(s, r.Lo(), r.Hi())
+			}
+			spans = append(spans, sp)
+			continue
+		}
+		end, lineEnd := r.Head, edit.LineEnd(s, r.Head)
+		for i := 0; i < n1(c.count) && end < lineEnd; i++ {
+			end = edit.Next(s, end)
+		}
+		spans = append(spans, edit.Span{Start: r.Head, End: end})
+	}
+	ed.Begin()
+	ed.MapText(spans, edit.ToggleCase)
+	s = ed.Text()
+	ed.Map(func(_ edit.Text, r edit.Range) edit.Range {
+		if v.mode != Normal {
+			return edit.Cursor(r.Lo())
+		}
+		p := r.Head
+		for i := 0; i < n1(c.count) && p < edit.LastChar(s, p); i++ {
+			p = edit.Next(s, p)
+		}
+		return edit.Cursor(edit.ClampNormal(s, p))
 	})
 	ed.End()
 	v.mode = Normal

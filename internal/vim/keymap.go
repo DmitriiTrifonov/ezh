@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/DmitriiTrifonov/ezh/internal/edit"
@@ -136,6 +137,11 @@ type common struct {
 	pending  []string
 	inChange bool // a change spans several commands (insert session)
 
+	lastFind struct { // the last f/t/F/T, for ; and ,
+		key string
+		arg rune
+	}
+
 	rec       []string // keys of the change in progress
 	last      []string // keys of the last complete change
 	replaying bool
@@ -199,11 +205,9 @@ func (c *common) startInsert(how string) {
 		ed.Map(func(s edit.Text, r edit.Range) edit.Range { return edit.Cursor(edit.LineEnd(s, r.Hi())) })
 	case "o":
 		ed.Map(func(s edit.Text, r edit.Range) edit.Range { return edit.Cursor(edit.LineEnd(s, r.Hi())) })
-		ed.InsertText("\n")
+		ed.InsertNewline()
 	case "O":
-		ed.Map(func(s edit.Text, r edit.Range) edit.Range { return edit.Cursor(edit.LineStart(s, r.Lo())) })
-		ed.InsertText("\n")
-		ed.Map(func(s edit.Text, r edit.Range) edit.Range { return edit.Cursor(r.Head - 1) })
+		ed.OpenAbove()
 	}
 }
 
@@ -212,6 +216,7 @@ func (c *common) insertKey(key string) {
 	ed := c.ed
 	switch key {
 	case "<Esc>":
+		ed.ClearBlankIndent()
 		ed.Map(func(s edit.Text, r edit.Range) edit.Range {
 			if r.Head > edit.LineStart(s, r.Head) {
 				return edit.Cursor(edit.Prev(s, r.Head))
@@ -227,7 +232,7 @@ func (c *common) insertKey(key string) {
 	case "<Del>":
 		ed.DeleteForward()
 	case "<CR>":
-		ed.InsertText("\n")
+		ed.InsertNewline()
 	case "<Left>", "<Right>", "<Up>", "<Down>", "<Home>", "<End>":
 		ed.Map(func(s edit.Text, r edit.Range) edit.Range {
 			p, goal := r.Head, -1
@@ -269,6 +274,63 @@ type motion struct {
 	// fn returns the target and the goal column (-1 unless vertical).
 	// count is 0 when none was typed. op is true in operator-pending mode.
 	fn func(s edit.Text, r edit.Range, count int, arg rune, op bool) (pos, goal int, ok bool)
+	// sfn is used instead of fn by motions that need the editor's shared
+	// state (n and N read the last search).
+	sfn func(ed *edit.Editor, s edit.Text, r edit.Range, count int) (pos, goal int, ok bool)
+}
+
+func (m motion) run(ed *edit.Editor, s edit.Text, r edit.Range, count int, arg rune, op bool) (int, int, bool) {
+	if m.sfn != nil {
+		return m.sfn(ed, s, r, count)
+	}
+	return m.fn(s, r, count, arg, op)
+}
+
+func (m motion) valid() bool { return m.fn != nil || m.sfn != nil }
+
+// searchMotion is n (forward: the direction of the last search) or N.
+func searchMotion(same bool) motion {
+	return motion{kind: exclusive, sfn: func(ed *edit.Editor, s edit.Text, r edit.Range, count int) (int, int, bool) {
+		re, fw := ed.Registers().Search()
+		if re == nil {
+			return r.Head, -1, false
+		}
+		p := r.Head
+		for range n1(count) {
+			start, _, _, ok := edit.SearchFrom(s, re, p, fw == same)
+			if !ok {
+				return r.Head, -1, false
+			}
+			p = start
+		}
+		return p, -1, true
+	}}
+}
+
+// wordUnder returns the word at pos, or "" when pos is not on a word.
+func wordUnder(s edit.Text, pos int) string {
+	start, end, ok := edit.Object(s, pos, 'w', true)
+	if !ok || end <= start {
+		return ""
+	}
+	w := string(s.Slice(start, end))
+	if r, _ := utf8.DecodeRuneInString(w); !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') {
+		return ""
+	}
+	return w
+}
+
+// findRepeat maps ; and , to the last f/t/F/T; skip says the search must
+// start one character further (repeating t stops before the same char).
+func (c *common) findRepeat(key string) (string, rune, bool) {
+	k := c.lastFind.key
+	if k == "" {
+		return "", 0, false
+	}
+	if key == "," {
+		k = map[string]string{"f": "F", "F": "f", "t": "T", "T": "t"}[k]
+	}
+	return k, c.lastFind.arg, true
 }
 
 type kind int
@@ -289,7 +351,7 @@ func repeatN(count int, p int, f func(int) int) int {
 }
 
 var motions = map[string]motion{
-	"h": {exclusive, false, func(s edit.Text, r edit.Range, count int, _ rune, _ bool) (int, int, bool) {
+	"h": {kind: exclusive, arg: false, fn: func(s edit.Text, r edit.Range, count int, _ rune, _ bool) (int, int, bool) {
 		start := edit.LineStart(s, r.Head)
 		return repeatN(count, r.Head, func(p int) int {
 			if p > start {
@@ -298,7 +360,7 @@ var motions = map[string]motion{
 			return p
 		}), -1, true
 	}},
-	"l": {exclusive, false, func(s edit.Text, r edit.Range, count int, _ rune, op bool) (int, int, bool) {
+	"l": {kind: exclusive, arg: false, fn: func(s edit.Text, r edit.Range, count int, _ rune, op bool) (int, int, bool) {
 		limit := edit.LastChar(s, r.Head)
 		if op {
 			limit = edit.LineEnd(s, r.Head) // dl / x on the last character
@@ -310,11 +372,11 @@ var motions = map[string]motion{
 			return p
 		}), -1, true
 	}},
-	"j": {linewise, false, func(s edit.Text, r edit.Range, count int, _ rune, _ bool) (int, int, bool) {
+	"j": {kind: linewise, arg: false, fn: func(s edit.Text, r edit.Range, count int, _ rune, _ bool) (int, int, bool) {
 		p, goal := edit.Vertical(s, r.Head, n1(count), r.Goal)
 		return p, goal, edit.LineOf(s, p) != edit.LineOf(s, r.Head)
 	}},
-	"k": {linewise, false, func(s edit.Text, r edit.Range, count int, _ rune, _ bool) (int, int, bool) {
+	"k": {kind: linewise, arg: false, fn: func(s edit.Text, r edit.Range, count int, _ rune, _ bool) (int, int, bool) {
 		p, goal := edit.Vertical(s, r.Head, -n1(count), r.Goal)
 		return p, goal, edit.LineOf(s, p) != edit.LineOf(s, r.Head)
 	}},
@@ -329,25 +391,27 @@ var motions = map[string]motion{
 	"^":  lineMotion(exclusive, edit.FirstNonBlank),
 	"gs": lineMotion(exclusive, edit.FirstNonBlank),
 	"gl": lineMotion(inclusive, edit.LastChar),
-	"$": {inclusive, false, func(s edit.Text, r edit.Range, count int, _ rune, _ bool) (int, int, bool) {
+	"$": {kind: inclusive, arg: false, fn: func(s edit.Text, r edit.Range, count int, _ rune, _ bool) (int, int, bool) {
 		p := r.Head
 		if count > 1 {
 			p, _ = edit.Vertical(s, p, count-1, -1)
 		}
 		return edit.LastChar(s, p), -1, true
 	}},
-	"gg": {linewise, false, func(s edit.Text, _ edit.Range, count int, _ rune, _ bool) (int, int, bool) {
+	"gg": {kind: linewise, arg: false, fn: func(s edit.Text, _ edit.Range, count int, _ rune, _ bool) (int, int, bool) {
 		return edit.GotoLine(s, count-1), -1, true
 	}},
-	"G": {linewise, false, func(s edit.Text, _ edit.Range, count int, _ rune, _ bool) (int, int, bool) {
+	"G": {kind: linewise, arg: false, fn: func(s edit.Text, _ edit.Range, count int, _ rune, _ bool) (int, int, bool) {
 		if count == 0 {
 			return edit.GotoLine(s, edit.LastLine(s)), -1, true
 		}
 		return edit.GotoLine(s, count-1), -1, true
 	}},
-	"ge": {linewise, false, func(s edit.Text, _ edit.Range, _ int, _ rune, _ bool) (int, int, bool) {
+	"ge": {kind: linewise, arg: false, fn: func(s edit.Text, _ edit.Range, _ int, _ rune, _ bool) (int, int, bool) {
 		return edit.GotoLine(s, edit.LastLine(s)), -1, true
 	}},
+	"n": searchMotion(true),
+	"N": searchMotion(false),
 	"f": findMotion(inclusive, true, false),
 	"t": findMotion(inclusive, true, true),
 	"F": findMotion(exclusive, false, false),
@@ -355,19 +419,19 @@ var motions = map[string]motion{
 }
 
 func wordMotion(k kind, f func(edit.Text, int) int) motion {
-	return motion{k, false, func(s edit.Text, r edit.Range, count int, _ rune, _ bool) (int, int, bool) {
+	return motion{kind: k, arg: false, fn: func(s edit.Text, r edit.Range, count int, _ rune, _ bool) (int, int, bool) {
 		return repeatN(count, r.Head, func(p int) int { return f(s, p) }), -1, true
 	}}
 }
 
 func lineMotion(k kind, f func(edit.Text, int) int) motion {
-	return motion{k, false, func(s edit.Text, r edit.Range, _ int, _ rune, _ bool) (int, int, bool) {
+	return motion{kind: k, arg: false, fn: func(s edit.Text, r edit.Range, _ int, _ rune, _ bool) (int, int, bool) {
 		return f(s, r.Head), -1, true
 	}}
 }
 
 func findMotion(k kind, forward, till bool) motion {
-	return motion{k, true, func(s edit.Text, r edit.Range, count int, arg rune, _ bool) (int, int, bool) {
+	return motion{kind: k, arg: true, fn: func(s edit.Text, r edit.Range, count int, arg rune, _ bool) (int, int, bool) {
 		p, ok := edit.FindChar(s, r.Head, arg, n1(count), forward, till)
 		return p, -1, ok
 	}}

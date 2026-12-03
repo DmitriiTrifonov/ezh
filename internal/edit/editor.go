@@ -49,17 +49,20 @@ type Editor struct {
 	buf    *buffer.Buffer
 	author buffer.Author
 	sels   []Range
-	regs   map[rune]Register
+	regs   *Registers
 
-	undo, redo []state
-	open       bool  // an undo group is open
-	dirty      bool  // the open group changed the buffer
-	before     state // state when the open group began
+	undo, redo  []state
+	indent      string // one level of indentation: "\t" or spaces
+	indentWidth int    // display width of a tab, for unindenting spaces
+
+	open   bool  // an undo group is open
+	dirty  bool  // the open group changed the buffer
+	before state // state when the open group began
 }
 
 // New creates an editor with one cursor at the start of buf.
 func New(buf *buffer.Buffer, author buffer.Author) *Editor {
-	return &Editor{buf: buf, author: author, sels: []Range{Cursor(0)}, regs: map[rune]Register{}}
+	return &Editor{buf: buf, author: author, sels: []Range{Cursor(0)}, regs: NewRegisters(), indent: "\t", indentWidth: 4}
 }
 
 // Text returns the current snapshot.
@@ -128,11 +131,19 @@ func LineSpan(s Text, lo, hi int) Span {
 }
 
 // Register returns the content of register name.
-func (e *Editor) Register(name rune) Register { return e.regs[name] }
+func (e *Editor) Register(name rune) Register {
+	r, _ := e.regs.Get(name)
+	return r
+}
 
 // SetRegister stores a register value (also used for the system clipboard
 // bridge later).
-func (e *Editor) SetRegister(name rune, r Register) { e.regs[name] = r }
+func (e *Editor) SetRegister(name rune, r Register) { e.regs.Set(name, r) }
+
+// Registers returns the register set; SetRegisters shares one between the
+// editors of a session so yank in one buffer pastes in another.
+func (e *Editor) Registers() *Registers     { return e.regs }
+func (e *Editor) SetRegisters(r *Registers) { e.regs = r }
 
 // Yank copies spans into register name.
 func (e *Editor) Yank(spans []Span, name rune) {
@@ -154,9 +165,9 @@ func (e *Editor) Yank(spans []Span, name rune) {
 	if name == 0 {
 		name = DefaultRegister
 	}
-	e.regs[name] = reg
-	if name != DefaultRegister {
-		e.regs[DefaultRegister] = reg
+	e.regs.Set(name, reg)
+	if name != DefaultRegister && e.regs.name(name) != e.regs.name(DefaultRegister) {
+		e.regs.Set(DefaultRegister, reg)
 	}
 }
 
@@ -197,8 +208,8 @@ func (e *Editor) Paste(name rune, after bool, count int) {
 	if name == 0 {
 		name = DefaultRegister
 	}
-	reg, ok := e.regs[name]
-	if !ok || len(reg.Values) == 0 {
+	reg, ok := e.regs.Get(name)
+	if !ok {
 		return
 	}
 	count = max(count, 1)
@@ -340,6 +351,19 @@ func (e *Editor) ApplyExternal(author buffer.Author, edits ...buffer.Edit) error
 	if len(edits) == 0 {
 		return nil
 	}
+	e.End()
+	e.Begin()
+	if err := e.applyKeep(author, edits); err != nil {
+		e.open = false // nothing changed: no undo step
+		return err
+	}
+	e.End()
+	return nil
+}
+
+// applyKeep applies edits and carries the selections through them (see
+// ApplyExternal). It belongs to the open undo group, if any.
+func (e *Editor) applyKeep(author buffer.Author, edits []buffer.Edit) error {
 	mapPos := func(p int) int {
 		delta := 0
 		for _, ed := range edits {
@@ -353,14 +377,11 @@ func (e *Editor) ApplyExternal(author buffer.Author, edits ...buffer.Edit) error
 		}
 		return p + delta
 	}
-	e.End()
-	e.Begin()
-	if _, err := e.buf.Apply(author, edits...); err != nil {
-		e.open = false // nothing changed: no undo step
+	var err error
+	e.change(func() { _, err = e.buf.Apply(author, edits...) })
+	if err != nil {
 		return err
 	}
-	e.dirty = true
-	e.End()
 	sels := make([]Range, len(e.sels))
 	for i, r := range e.sels {
 		sels[i] = Range{Anchor: mapPos(r.Anchor), Head: mapPos(r.Head), Goal: -1}

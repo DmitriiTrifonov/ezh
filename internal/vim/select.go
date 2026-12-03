@@ -2,6 +2,7 @@ package vim
 
 import (
 	"bytes"
+	"regexp"
 
 	"github.com/DmitriiTrifonov/ezh/internal/edit"
 )
@@ -55,6 +56,7 @@ var selectActions = map[string]bool{
 	"d": true, "c": true, "y": true, "p": true, "P": true,
 	"i": true, "a": true, "I": true, "A": true, "o": true, "O": true,
 	"u": true, "U": true, ".": true, "v": true, "<Esc>": true,
+	"n": true, "N": true, "*": true, "J": true, "~": true, ">": true, "<": true,
 }
 
 func (k *Select) parse(keys []string) (selCmd, status) {
@@ -223,6 +225,48 @@ func (k *Select) exec(c selCmd) {
 		ed.ClampNormal()
 	case ".":
 		k.repeat(k.Feed)
+	case "n", "N":
+		k.searchSelect(c.key == "n", c.count, extend)
+	case "*":
+		s := ed.Text()
+		sels := ed.Sels()
+		r := sels[len(sels)-1]
+		pat := ""
+		if r.Collapsed() {
+			if w := wordUnder(s, r.Head); w != "" {
+				pat = edit.WordPattern(w)
+			}
+		} else {
+			sp := edit.SelSpan(s, r)
+			pat = regexp.QuoteMeta(string(s.Slice(sp.Start, sp.End)))
+		}
+		if re, err := edit.CompileSearch(pat); err == nil && pat != "" {
+			ed.Registers().SetSearch(re, true)
+		}
+	case "J":
+		ed.Begin()
+		ed.JoinLines(1)
+		ed.End()
+		k.lineSel = false
+		k.finish(true)
+	case "~":
+		ed.Begin()
+		ed.MapText(k.spans(), edit.ToggleCase)
+		k.clampEnd()
+		ed.End()
+		k.finish(true)
+	case ">", "<":
+		dir := 1
+		if c.key == "<" {
+			dir = -1
+		}
+		ed.Begin()
+		for range n1(c.count) {
+			ed.Indent(k.spans(), dir)
+		}
+		k.clampEnd()
+		ed.End()
+		k.finish(true)
 	case "v":
 		if k.mode == Visual {
 			k.mode = Normal
@@ -366,4 +410,52 @@ func (k *Select) copyDown() {
 	a := edit.ClampNormal(s, edit.AtColumn(s, line, edit.Column(s, last.Anchor)))
 	h := edit.ClampNormal(s, edit.AtColumn(s, line, edit.Column(s, last.Head)))
 	k.ed.SetSels(append(sels, edit.Range{Anchor: a, Head: h, Goal: -1}))
+}
+
+// searchSelect selects the next (or previous) match of the last search;
+// in extend mode the match is added as one more selection.
+func (k *Select) searchSelect(next bool, count int, extend bool) {
+	ed := k.ed
+	re, fw := ed.Registers().Search()
+	if re == nil {
+		return
+	}
+	s := ed.Text()
+	sels := ed.Sels()
+	r := sels[len(sels)-1]
+	forward := fw == next
+	p := r.Hi()
+	if !forward {
+		p = r.Lo()
+	}
+	var start, end int
+	for range n1(count) {
+		var ok bool
+		start, end, _, ok = edit.SearchFrom(s, re, p, forward)
+		if !ok {
+			return
+		}
+		p = start
+	}
+	m := edit.Range{Anchor: start, Head: max(edit.Prev(s, end), start), Goal: -1}
+	if end == start {
+		m = edit.Cursor(edit.ClampNormal(s, start))
+	}
+	k.lineSel = false
+	if extend {
+		ed.SetSels(append(sels, m))
+		return
+	}
+	ed.SetSels([]edit.Range{m})
+}
+
+// clampEnd keeps selection ends off the end of text without moving them off
+// a newline (whole-line selections end on one).
+func (k *Select) clampEnd() {
+	k.ed.Map(func(s edit.Text, r edit.Range) edit.Range {
+		if n := s.Len(); n > 0 {
+			r.Anchor, r.Head = min(r.Anchor, edit.Prev(s, n)), min(r.Head, edit.Prev(s, n))
+		}
+		return r
+	})
 }
