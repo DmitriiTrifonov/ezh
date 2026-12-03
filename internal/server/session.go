@@ -1,0 +1,335 @@
+// Package server runs a session: the Unix socket, the core loop and the
+// attached clients (docs/ARCHITECTURE.md, sections 3 and 13).
+package server
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"sync"
+	"time"
+
+	"github.com/DmitriiTrifonov/ezh/internal/config"
+	"github.com/DmitriiTrifonov/ezh/internal/core"
+	"github.com/DmitriiTrifonov/ezh/internal/proto"
+)
+
+// debounce coalesces the bursts of events one save produces (write, chmod,
+// rename) into one reload.
+const debounce = 40 * time.Millisecond
+
+// Options configure a session.
+type Options struct {
+	Paths  config.Paths
+	Name   string // session name, see NameForDir
+	Path   string // file to open, "" for a scratch buffer
+	Editor config.Editor
+}
+
+// Session owns one editor state and serves it to clients.
+type Session struct {
+	opts Options
+	core *core.Core
+	dir  string
+
+	sock *socketFiles
+	ln   net.Listener
+	w    *fileWatcher
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	calls     chan call
+	quit      chan struct{}
+	stopOnce  sync.Once
+	err       error
+	acceptErr chan error
+
+	mu      sync.Mutex
+	clients map[*clientConn]struct{}
+
+	wg       sync.WaitGroup // the accept loop
+	clientsW sync.WaitGroup // per-connection goroutines
+}
+
+type call struct {
+	fn   func(*core.Core)
+	done chan struct{}
+}
+
+// New creates a session and binds its socket. It does not start serving;
+// call Serve for that.
+func New(opt Options) (*Session, error) {
+	if err := ValidName(opt.Name); err != nil {
+		return nil, err
+	}
+	c, err := core.New(opt.Editor, opt.Path)
+	if err != nil {
+		return nil, err
+	}
+	w, _ := newWatcher()
+	s := &Session{
+		opts:      opt,
+		core:      c,
+		w:         w,
+		calls:     make(chan call),
+		quit:      make(chan struct{}),
+		acceptErr: make(chan error, 1),
+		clients:   make(map[*clientConn]struct{}),
+	}
+	if dir, err := os.Getwd(); err == nil {
+		s.dir = dir
+	} else {
+		s.dir = filepath.Dir(opt.Path)
+	}
+	s.sock, err = listen(opt.Paths, opt.Name)
+	if err != nil {
+		w.close()
+		return nil, err
+	}
+	s.ln = s.sock.ln
+	s.w.set(c.WatchPath())
+	return s, nil
+}
+
+// Serve runs the accept loop and the core loop until Stop, a :q in the
+// editor, or ctx is cancelled. The socket and pid file are removed on the way
+// out; a panic keeps the unsaved buffer under state/recover.
+func (s *Session) Serve(ctx context.Context) (err error) {
+	s.ctx, s.cancel = context.WithCancel(ctx)
+	defer func() {
+		s.cancel()
+		_ = s.ln.Close()
+		s.wg.Wait()
+		s.closeClients()
+		s.clientsW.Wait()
+		s.w.close()
+		s.sock.close()
+		if r := recover(); r != nil {
+			err = s.crash(r)
+		}
+	}()
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.accept()
+	}()
+	s.loop()
+	return s.err
+}
+
+// crash writes the unsaved buffer and a crash log, both under EZH_HOME.
+func (s *Session) crash(r any) error {
+	stack := debug.Stack()
+	fmt.Fprintf(os.Stderr, "ezh session %s crashed: %v\n", s.opts.Name, r)
+	if f, err := s.core.SaveRecovery(filepath.Join(s.opts.Paths.State, "recover")); err != nil {
+		fmt.Fprintln(os.Stderr, "ezh: could not save unsaved changes:", err)
+	} else if f != "" {
+		fmt.Fprintln(os.Stderr, "ezh: unsaved changes saved to", f)
+	}
+	if err := os.MkdirAll(s.opts.Paths.Logs, 0o700); err == nil {
+		log := filepath.Join(s.opts.Paths.Logs, "crash-"+time.Now().Format("20060102-150405")+".log")
+		body := fmt.Sprintf("ezh session %s\npanic: %v\n\n%s", s.opts.Name, r, stack)
+		if os.WriteFile(log, []byte(body), 0o600) == nil {
+			fmt.Fprintln(os.Stderr, "ezh: crash log:", log)
+		}
+	}
+	return fmt.Errorf("panic: %v", r)
+}
+
+// Stop asks the session to shut down.
+func (s *Session) Stop() { s.stop(nil) }
+
+func (s *Session) stop(err error) {
+	s.stopOnce.Do(func() {
+		if err != nil {
+			s.err = err
+		}
+		close(s.quit)
+	})
+}
+
+// Name returns the session name.
+func (s *Session) Name() string { return s.opts.Name }
+
+// Socket is the path of the Unix socket (in $TMPDIR when the path is long).
+func (s *Session) Socket() string { return s.sock.actual }
+
+func (s *Session) accept() {
+	for {
+		nc, err := s.ln.Accept()
+		if err != nil {
+			select {
+			case <-s.quit:
+				return
+			case <-s.ctx.Done():
+				return
+			default:
+			}
+			select {
+			case s.acceptErr <- err:
+			default:
+			}
+			return
+		}
+		cc := newClientConn(s, nc)
+		s.mu.Lock()
+		s.clients[cc] = struct{}{}
+		s.mu.Unlock()
+		s.clientsW.Add(1)
+		go func() {
+			defer s.clientsW.Done()
+			defer s.removeClient(cc)
+			cc.serve()
+		}()
+	}
+}
+
+func (s *Session) removeClient(cc *clientConn) {
+	s.mu.Lock()
+	delete(s.clients, cc)
+	s.mu.Unlock()
+	cc.close()
+}
+
+func (s *Session) closeClients() {
+	s.mu.Lock()
+	list := make([]*clientConn, 0, len(s.clients))
+	for cc := range s.clients {
+		list = append(list, cc)
+	}
+	s.mu.Unlock()
+	for _, cc := range list {
+		_ = cc.conn.Notify(proto.MethodSessionQuit, nil)
+		cc.close()
+	}
+}
+
+func (s *Session) loop() {
+	var reload <-chan time.Time
+	var timer *time.Timer
+	reset := func() {
+		if timer == nil {
+			timer = time.NewTimer(debounce)
+		} else {
+			timer.Reset(debounce)
+		}
+		reload = timer.C
+	}
+	events, errs := s.w.events(), s.w.errors()
+	for {
+		select {
+		case <-s.ctx.Done():
+			s.stop(nil)
+			return
+		case <-s.quit:
+			return
+		case c := <-s.calls:
+			c.fn(s.core)
+			s.syncWatch()
+			if s.core.Quit() {
+				close(c.done)
+				s.stop(nil)
+				continue
+			}
+			s.renderClients()
+			close(c.done)
+		case ev, ok := <-events:
+			if !ok {
+				events = nil
+				continue
+			}
+			if s.w.matches(ev.Name) {
+				reset()
+			}
+		case err, ok := <-errs:
+			if !ok {
+				errs = nil
+				continue
+			}
+			if err != nil {
+				s.core.Warn("file watcher: " + err.Error())
+				s.renderClients()
+			}
+		case <-reload:
+			reload = nil
+			s.core.DiskChanged()
+			s.renderClients()
+		case err := <-s.acceptErr:
+			s.stop(err)
+		}
+	}
+}
+
+// syncWatch follows :e to another file.
+func (s *Session) syncWatch() {
+	s.w.set(s.core.WatchPath())
+}
+
+// run executes fn on the core goroutine and waits for it.
+func (s *Session) run(fn func(*core.Core)) bool {
+	done := make(chan struct{})
+	select {
+	case s.calls <- call{fn: fn, done: done}:
+	case <-s.quit:
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	case <-s.quit:
+		return false
+	}
+}
+
+// call runs fn and returns its result.
+func (s *Session) call(fn func(*core.Core) any) (any, bool) {
+	var result any
+	if !s.run(func(c *core.Core) { result = fn(c) }) {
+		return nil, false
+	}
+	return result, true
+}
+
+// renderClients paints a frame for every attached TUI client. It runs on the
+// core goroutine.
+func (s *Session) renderClients() {
+	s.mu.Lock()
+	list := make([]*clientConn, 0, len(s.clients))
+	for cc := range s.clients {
+		if cc.attached {
+			list = append(list, cc)
+		}
+	}
+	s.mu.Unlock()
+	for _, cc := range list {
+		cc.render(s.core)
+	}
+}
+
+func (s *Session) attachedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for cc := range s.clients {
+		if cc.attached {
+			n++
+		}
+	}
+	return n
+}
+
+// info describes the session; it reads core fields, so call it in s.call.
+func (s *Session) info(c *core.Core) proto.SessionInfo {
+	b := c.BufferInfo()
+	return proto.SessionInfo{
+		Name: s.opts.Name,
+		PID:  os.Getpid(),
+		Dir:  s.dir,
+		Path: b.Path,
+		Keys: c.Keys(),
+	}
+}

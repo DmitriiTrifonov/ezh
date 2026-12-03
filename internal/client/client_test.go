@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
+	"github.com/DmitriiTrifonov/ezh/internal/server"
 	"github.com/DmitriiTrifonov/ezh/internal/vim"
 )
 
@@ -104,27 +106,49 @@ func (s *session) screen() string {
 
 func (s *session) waitFor(text string) {
 	s.t.Helper()
+	waitScreen(s.t, s.scr, text)
+}
+
+func waitScreen(t *testing.T, scr tcell.SimulationScreen, text string) {
+	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if strings.Contains(s.screen(), text) {
+		if strings.Contains(screenText(scr), text) {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	s.t.Fatalf("screen never showed %q:\n%s", text, s.screen())
+	t.Fatalf("screen never showed %q:\n%s", text, screenText(scr))
+}
+
+func screenText(scr tcell.SimulationScreen) string {
+	cells, w, _ := scr.GetContents()
+	var b strings.Builder
+	for i, c := range cells {
+		if i > 0 && i%w == 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(string(c.Runes))
+	}
+	return b.String()
 }
 
 // typeKeys injects keys in the keymaps' notation. (InjectKeyBytes loops
 // forever on control bytes in tcell v2.13.10, so keys go in one by one.)
 func (s *session) typeKeys(keys string) {
+	s.t.Helper()
+	injectKeys(s.scr, keys)
+}
+
+func injectKeys(scr tcell.SimulationScreen, keys string) {
 	special := map[string]tcell.Key{"<Esc>": tcell.KeyEsc, "<CR>": tcell.KeyEnter, "<BS>": tcell.KeyBackspace2}
 	for _, k := range vim.Keys(keys) {
 		if sk, ok := special[k]; ok {
-			s.scr.InjectKey(sk, 0, 0)
+			scr.InjectKey(sk, 0, 0)
 			continue
 		}
 		for _, r := range k {
-			s.scr.InjectKey(tcell.KeyRune, r, 0)
+			scr.InjectKey(tcell.KeyRune, r, 0)
 		}
 	}
 }
@@ -178,5 +202,83 @@ func TestSessionMouse(t *testing.T) {
 	s.wait()
 	if b, _ := os.ReadFile(s.path); string(b) != "one three\n" {
 		t.Fatalf("file %q", b)
+	}
+}
+
+func TestAttachRemote(t *testing.T) {
+	t.Setenv(config.EnvHome, t.TempDir())
+	paths, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(path, []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := server.New(server.Options{
+		Paths:  paths,
+		Name:   "remote",
+		Path:   path,
+		Editor: config.Default().Editor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = sess.Serve(context.Background()); close(done) }()
+	defer func() {
+		sess.Stop()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("session did not stop")
+		}
+	}()
+
+	attachOnce := func(scr tcell.SimulationScreen) chan error {
+		nc, err := server.WaitDial(paths, "remote", 3*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- attach(scr, nc, Options{Mouse: true}) }()
+		return done
+	}
+
+	scr := tcell.NewSimulationScreen("UTF-8")
+	attached := attachOnce(scr)
+	select {
+	case err := <-attached:
+		t.Fatalf("attach failed: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	waitScreen(t, scr, "hello")
+	injectKeys(scr, "A!<Esc>")
+	waitScreen(t, scr, "hello!")
+	injectKeys(scr, ":detach<CR>")
+	select {
+	case err := <-attached:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("client did not detach")
+	}
+
+	// Detach keeps the session; a new client sees the unsaved edit.
+	scr2 := tcell.NewSimulationScreen("UTF-8")
+	attached = attachOnce(scr2)
+	waitScreen(t, scr2, "hello!")
+	injectKeys(scr2, ":detach<CR>")
+	select {
+	case err := <-attached:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("second client did not detach")
+	}
+	if b, _ := os.ReadFile(path); string(b) != "hello\n" {
+		t.Fatalf("detach must not save: %q", b)
 	}
 }

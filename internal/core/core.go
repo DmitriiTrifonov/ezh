@@ -1,10 +1,10 @@
 // Package core owns editor state (buffers, windows, commands, events). All
 // of it belongs to one goroutine (docs/ARCHITECTURE.md, section 13): the
-// client calls Key, Mouse, DiskChanged and Render from its event loop, and
-// in M1 the server's core loop does the same for every attached client.
+// server's core loop calls Key, Mouse, DiskChanged, Render and the Core API
+// methods; the in-process client used by tests does the same.
 //
 // M0 has one document in one window; the command line understands :w, :q,
-// :wq, :x, :e, :keys and :<line>.
+// :wq, :x, :e, :keys, :detach and :<line>.
 package core
 
 import (
@@ -40,6 +40,9 @@ type Core struct {
 	msg    string
 	msgErr bool
 	quit   bool
+
+	detach       bool // a client asked to detach from the session
+	detachPrefix bool // Ctrl-q was pressed, waiting for d
 
 	pasting bool
 	paste   []rune
@@ -134,6 +137,14 @@ func (c *Core) Key(k string) {
 		}
 		return
 	}
+	if c.detachPrefix {
+		c.detachPrefix = false
+		if k == "d" {
+			c.detach = true
+			return
+		}
+		// Any other key cancels the prefix and is handled normally.
+	}
 	c.msg = ""
 	if c.inCmd {
 		c.cmdKey(k)
@@ -145,7 +156,8 @@ func (c *Core) Key(k string) {
 		c.exec("w")
 		return
 	case "<C-q>":
-		c.exec("q")
+		c.detachPrefix = true
+		c.info("detach: Ctrl-q d (the session keeps running)")
 		return
 	case "<PgDn>", "<PgUp>":
 		c.page(k == "<PgDn>", c.textRows()-2)
@@ -398,14 +410,11 @@ func (c *Core) exec(line string) {
 			c.info("keys = " + c.km.Name())
 			return
 		}
-		km, err := vim.New(arg, d.ed)
-		if err != nil {
+		if err := c.SetKeys(arg); err != nil {
 			c.fail(err.Error())
-			return
 		}
-		d.ed.ClampNormal()
-		c.km, c.cfg.Keys = km, arg
-		c.info("keys = " + arg)
+	case "detach":
+		c.detach = true
 	default:
 		if n, err := strconv.Atoi(name); err == nil {
 			s := c.text()

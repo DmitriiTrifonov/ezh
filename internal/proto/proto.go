@@ -1,0 +1,231 @@
+// Package proto defines the versioned client-server wire protocol: the
+// handshake, input events, cell-diff frames and the Core API types.
+//
+// The transport is JSON-RPC 2.0 (package rpc). A TUI client attaches, sends
+// input and resizes, and paints the ui.frame notifications the server sends;
+// agents use the buffer.*, ui.* and events methods directly.
+//
+// See docs/ARCHITECTURE.md, sections 3, 4.2 and 13.
+package proto
+
+// Version is the protocol version. Clients and servers with different major
+// versions refuse to talk to each other.
+const Version = 1
+
+// CodeStale is the error code of buffer.edit when the caller's version is
+// older than the buffer; Data carries a fresh BufferReadResult.
+const CodeStale = -32010
+
+// Methods of the protocol. Input and frame traffic are notifications; the
+// Core API methods take requests.
+const (
+	MethodInitialize    = "initialize" // handshake, see InitializeParams
+	MethodSessionInfo   = "session.info"
+	MethodSessionKill   = "session.kill"
+	MethodSessionDetach = "session.detach" // server -> client notification
+	MethodSessionQuit   = "session.quit"   // server -> client notification
+	MethodSessionKeys   = "session.keys"   // change the keymap of the session
+
+	MethodBufferList = "buffer.list"
+	MethodBufferRead = "buffer.read"
+	MethodBufferEdit = "buffer.edit"
+	MethodBufferSave = "buffer.save"
+
+	MethodUIReveal = "ui.reveal"
+	MethodUIAttach = "ui.attach" // a TUI client starts receiving frames
+	MethodUIResize = "ui.resize"
+	MethodUIFrame  = "ui.frame" // server -> client notification
+
+	MethodInputKey   = "input.key"
+	MethodInputMouse = "input.mouse"
+	MethodInputPaste = "input.paste"
+
+	MethodBufferChanged = "buffer.changed" // server -> client event
+	MethodBufferSaved   = "buffer.saved"   // server -> client event
+
+	MethodEventsSubscribe = "events.subscribe"
+)
+
+// InitializeParams is the first request a client sends. Protocol must equal
+// Version; Keys is honoured when the client creates a session.
+type InitializeParams struct {
+	Protocol int    `json:"protocol"`
+	Client   string `json:"client,omitempty"`  // "tui", "agent", ...
+	Version  string `json:"version,omitempty"` // ezh build
+	Keys     string `json:"keys,omitempty"`    // "vim" or "select"
+}
+
+// InitializeResult tells the client which session it reached.
+type InitializeResult struct {
+	Protocol int         `json:"protocol"`
+	Session  SessionInfo `json:"session"`
+}
+
+// SessionInfo describes a running session for ezh ls and the handshake.
+type SessionInfo struct {
+	Name    string `json:"name"`
+	PID     int    `json:"pid"`
+	Dir     string `json:"dir"`
+	Path    string `json:"path,omitempty"` // the open file, "" for a scratch buffer
+	Keys    string `json:"keys"`
+	Clients int    `json:"clients"` // attached TUI clients
+	Agents  int    `json:"agents"`  // reserved for M2
+}
+
+// AttachParams tells the server the client's screen size and preferences.
+type AttachParams struct {
+	Width  int  `json:"width"`
+	Height int  `json:"height"`
+	Mouse  bool `json:"mouse,omitempty"`
+}
+
+// InputKey is one key in the keymaps' notation ("x", "<Esc>", "<C-r>").
+type InputKey struct {
+	Key string `json:"key"`
+}
+
+// InputMouse is a mouse event in screen cells.
+type InputMouse struct {
+	X      int    `json:"x"`
+	Y      int    `json:"y"`
+	Action string `json:"action"` // press, drag, release, wheel_up, wheel_down
+}
+
+// InputPaste brackets a terminal paste.
+type InputPaste struct {
+	Start bool `json:"start"`
+}
+
+// Resize is a terminal resize from an attached client.
+type Resize struct {
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+// Style is a cell style on the wire. Fg and Bg are ui.Color values: 0 is the
+// terminal default, 1..256 a palette index, and ColorRGB|r<<16|g<<8|b true
+// color.
+type Style struct {
+	Fg   uint32 `json:"fg,omitempty"`
+	Bg   uint32 `json:"bg,omitempty"`
+	Attr uint8  `json:"attr,omitempty"`
+}
+
+// Cell is one changed cell. Wide characters send the glyph and then a
+// continuation cell with Ch 0, exactly like ui.Grid.
+type Cell struct {
+	X     int   `json:"x"`
+	Y     int   `json:"y"`
+	Ch    rune  `json:"ch"`
+	Style Style `json:"style"`
+}
+
+// CursorShape mirrors ui.CursorShape on the wire.
+const (
+	CursorHidden uint8 = iota
+	CursorBlock
+	CursorBar
+)
+
+// Cursor is where the terminal cursor goes after a frame.
+type Cursor struct {
+	X     int   `json:"x"`
+	Y     int   `json:"y"`
+	Shape uint8 `json:"shape"`
+}
+
+// Frame is one rendered frame: either full (after attach or resize) or a
+// diff against the previous frame for this client. Cells are row-major from
+// the server's point of view; X and Y say where each changed cell goes.
+type Frame struct {
+	Seq    uint64 `json:"seq"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Full   bool   `json:"full,omitempty"`
+	Cells  []Cell `json:"cells,omitempty"`
+	Cursor Cursor `json:"cursor"`
+	Title  string `json:"title,omitempty"`
+}
+
+// BufferInfo describes the session buffer for buffer.list and events.
+type BufferInfo struct {
+	Path    string `json:"path"` // "" for a scratch buffer
+	Name    string `json:"name"`
+	Dirty   bool   `json:"dirty"`
+	Version uint64 `json:"version"`
+}
+
+// BufferListResult is the result of buffer.list.
+type BufferListResult struct {
+	Buffers []BufferInfo `json:"buffers"`
+}
+
+// BufferReadParams selects the buffer; an empty path means the open one.
+type BufferReadParams struct {
+	Path string `json:"path,omitempty"`
+}
+
+// BufferReadResult is the text and version a caller edits against.
+type BufferReadResult struct {
+	Buffer BufferInfo `json:"buffer"`
+	Text   string     `json:"text"`
+}
+
+// BufferEditParams is one versioned edit: replace bytes [Start, End) with
+// Text. The edit is rejected with the fresh version when Version is stale.
+type BufferEditParams struct {
+	Path    string `json:"path,omitempty"`
+	Version uint64 `json:"version"`
+	Start   int    `json:"start"`
+	End     int    `json:"end"`
+	Text    string `json:"text"`
+	Author  string `json:"author,omitempty"` // "agent:claude-1", "user", ...
+}
+
+// BufferEditResult is the version after the edit.
+type BufferEditResult struct {
+	Version uint64 `json:"version"`
+}
+
+// BufferSaveParams selects the buffer; an empty path means the open one.
+type BufferSaveParams struct {
+	Path string `json:"path,omitempty"`
+}
+
+// BufferSaveResult reports what was written.
+type BufferSaveResult struct {
+	Version uint64 `json:"version"`
+	Bytes   int64  `json:"bytes"`
+}
+
+// RevealParams moves the cursor and scrolls it into view. Line and Col are
+// 1-based, as in the status bar.
+type RevealParams struct {
+	Path string `json:"path,omitempty"`
+	Line int    `json:"line"`
+	Col  int    `json:"col"`
+}
+
+// BufferChanged is the buffer.changed event.
+type BufferChanged struct {
+	Buffer BufferInfo `json:"buffer"`
+	Author string     `json:"author,omitempty"`
+}
+
+// BufferSaved is the buffer.saved event.
+type BufferSaved struct {
+	Buffer BufferInfo `json:"buffer"`
+	Bytes  int64      `json:"bytes"`
+}
+
+// KeysParams changes the keymap for the session.
+type KeysParams struct {
+	Keys string `json:"keys"` // "vim" or "select"
+}
+
+// SubscribeParams selects the events a connection wants. An empty list
+// leaves the subscription unchanged; known event names are buffer.changed and
+// buffer.saved.
+type SubscribeParams struct {
+	Events []string `json:"events"`
+}

@@ -1,9 +1,8 @@
 // Package ui implements widgets, layout, the cell buffer and frame diffing.
 //
 // The core draws every frame into a Grid. The grid knows nothing about
-// terminals: the client (package client) turns it into tcell calls today and
-// into cell diffs over the session socket in M1 (docs/ARCHITECTURE.md,
-// section 3).
+// terminals: the server turns it into cell diffs for attached clients, and
+// the client paints those diffs with tcell (docs/ARCHITECTURE.md, section 3).
 package ui
 
 import (

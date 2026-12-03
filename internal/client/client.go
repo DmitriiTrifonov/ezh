@@ -1,6 +1,7 @@
 // Package client is the TUI client: it paints frames and forwards input
-// (tcell). In M0 it drives the core in-process; in M1 the same loop talks to
-// a session server and paints cell diffs (docs/ARCHITECTURE.md, section 3).
+// (tcell). Attach is the thin client of a session server: it sends input and
+// paints the cell diffs the server pushes. Run drives a core in-process and
+// stays for tests and local experiments.
 package client
 
 import (
@@ -18,6 +19,7 @@ import (
 // Options configure the terminal.
 type Options struct {
 	Mouse bool
+	Keys  string // keymap to request from the session, "" to keep its own
 }
 
 // debounce coalesces the bursts of events one save produces (write,
@@ -39,7 +41,7 @@ func run(scr tcell.Screen, c *core.Core, opt Options) error {
 		return err
 	}
 	defer scr.Fini()
-	t := &term{scr: scr, core: c, full: true}
+	t := &term{scr: scr, core: c}
 	if opt.Mouse {
 		scr.EnableMouse(tcell.MouseDragEvents)
 	}
@@ -60,12 +62,12 @@ func run(scr tcell.Screen, c *core.Core, opt Options) error {
 
 	var reload <-chan time.Time
 	var timer *time.Timer
-	for !c.Quit() {
+	for !c.Quit() && !c.Detach() {
 		t.paint()
 		select {
 		case ev := <-events:
 			t.handle(ev)
-			for len(events) > 0 && !c.Quit() { // a paste or a fast typist: paint once
+			for len(events) > 0 && !c.Quit() && !c.Detach() { // a paste or a fast typist: paint once
 				t.handle(<-events)
 			}
 		case ev := <-w.events():
@@ -85,17 +87,27 @@ func run(scr tcell.Screen, c *core.Core, opt Options) error {
 		}
 		w.set(c.WatchPath()) // :e may have opened another file
 	}
+	if c.Detach() {
+		c.ClearDetach()
+	}
 	return nil
 }
 
 type term struct {
-	scr     tcell.Screen
-	core    *core.Core
+	scr   tcell.Screen
+	core  *core.Core
+	p     painter
+	mouse mouseState
+}
+
+// painter owns the screen-side state of a frame. Both the in-process client
+// and the remote one use it, so cell diffing, cursor handling and the title
+// are shared.
+type painter struct {
 	g, prev ui.Grid
 	full    bool
-	cursor  ui.CursorShape
+	cursor  ui.Cursor
 	title   string
-	mouse   mouseState
 }
 
 func (t *term) handle(ev tcell.Event) {
@@ -125,56 +137,72 @@ func (t *term) handle(ev tcell.Event) {
 
 // suspend hands the terminal back to the shell (Ctrl-Z) until fg.
 func (t *term) suspend() {
-	if err := t.scr.Suspend(); err != nil {
-		return
+	if suspend(t.scr) {
+		t.p.full = true
+	}
+}
+
+// suspend returns whether the terminal was resumed.
+func suspend(scr tcell.Screen) bool {
+	if err := scr.Suspend(); err != nil {
+		return false
 	}
 	_ = syscall.Kill(os.Getpid(), syscall.SIGTSTP)
-	_ = t.scr.Resume()
-	t.full = true
+	_ = scr.Resume()
+	return true
 }
 
 // paint renders a frame and sends only the cells that changed.
 func (t *term) paint() {
-	cur := t.core.Render(&t.g)
-	g := &t.g
-	if g.W != t.prev.W || g.H != t.prev.H {
-		t.full = true
+	cur := t.core.Render(&t.p.g)
+	t.p.paint(t.scr, cur, t.core.Title())
+}
+
+func (p *painter) paint(scr tcell.Screen, cur ui.Cursor, title string) {
+	g := &p.g
+	if g.W != p.prev.W || g.H != p.prev.H {
+		p.full = true
 	}
-	if t.full {
-		t.scr.Clear()
+	if p.full {
+		scr.Clear()
 	}
 	for i, cell := range g.Cells {
-		if cell.Ch == 0 || (!t.full && cell == t.prev.Cells[i]) {
+		if cell.Ch == 0 || (!p.full && cell == p.prev.Cells[i]) {
 			continue // a continuation cell is painted by its wide character
 		}
-		t.scr.SetContent(i%g.W, i/g.W, cell.Ch, nil, style(cell.Style))
+		scr.SetContent(i%g.W, i/g.W, cell.Ch, nil, style(cell.Style))
 	}
-	if cur.Shape != t.cursor {
+	if cur.Shape != p.cursor.Shape {
 		switch cur.Shape {
 		case ui.CursorBar:
-			t.scr.SetCursorStyle(tcell.CursorStyleSteadyBar)
+			scr.SetCursorStyle(tcell.CursorStyleSteadyBar)
 		case ui.CursorBlock:
-			t.scr.SetCursorStyle(tcell.CursorStyleSteadyBlock)
+			scr.SetCursorStyle(tcell.CursorStyleSteadyBlock)
 		}
-		t.cursor = cur.Shape
 	}
 	if cur.Shape == ui.CursorHidden {
-		t.scr.HideCursor()
+		scr.HideCursor()
 	} else {
-		t.scr.ShowCursor(cur.X, cur.Y)
+		scr.ShowCursor(cur.X, cur.Y)
 	}
-	if title := t.core.Title(); title != t.title {
-		t.scr.SetTitle(title)
-		t.title = title
+	p.cursor = cur
+	if title != p.title {
+		scr.SetTitle(title)
+		p.title = title
 	}
-	if t.full {
-		t.scr.Sync()
+	if p.full {
+		scr.Sync()
 	} else {
-		t.scr.Show()
+		scr.Show()
 	}
-	t.full = false
-	t.prev.Resize(g.W, g.H)
-	copy(t.prev.Cells, g.Cells)
+	p.full = false
+	p.prev.Resize(g.W, g.H)
+	copy(p.prev.Cells, g.Cells)
+}
+
+func (p *painter) repaint(scr tcell.Screen) {
+	p.full = true
+	p.paint(scr, p.cursor, p.title)
 }
 
 func style(s ui.Style) tcell.Style {
