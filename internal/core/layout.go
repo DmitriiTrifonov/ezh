@@ -81,7 +81,7 @@ func (c *Core) renderBase(g *ui.Grid) ui.Cursor {
 		}
 	default:
 		sy := y - 1
-		if c.terminalDirection == "top" {
+		if c.terminalDirection == "bottom" {
 			sy = y + h
 		}
 		for sx := 0; sx < c.w; sx++ {

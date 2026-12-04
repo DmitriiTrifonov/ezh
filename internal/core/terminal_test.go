@@ -415,3 +415,53 @@ func TestTerminalLayoutRenderDoesNotAllocate(t *testing.T) {
 		t.Fatalf("full-screen Render allocated %.2f times per frame", n)
 	}
 }
+
+func TestTerminalMouseResizeDirections(t *testing.T) {
+	for _, direction := range []string{"left", "right", "top", "bottom"} {
+		t.Run(direction, func(t *testing.T) {
+			c, _ := newCore(t, "hello\n")
+			c.Resize(100, 40)
+			c.ShowTerminal("agent-1", "kimi", markedTerminalFrame('A'))
+			if err := c.SetTerminalDirection(direction); err != nil {
+				t.Fatal(err)
+			}
+			before := c.TerminalSizes()[0]
+			x, y := 50, 20
+			dx, dy := 0, 0
+			switch direction {
+			case "left":
+				x = c.terminalWidth()
+				dx = 5
+			case "right":
+				x = c.w - c.terminalWidth() - 1
+				dx = -5
+			case "top":
+				y = c.terminalHeight()
+				dy = 5
+			case "bottom":
+				y = c.h - c.terminalHeight() - 1
+				dy = -5
+			}
+			var g ui.Grid
+			c.Render(&g)
+			separator := '─'
+			if direction == "left" || direction == "right" {
+				separator = '│'
+			}
+			if got := g.At(x, y).Ch; got != separator {
+				t.Fatalf("separator at (%d,%d) is %q, want %q", x, y, got, separator)
+			}
+			c.Mouse(Mouse{X: x, Y: y, Action: Press})
+			c.Mouse(Mouse{X: x + dx, Y: y + dy, Action: Drag})
+			c.Mouse(Mouse{X: x, Y: y, Action: Release})
+			after := c.TerminalSizes()[0]
+			if direction == "left" || direction == "right" {
+				if after.Width <= before.Width {
+					t.Fatalf("width %d -> %d", before.Width, after.Width)
+				}
+			} else if after.Height <= before.Height {
+				t.Fatalf("height %d -> %d", before.Height, after.Height)
+			}
+		})
+	}
+}
