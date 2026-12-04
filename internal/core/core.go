@@ -58,6 +58,7 @@ type Core struct {
 	gitPrefix           bool
 	bracketDir          int // ] or [ was pressed, waiting for c
 	git                 gitState
+	merge               mergeState
 	lsp                 lspState
 
 	w, h      int // screen size
@@ -151,6 +152,9 @@ func (c *Core) Info(s string) { c.info(s) }
 
 // Title is the terminal window title.
 func (c *Core) Title() string {
+	if c.merge.active {
+		return "ezh — merge: " + filepath.Base(c.merge.path)
+	}
 	if c.review.id != "" {
 		return "ezh — review: " + c.review.title
 	}
@@ -188,6 +192,10 @@ func (c *Core) Key(k string) {
 		if r := keyText(k); r != 0 {
 			c.paste = append(c.paste, r)
 		}
+		return
+	}
+	if c.merge.active {
+		c.mergeKey(k)
 		return
 	}
 	if c.git.commit.active {

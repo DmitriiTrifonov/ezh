@@ -208,6 +208,7 @@ func (c *Core) requestGitBlame() {
 // gitDocChanged drops per-buffer git state and refreshes it for the new
 // active document.
 func (c *Core) gitDocChanged() {
+	c.merge = mergeState{}
 	c.git.diffPath = ""
 	c.git.headHunks = nil
 	c.git.workHunks = nil
@@ -590,8 +591,10 @@ func (c *Core) gitKey(key string) {
 		c.toggleGitBlame()
 	case "t", "T", "е", "Е":
 		c.openGitStatus()
+	case "m", "M", "ь", "Ь":
+		c.openMerge()
 	default:
-		c.fail("unknown git key " + key + " (s stage · r revert · f/u file · d diff · c commit · l log · b blame · t status)")
+		c.fail("unknown git key " + key + " (s stage · r revert · f/u file · d diff · c commit · l log · b blame · t status · m merge)")
 	}
 }
 
@@ -694,6 +697,8 @@ func (c *Core) gitCommand(arg string) {
 		c.openGitLog(path)
 	case "blame":
 		c.toggleGitBlame()
+	case "merge", "resolve", "conflicts":
+		c.openMerge()
 	case "branch", "branches":
 		if rest == "" {
 			c.openGitBranches()

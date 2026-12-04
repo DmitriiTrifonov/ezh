@@ -38,6 +38,7 @@ var quickHelp = []paletteItem{
 	{label: "Space g t / s / r", detail: "git status / stage hunk / revert hunk"},
 	{label: "]c / [c", detail: "next / previous git hunk"},
 	{label: "Space g c / l / d", detail: "commit window / log / diff"},
+	{label: "Space g m", detail: "3-way merge of conflict markers"},
 	{label: "Space i / :agent", detail: "agent panels / run an agent"},
 	{label: "Ctrl-q d / :detach", detail: "detach the client; session keeps running"},
 	{label: ":w / :q", detail: "save / quit"},
@@ -229,11 +230,14 @@ Gutter signs show worktree changes against HEAD: + added, ~ modified,
   Space g l          log; Enter shows a commit, Esc returns
   Space g b          toggle inline blame of the current line
   Space g t          status: Enter opens a changed file
+  Space g m          merge view for conflict markers: o ours, t theirs,
+                     b both, u undo, n/p move, Ctrl-s apply & stage
   :git branch [name] list branches, or create and switch to name
   :git checkout <b>  switch branch
   :git stash / :git stash pop
   :git worktree add <path> [branch]
   :git commit [message]
+  :git merge         open the 3-way merge view for the active file
 
 Git commands run in the session, never on the core goroutine. The same
 status, diff, stage and commit operations are available to agents through

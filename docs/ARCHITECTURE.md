@@ -62,6 +62,7 @@ internal/
   syntax/           # tree-sitter + regex-подсветка, text objects
   lsp/              # клиент LSP, менеджер серверов
   git/              # обёртки над CLI и go-git, модели ханков
+  merge/            # разбор конфликтных маркеров и представления ours/result/theirs
   term/             # PTY, VT-эмулятор, терминальные панели
   task/             # TaskRunner
   agent/            # AgentHub, политики, changeset, журнал
@@ -245,7 +246,7 @@ deny  = ["git.push", "git.commit"]
 - **Log** (Space g l) — список коммитов с refs; `Enter` открывает полный патч выбранного коммита, `Esc` возвращает к списку. `:git diff [--staged]` показывает diff активного файла.
 - Ветки (`:git branch [name]`, `:git checkout <branch>`), stash (`:git stash`, `:git stash pop`) и worktree (`:git worktree add <path> [branch]`) работают из командной строки; список веток открывается палитрой.
 - **Core API и MCP:** `git.status`, `git.diff`, `git.stage` (файл или ханк) и `git.commit`; в MCP — `git_status`, `git_diff`, `git_stage`, `git_commit`. Статус в TUI обновляется после действий агента.
-- **3-way merge** конфликтов (ours | result | theirs) пока не реализован: конфликтующие файлы видны в статусе и коммит-окне как `UU`, но разрешать их нужно вручную или через `git checkout --ours/--theirs`.
+- **3-way merge** конфликтов: `Space g m` или `:git merge` разбирает маркеры `<<<<<<<`/`|||||||`/`=======`/`>>>>>>>` и открывает три панели ours | result | theirs. `o` берёт нашу сторону, `t` — чужую, `b` — обе, `u` возвращает конфликт в неразрешённое состояние, `n`/`p` ходят по конфликтам. `Ctrl-s` применяет результат одной правкой буфера, сохраняет файл и ставит его через `git add`; закрытие без `Ctrl-s` не трогает буфер. В окне статуса `Enter` на конфликтном файле сразу открывает merge-вид. Разбор и представления живут в `internal/merge`, ядро только хранит выборы и рисует панели.
 
 ## 10. Плагины
 
@@ -398,7 +399,7 @@ ezh mcp config             # напечатать MCP-сниппет для аг
 | **M2** Агенты | ✅ stdio `ezh mcp` для MCP-совместимых агентов; ✅ серверные PTY-панели для любой команды, с необязательным `agents.default` и приоритетом явно указанной команды; ✅ opt-in Claude IDE WebSocket с авторизацией, lock-файлом, выделением, dirty/save и блокирующим `openDiff` с `y`/`n` и отдельной agent undo-группой. Unix/WebSocket/PTY покрыты интеграционными и race-тестами | **Бутстрап:** ezh разрабатывается в ezh вместе с агентом, которого выбрал пользователь |
 | **M3** IDE-оболочка | ✅ дерево проекта, вкладки и вертикальные сплиты с мышью; ✅ Search Everywhere, Find Action, контекстное меню и настройка номеров строк; ✅ tree-sitter highlighting с динамическими грамматиками, `grammar fetch` и regex fallback; ✅ тайлинг нескольких PTY-агентов с четырёх сторон редактора, изменением размеров, разворотом панели на весь экран и независимым переключением фокуса | Навигация по проекту и работа с агентом без переключения всего экрана |
 | **M4** LSP | ✅ клиент LSP поверх stdio с `Content-Length`; ✅ `[languages]` с дефолтами и переопределением, ленивый процесс на язык × корень, инкрементальная синхронизация; ✅ diagnostics в gutter/статусе/`:problems` и события `diagnostics.changed`; ✅ completion, hover, definition, references, rename, code actions и formatting в редакторе; ✅ `lsp.*` в Core API и MCP, `ezh lsp install` и `ezh lsp status`; ✅ интеграционные тесты с фейковым сервером и опциональный тест с настоящим gopls | Комфортная работа на Go/TS/Rust |
-| **M5** Git | ✅ gutter `+ ~ -`, `]c`/`[c`, stage/revert ханка, inline blame, окно Commit с amend, log с патчем коммита, ветки, stash, worktree, `git.*` в Core API и MCP; ⏳ 3-way merge конфликтов | Ежедневная работа с git без выхода |
+| **M5** Git | ✅ gutter `+ ~ -`, `]c`/`[c`, stage/revert ханка, inline blame, окно Commit с amend, log с патчем коммита, ветки, stash, worktree, `git.*` в Core API и MCP; ✅ 3-way merge конфликтов (ours | result | theirs) с разрешением и авто-stage | Ежедневная работа с git без выхода |
 | **M6** Агенты II | Политики прав, changeset-ревью для любых MCP-агентов, ACP-клиент с чат-окном, worktree-изоляция, уведомления, очередь вопросов, TaskRunner и структурированный журнал действий (PTY, `EZH_SESSION` и статусы уже есть в M2) | Несколько агентов параллельно в разных worktree |
 | **M7** Плагины | Установка из git, lock, Lua API, process-плагины | Сторонний плагин ставится одной командой |
 | позже | DAP-отладчик, merge-tool, удалённые сессии по SSH, WASM-плагины | |

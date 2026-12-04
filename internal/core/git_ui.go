@@ -19,9 +19,14 @@ func (c *Core) openGitStatus() {
 		if f.OldPath != "" {
 			label = f.OldPath + " → " + f.Path
 		}
-		c.palette.all = append(c.palette.all, paletteItem{
+		item := paletteItem{
 			label: label, path: c.gitAbsolute(f.Path), detail: f.Label(),
-		})
+		}
+		if f.Conflicted {
+			item.action = paletteActionMerge
+			item.detail = f.Label() + " · merge"
+		}
+		c.palette.all = append(c.palette.all, item)
 	}
 	c.palette.items = append(c.palette.items, c.palette.all...)
 	if len(c.palette.items) == 0 {

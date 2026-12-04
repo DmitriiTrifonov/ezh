@@ -83,8 +83,10 @@ func waitGitStatus(t *testing.T, cli interface {
 	var last proto.GitStatusResult
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		err := cli.Call(ctx, proto.MethodGitStatus, proto.GitStatusParams{}, &last)
+		var current proto.GitStatusResult
+		err := cli.Call(ctx, proto.MethodGitStatus, proto.GitStatusParams{}, &current)
 		cancel()
+		last = current
 		if err == nil && want(last) {
 			return last
 		}
@@ -149,6 +151,115 @@ func TestGitAPISeesEditorSavesAndStagesHunk(t *testing.T) {
 			t.Fatalf("editor git status = %q %+v", branch, files)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestMergeConflictResolutionStagesFile(t *testing.T) {
+	opt, sess, cleanup := newGitTestSession(t)
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	repo := opt.Dir
+	writeRepoFile := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGitRetry(t, repo, "checkout", "-q", "-b", "feature")
+	writeRepoFile("package main\n\nfunc feature() {}\n")
+	runGitRetry(t, repo, "add", "main.go")
+	runGitRetry(t, repo, "commit", "-q", "-m", "feature side")
+	runGitRetry(t, repo, "checkout", "-q", "main")
+	writeRepoFile("package main\n\nfunc mainline() {}\n")
+	runGitRetry(t, repo, "add", "main.go")
+	runGitRetry(t, repo, "commit", "-q", "-m", "main side")
+	if out := runGitConflict(t, repo, "merge", "feature"); !strings.Contains(out, "CONFLICT") {
+		t.Fatalf("git merge did not conflict:\n%s", out)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		value, ok := sess.call(func(c *core.Core) any {
+			text, _ := c.BufferText()
+			return text
+		})
+		text, _ := value.(string)
+		if ok && strings.Contains(text, "<<<<<<<") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("editor did not reload the conflict markers: %q", text)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	sess.run(func(c *core.Core) {
+		for _, key := range []string{":", "g", "i", "t", " ", "m", "e", "r", "g", "e", "<CR>"} {
+			c.Key(key)
+		}
+		c.Key("t")
+		c.Key("<C-s>")
+	})
+
+	status := waitGitStatus(t, cli, func(s proto.GitStatusResult) bool {
+		return len(s.Files) == 1 && s.Files[0].Path == "main.go" && s.Files[0].Staged && !s.Files[0].Conflicted
+	})
+	if status.Files[0].Status != "M." {
+		t.Fatalf("status after merge = %+v", status.Files[0])
+	}
+	body, err := os.ReadFile(filepath.Join(repo, "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "package main\n\nfunc feature() {}\n" {
+		t.Fatalf("resolved file = %q", body)
+	}
+}
+
+func runGitFail(t *testing.T, dir string, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// runGitRetry retries while the session's status refresh holds the index
+// lock. The editor is already running by the time a test arranges a merge.
+func runGitRetry(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		out, err := runGitFail(t, dir, args...)
+		if err == nil {
+			return out
+		}
+		if !strings.Contains(out, "index.lock") || time.Now().After(deadline) {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// runGitConflict runs a command that is expected to fail, retrying only when
+// the failure is git's transient index lock.
+func runGitConflict(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		out, err := runGitFail(t, dir, args...)
+		if err != nil && !strings.Contains(out, "index.lock") {
+			return out
+		}
+		if err == nil {
+			t.Fatalf("git %s unexpectedly succeeded:\n%s", strings.Join(args, " "), out)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

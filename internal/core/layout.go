@@ -20,6 +20,9 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 	if c.git.view.kind != gitViewNone {
 		cur = c.renderGitView(g)
 	}
+	if c.merge.active {
+		cur = c.renderMerge(g)
+	}
 	return cur
 }
 
