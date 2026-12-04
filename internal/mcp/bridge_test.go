@@ -78,7 +78,8 @@ func TestBridgeTools(t *testing.T) {
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 	}
-	for _, want := range []string{"session_info", "buffer_list", "buffer_read", "buffer_edit", "buffer_save", "ui_reveal"} {
+	for _, want := range []string{"session_info", "buffer_list", "buffer_read", "buffer_edit", "buffer_save", "ui_reveal",
+		"git_status", "git_diff", "git_stage", "git_commit"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("tool %q is not registered: %v", want, names)
 		}

@@ -2,12 +2,13 @@
 
 A terminal IDE that combines vim keys with IntelliJ IDEA tooling and is built for AI agents.
 
-> Early stage: the multi-file IDE shell, detachable server sessions, tree-sitter highlighting, language servers, MCP and tiled agent terminals are implemented. Git integration is still ahead.
+> Early stage: the multi-file IDE shell, detachable server sessions, tree-sitter highlighting, language servers, git integration, MCP and tiled agent terminals are implemented.
 
 - **vim + select.** Modal editing on one selection-based core, with mouse support and external-file reloads for every open buffer.
 - **Project navigation.** Open files in tabs or vertical splits, browse the project tree, and use Search Everywhere, Find Action and right-click menus.
 - **Tree-sitter highlighting.** Dynamically loaded grammars support multiline constructs; a cached regex highlighter remains the fallback when a grammar is unavailable or CGO is disabled.
 - **Language servers.** Lazy LSP processes per language and workspace root provide diagnostics, completion, hover, definition, references, rename, code actions and formatting. Servers are configured in `[languages]`; `ezh lsp install` keeps them under `$EZH_HOME`.
+- **Git in the editor.** Gutter signs, `]c`/`[c` hunk navigation, stage/revert by hunk, inline blame, a commit window, log with commit patches, branches, stash and worktrees. The same status/diff/stage/commit operations are exposed through the Core API and MCP.
 - **Detach and keep working.** The session runs as a server and the TUI is only a client. Agents and unsaved buffers survive detach.
 - **Any agent CLI.** `:agent run -- <command>` in the editor (or `ezh agent run -- <command>` from a shell) starts exactly the command supplied by the user. An optional default can be configured; an explicit command always overrides it. Kimi Code, OpenCode, Pi, Claude and other CLIs run in server-owned PTY panels.
 - **Editor access for agents.** `ezh mcp` exposes versioned buffer reads, edits and saves, diagnostics and LSP queries to MCP-compatible agents over stdio. An optional Claude IDE WebSocket bridge provides selections and blocking diff review: `y` accepts and saves, `n` rejects.
@@ -74,6 +75,27 @@ Supported install names include `gopls`, `rust-analyzer`, `pyright`, `typescript
 
 In the editor: `Ctrl-Space` completes in insert mode (`Tab` accepts), `K` shows hover, `Space d` goes to definition, `Space r` lists references, `Space n` renames, `Space c` (or `Alt-Enter`) opens code actions, `Space f` formats, and `Space p` lists problems. Each is also a `:` command (`:hover`, `:definition`, `:references`, `:rename <new>`, `:codeaction`, `:format`, `:problems`).
 
+## Git
+
+When the session's project belongs to a git worktree, the editor shows `+ ~ -` signs in the gutter, the branch and changed-file count in the status line, and inline blame at the end of the current line.
+
+```
+]c / [c              next / previous hunk
+Space g s / r        stage / revert the hunk under the cursor
+Space g f / u        stage / unstage the whole file
+Space g d / c / l    diff / commit window / log
+Space g b / t        inline blame / status
+:git branch [name]   list branches, or create and switch
+:git checkout <b>    switch branch
+:git stash [pop]     stash or restore changes
+:git commit -m "…"   open the commit window with a prefilled message
+:git worktree add <path> [branch]
+```
+
+In the commit window `Space` toggles a file, `a` toggles all, `Tab` moves to the message, `Ctrl-s` commits and `Ctrl-a` toggles amend. In the log, `j`/`k` select a commit and `Enter` opens its patch; `Esc` returns. Git commands run asynchronously in the session: the editor never waits for the CLI, and the branch update still appears after an agent stages or commits through the API.
+
+`git.status`, `git.diff`, `git.stage` and `git.commit` are available to agents through the Core API; `ezh mcp` exposes them as `git_status`, `git_diff`, `git_stage` and `git_commit`.
+
 ## Tree-sitter grammars
 
 Install a grammar with `git` and a C compiler available in `PATH`:
@@ -94,7 +116,7 @@ bin/ezh mcp config --session myproj
 
 Merge the printed `mcpServers` entry into `~/.kimi-code/mcp.json` (or `$KIMI_CODE_HOME/mcp.json`). ezh never modifies Kimi's configuration. Start a new Kimi session after changing this file.
 
-The bridge exposes `session_info`, `buffer_list`/`buffer_read`/`buffer_edit`/`buffer_save`, `ui_reveal`, `diagnostics_get`, `lsp_hover`/`lsp_definition`/`lsp_references`/`lsp_rename` and `lsp_code_actions`/`lsp_apply_code_action`. LSP tools work on buffers that are open in the session; `diagnostics_get` with an empty path returns problems for every open buffer.
+The bridge exposes `session_info`, `buffer_list`/`buffer_read`/`buffer_edit`/`buffer_save`, `ui_reveal`, `diagnostics_get`, `lsp_hover`/`lsp_definition`/`lsp_references`/`lsp_rename`, `lsp_code_actions`/`lsp_apply_code_action`, and `git_status`/`git_diff`/`git_stage`/`git_commit`. LSP tools work on buffers that are open in the session; `diagnostics_get` with an empty path returns problems for every open buffer.
 
 Start and manage an agent from inside ezh:
 

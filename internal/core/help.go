@@ -35,6 +35,9 @@ var quickHelp = []paletteItem{
 	{label: "K / Space d / Space r", detail: "hover / definition / references"},
 	{label: "Space n / Space c / Space f", detail: "rename / code actions / format"},
 	{label: "Space p", detail: "problems"},
+	{label: "Space g t / s / r", detail: "git status / stage hunk / revert hunk"},
+	{label: "]c / [c", detail: "next / previous git hunk"},
+	{label: "Space g c / l / d", detail: "commit window / log / diff"},
 	{label: "Space i / :agent", detail: "agent panels / run an agent"},
 	{label: "Ctrl-q d / :detach", detail: "detach the client; session keeps running"},
 	{label: ":w / :q", detail: "save / quit"},
@@ -125,6 +128,8 @@ func helpSection(topic string) string {
 		return "Project and tabs"
 	case "mouse":
 		return "Mouse"
+	case "git", "diff", "commit", "blame", "log":
+		return "Git"
 	case "commands", "command":
 		return "Commands"
 	case "mcp":
@@ -208,6 +213,32 @@ Diagnostics appear as gutter markers, underlines and an E/W counter.
   Ctrl-q i/a/f/d        cycle / hide / full screen / detach client
 
 ` + agentHelpText() + `
+## Git
+---
+The session opens the worktree once a buffer is inside a git repository.
+Gutter signs show worktree changes against HEAD: + added, ~ modified,
+- deleted. Status shows the branch, ahead/behind and the changed-file count.
+
+  ]c / [c            next / previous change
+  Space g s          stage the hunk under the cursor
+  Space g r          revert the hunk under the cursor
+  Space g f / u      stage / unstage the whole file
+  Space g d          diff of the active file
+  Space g c          commit window: Space toggles a file, Tab edits the
+                     message, Ctrl-s commits, Ctrl-a toggles --amend
+  Space g l          log; Enter shows a commit, Esc returns
+  Space g b          toggle inline blame of the current line
+  Space g t          status: Enter opens a changed file
+  :git branch [name] list branches, or create and switch to name
+  :git checkout <b>  switch branch
+  :git stash / :git stash pop
+  :git worktree add <path> [branch]
+  :git commit [message]
+
+Git commands run in the session, never on the core goroutine. The same
+status, diff, stage and commit operations are available to agents through
+the Core API and MCP (` + "`git.status`" + `, ` + "`git.diff`" + `, ` + "`git.stage`" + `, ` + "`git.commit`" + `).
+
 ## Mouse
 -------
 Click puts the cursor, drag selects, double/triple click selects a word or

@@ -55,6 +55,9 @@ type Core struct {
 	agentReq            *AgentRequest
 	terminalMouseReq    *TerminalMouse
 	leader              bool
+	gitPrefix           bool
+	bracketDir          int // ] or [ was pressed, waiting for c
+	git                 gitState
 	lsp                 lspState
 
 	w, h      int // screen size
@@ -187,6 +190,22 @@ func (c *Core) Key(k string) {
 		}
 		return
 	}
+	if c.git.commit.active {
+		c.commitKey(k)
+		return
+	}
+	if c.git.view.kind != gitViewNone {
+		c.gitViewKey(k)
+		return
+	}
+	if k == "<Esc>" {
+		c.gitPrefix = false
+		c.bracketDir = 0
+		c.leader = false
+		c.gPrefix = false
+		c.windowPrefix = false
+		c.detachPrefix = false
+	}
 	if c.detachPrefix {
 		c.detachPrefix = false
 		// в is the D key in the Russian layout; the command may be typed
@@ -226,6 +245,27 @@ func (c *Core) Key(k string) {
 		c.leaderKey(k)
 		return
 	}
+	if c.gitPrefix {
+		c.gitPrefix = false
+		c.gitKey(k)
+		return
+	}
+	if c.bracketDir != 0 {
+		dir := c.bracketDir
+		c.bracketDir = 0
+		if c.km.Mode() == vim.Normal && (k == "c" || k == "с") {
+			c.jumpHunk(dir)
+			return
+		}
+		if dir > 0 {
+			c.km.Feed("]")
+		} else {
+			c.km.Feed("[")
+		}
+		c.km.Feed(k)
+		c.follow()
+		return
+	}
 	if c.windowPrefix {
 		c.windowPrefix = false
 		c.splitKey(k)
@@ -255,6 +295,14 @@ func (c *Core) Key(k string) {
 	}
 	if (k == "g" || k == "п") && !c.project.focused && c.km.Mode() == vim.Normal && !c.km.Pending() {
 		c.gPrefix = true
+		return
+	}
+	if (k == "]" || k == "[") && c.km.Mode() == vim.Normal && !c.km.Pending() && c.gitSigns() {
+		if k == "]" {
+			c.bracketDir = 1
+		} else {
+			c.bracketDir = -1
+		}
 		return
 	}
 	if (k == " " || k == "<Space>") && c.km.Mode() == vim.Normal && !c.km.Pending() {
@@ -411,6 +459,7 @@ func (c *Core) follow() {
 			c.left = col - tw + 1
 		}
 	}
+	c.requestGitBlame()
 }
 
 // loadLine copies line into c.line and returns its start offset.
@@ -493,7 +542,10 @@ func (c *Core) diskChanged(d *Doc, km vim.Keymap) {
 	}
 	c.info(fmt.Sprintf("%q reloaded: it changed on disk (u undoes)", d.short()))
 	if d == c.doc {
+		c.gitDocChanged()
 		c.follow()
+	} else {
+		c.requestGitRefresh()
 	}
 }
 
@@ -653,6 +705,8 @@ func (c *Core) exec(line string) {
 		}
 	case "agent":
 		c.agentCommand(arg)
+	case "git":
+		c.gitCommand(arg)
 	case "detach":
 		c.detach = true
 	default:
@@ -698,6 +752,7 @@ func (c *Core) write(arg string, bang bool) bool {
 		return false
 	}
 	c.savedPaths = append(c.savedPaths, d.Path)
+	c.gitDocChanged()
 	c.info(fmt.Sprintf("%q %dL, %dB written", d.short(), d.buf.Snapshot().LineCount(), n))
 	return true
 }
@@ -724,6 +779,7 @@ func (c *Core) edit(arg string, bang bool) {
 			return
 		}
 		d.ed.ClampNormal()
+		c.gitDocChanged()
 		c.info(fmt.Sprintf("%q loaded from disk (u undoes)", d.short()))
 		c.follow()
 		return

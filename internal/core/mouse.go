@@ -46,6 +46,8 @@ func (c *Core) Mouse(m Mouse) {
 		c.gPrefix = false
 		c.windowPrefix = false
 		c.leader = false
+		c.gitPrefix = false
+		c.bracketDir = 0
 		c.detachPrefix = false
 	}
 	if c.lsp.hover.active {

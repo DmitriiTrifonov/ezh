@@ -1,0 +1,345 @@
+package git
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func testRepo(t *testing.T) *Repo {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := t.TempDir()
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(config, []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	t.Setenv("GIT_CONFIG_SYSTEM", config)
+	t.Setenv("GIT_AUTHOR_NAME", "Test Author")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "Test Author")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+	gitCmd(t, dir, "init", "-q", "-b", "main")
+	return Open(dir)
+}
+
+func gitCmd(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = commandEnv()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return string(out)
+}
+
+func writeFile(t *testing.T, dir, name, text string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStatusDiffStageAndCommit(t *testing.T) {
+	repo := testRepo(t)
+	ctx := context.Background()
+	writeFile(t, repo.Root, "a.txt", "one\ntwo\nthree\n")
+	gitCmd(t, repo.Root, "add", "a.txt")
+	gitCmd(t, repo.Root, "commit", "-q", "-m", "initial")
+
+	writeFile(t, repo.Root, "a.txt", "one\nTWO\nthree\nfour\n")
+	writeFile(t, repo.Root, "b.txt", "new\n")
+	status, err := repo.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Branch != "main" || len(status.Files) != 2 {
+		t.Fatalf("status = %+v", status)
+	}
+	byPath := map[string]FileStatus{}
+	for _, f := range status.Files {
+		byPath[f.Path] = f
+	}
+	if f := byPath["a.txt"]; f.Worktree != 'M' || !f.Unstaged || f.Staged {
+		t.Fatalf("a.txt = %+v", f)
+	}
+	if f := byPath["b.txt"]; !f.Untracked || f.Label() != "??" {
+		t.Fatalf("b.txt = %+v", f)
+	}
+
+	files, err := repo.Diff(ctx, "a.txt", DiffWorktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || len(files[0].Hunks) != 1 {
+		t.Fatalf("diff = %+v", files)
+	}
+	hunk := files[0].Hunks[0]
+	if hunk.NewStart != 1 || hunk.NewLines != 4 || len(hunk.Lines) == 0 {
+		t.Fatalf("hunk = %+v", hunk)
+	}
+	if err := repo.StageHunk(ctx, hunk); err != nil {
+		t.Fatal(err)
+	}
+	status, err = repo.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range status.Files {
+		if f.Path == "a.txt" && (!f.Staged || f.Unstaged) {
+			t.Fatalf("a.txt after stage = %+v", f)
+		}
+	}
+
+	hash, err := repo.Commit(ctx, "change a", []string{"a.txt"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hash) != 40 {
+		t.Fatalf("commit hash %q", hash)
+	}
+	status, err = repo.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Files) != 1 || status.Files[0].Path != "b.txt" {
+		t.Fatalf("status after commit = %+v", status)
+	}
+}
+
+func TestAmendKeepsOneCommit(t *testing.T) {
+	repo := testRepo(t)
+	ctx := context.Background()
+	writeFile(t, repo.Root, "a.txt", "one\n")
+	gitCmd(t, repo.Root, "add", "a.txt")
+	gitCmd(t, repo.Root, "commit", "-q", "-m", "first")
+	writeFile(t, repo.Root, "a.txt", "one\ntwo\n")
+	if _, err := repo.Commit(ctx, "first, fixed", []string{"a.txt"}, true); err != nil {
+		t.Fatal(err)
+	}
+	commits, err := repo.Log(ctx, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commits) != 1 || commits[0].Subject != "first, fixed" {
+		t.Fatalf("log after amend = %+v", commits)
+	}
+	// An empty path list with --amend only rewrites the message.
+	if _, err := repo.Commit(ctx, "first, renamed", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if commits, _ = repo.Log(ctx, "", 10); len(commits) != 1 || commits[0].Subject != "first, renamed" {
+		t.Fatalf("message-only amend = %+v", commits)
+	}
+}
+
+func TestCommitUntrackedPath(t *testing.T) {
+	repo := testRepo(t)
+	ctx := context.Background()
+	writeFile(t, repo.Root, "new.txt", "hello\n")
+	hash, err := repo.Commit(ctx, "add new", []string{"new.txt"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hash) != 40 {
+		t.Fatalf("hash = %q", hash)
+	}
+	status, err := repo.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Files) != 0 {
+		t.Fatalf("status after commit = %+v", status)
+	}
+}
+
+func TestRevertHunkAndStageFile(t *testing.T) {
+	repo := testRepo(t)
+	ctx := context.Background()
+	writeFile(t, repo.Root, "a.txt", "a\nb\nc\n")
+	gitCmd(t, repo.Root, "add", "a.txt")
+	gitCmd(t, repo.Root, "commit", "-q", "-m", "initial")
+	writeFile(t, repo.Root, "a.txt", "a\nB\nc\n")
+
+	files, err := repo.Diff(ctx, "a.txt", DiffWorktree)
+	if err != nil || len(files) != 1 || len(files[0].Hunks) != 1 {
+		t.Fatalf("diff = %+v, %v", files, err)
+	}
+	if err := repo.RevertHunk(ctx, files[0].Hunks[0]); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := os.ReadFile(filepath.Join(repo.Root, "a.txt"))
+	if string(body) != "a\nb\nc\n" {
+		t.Fatalf("revert left %q", body)
+	}
+
+	writeFile(t, repo.Root, "a.txt", "a\nB\nc\n")
+	if err := repo.StageFile(ctx, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UnstageFile(ctx, "a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	status, err := repo.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(status.Files) != 1 || !status.Files[0].Unstaged {
+		t.Fatalf("status = %+v", status)
+	}
+}
+
+func TestUnbornRepository(t *testing.T) {
+	repo := testRepo(t)
+	ctx := context.Background()
+	writeFile(t, repo.Root, "first.txt", "hello\n")
+	status, err := repo.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Branch != "main" || len(status.Files) != 1 || !status.Files[0].Untracked {
+		t.Fatalf("status = %+v", status)
+	}
+	if err := repo.StageFile(ctx, "first.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UnstageFile(ctx, "first.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ = repo.Status(ctx); len(status.Files) != 1 || !status.Files[0].Untracked {
+		t.Fatalf("after unstage = %+v", status)
+	}
+}
+
+func TestBlameAndLog(t *testing.T) {
+	repo := testRepo(t)
+	ctx := context.Background()
+	writeFile(t, repo.Root, "a.txt", "first\nsecond\n")
+	gitCmd(t, repo.Root, "add", "a.txt")
+	gitCmd(t, repo.Root, "commit", "-q", "-m", "add a")
+	writeFile(t, repo.Root, "a.txt", "first\nsecond\nthird\n")
+	gitCmd(t, repo.Root, "add", "a.txt")
+	gitCmd(t, repo.Root, "commit", "-q", "-m", "extend a")
+
+	blame, err := repo.Blame(ctx, "a.txt", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blame.Author != "Test Author" || blame.Summary != "add a" || blame.Time.IsZero() || blame.Uncommitted {
+		t.Fatalf("blame = %+v", blame)
+	}
+
+	commits, err := repo.Log(ctx, "a.txt", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(commits) != 2 || commits[0].Subject != "extend a" || commits[1].Subject != "add a" {
+		t.Fatalf("log = %+v", commits)
+	}
+	if commits[0].Short == "" || commits[0].Hash == "" || commits[0].Time.IsZero() {
+		t.Fatalf("log entry = %+v", commits[0])
+	}
+	lines, err := repo.Show(ctx, commits[0].Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "+third") {
+		t.Fatalf("show = %q", lines)
+	}
+
+	writeFile(t, repo.Root, "a.txt", "first\nsecond\nTHIRD\n")
+	blame, err = repo.Blame(ctx, "a.txt", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !blame.Uncommitted || blame.Author != "you" {
+		t.Fatalf("uncommitted blame = %+v", blame)
+	}
+}
+
+func TestParseStatusHeadersAndRename(t *testing.T) {
+	out := []byte("# branch.oid abc\x00# branch.head main\x00# branch.upstream origin/main\x00" +
+		"# branch.ab +2 -3\x00" +
+		"1 .M N... 100644 100644 100644 abc abc a.txt\x00" +
+		"2 R. N... 100644 100644 100644 abc abc R100 new.txt\x00old.txt\x00" +
+		"u UU N... 100644 100644 100644 100644 abc abc abc conflict.txt\x00")
+	st := ParseStatus(out)
+	if st.Branch != "main" || st.Upstream != "origin/main" || st.Ahead != 2 || st.Behind != 3 {
+		t.Fatalf("branch = %+v", st)
+	}
+	if len(st.Files) != 3 {
+		t.Fatalf("files = %+v", st.Files)
+	}
+	if st.Files[1].OldPath != "old.txt" || !st.Files[1].Staged {
+		t.Fatalf("rename = %+v", st.Files[1])
+	}
+	if !st.Files[2].Conflicted || st.Files[2].Label() != "UU" {
+		t.Fatalf("conflict = %+v", st.Files[2])
+	}
+}
+
+func TestParseDiffHandlesMultipleHunksAndNoNewline(t *testing.T) {
+	diff := `diff --git a/a.txt b/a.txt
+--- a/a.txt
++++ b/a.txt
+@@ -1,3 +1,3 @@ func main()
+ one
+-two
++TWO
+ three
+@@ -10,2 +10,3 @@
+ ten
++eleven
+ twelve
+\ No newline at end of file
+`
+	files := ParseDiff([]byte(diff))
+	if len(files) != 1 || len(files[0].Hunks) != 2 {
+		t.Fatalf("files = %+v", files)
+	}
+	if files[0].Path != "a.txt" || files[0].Hunks[0].Section != "func main()" {
+		t.Fatalf("first hunk = %+v", files[0])
+	}
+	patch := string(files[0].Hunks[0].Patch())
+	if !strings.Contains(patch, "--- a/a.txt") || !strings.Contains(patch, "+TWO") {
+		t.Fatalf("patch = %q", patch)
+	}
+	if kind := files[0].Hunks[1].Lines[len(files[0].Hunks[1].Lines)-1].Kind; kind != '\\' {
+		t.Fatalf("no-newline marker = %q", kind)
+	}
+}
+
+func TestDiscover(t *testing.T) {
+	repo := testRepo(t)
+	sub := filepath.Join(repo.Root, "a", "b")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	root, err := Discover(ctx, sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root != repo.Root {
+		t.Fatalf("root = %q, want %q", root, repo.Root)
+	}
+	if !repo.Contains(filepath.Join(sub, "file.txt")) {
+		t.Fatal("path containment is wrong")
+	}
+	if rel, ok := repo.Relative(filepath.Join(sub, "file.txt")); !ok || rel != "a/b/file.txt" {
+		t.Fatalf("relative path = %q, %v", rel, ok)
+	}
+}

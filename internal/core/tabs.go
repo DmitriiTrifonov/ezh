@@ -37,6 +37,7 @@ func (c *Core) loadTab(index int) {
 	t := c.tabs[index]
 	c.doc, c.km, c.top, c.left = t.doc, t.km, t.top, t.left
 	c.refreshDiagnosticText()
+	c.gitDocChanged()
 }
 
 func (c *Core) openTab(path string) error {
@@ -221,6 +222,7 @@ func (c *Core) SaveBufferPath(path string) (BufferInfo, int64, error) {
 		return bufferInfo(d), 0, err
 	}
 	c.savedPaths = append(c.savedPaths, d.Path)
+	c.gitDocChanged()
 	c.info(fmt.Sprintf("%q %dL, %dB written", d.short(), d.buf.Snapshot().LineCount(), n))
 	return bufferInfo(d), n, nil
 }

@@ -54,6 +54,11 @@ const (
 	MethodLSPCodeActions     = "lsp.codeActions"
 	MethodLSPApplyCodeAction = "lsp.applyCodeAction"
 
+	MethodGitStatus = "git.status"
+	MethodGitDiff   = "git.diff"
+	MethodGitStage  = "git.stage"
+	MethodGitCommit = "git.commit"
+
 	MethodEventsSubscribe = "events.subscribe"
 
 	MethodAgentRun   = "agent.run"
@@ -396,6 +401,91 @@ type LSPCodeActionsResult struct {
 type LSPApplyCodeActionParams struct {
 	Path string `json:"path,omitempty"`
 	ID   int    `json:"id"`
+}
+
+// GitStatusParams selects the repository state. An empty path uses the
+// session's repository.
+type GitStatusParams struct {
+	Path string `json:"path,omitempty"`
+}
+
+// GitFileStatus is one changed file in git status.
+type GitFileStatus struct {
+	Path       string `json:"path"`
+	OldPath    string `json:"oldPath,omitempty"`
+	Status     string `json:"status"`
+	Staged     bool   `json:"staged"`
+	Unstaged   bool   `json:"unstaged"`
+	Untracked  bool   `json:"untracked,omitempty"`
+	Conflicted bool   `json:"conflicted,omitempty"`
+}
+
+// GitStatusResult is the branch and changed files of a repository.
+type GitStatusResult struct {
+	Root     string          `json:"root"`
+	Branch   string          `json:"branch"`
+	Upstream string          `json:"upstream,omitempty"`
+	Ahead    int             `json:"ahead,omitempty"`
+	Behind   int             `json:"behind,omitempty"`
+	Files    []GitFileStatus `json:"files"`
+}
+
+// GitDiffParams asks for the diff of one file. Without a path the whole
+// repository is diffed. Staged compares the index with HEAD.
+type GitDiffParams struct {
+	Path   string `json:"path,omitempty"`
+	Staged bool   `json:"staged,omitempty"`
+}
+
+// GitDiffLine is one line of a hunk; kind is " ", "+" or "-".
+type GitDiffLine struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// GitHunk is one @@ block. Patch is the exact text to apply, so an agent can
+// stage a hunk without rebuilding it.
+type GitHunk struct {
+	OldStart int           `json:"oldStart"`
+	OldLines int           `json:"oldLines"`
+	NewStart int           `json:"newStart"`
+	NewLines int           `json:"newLines"`
+	Section  string        `json:"section,omitempty"`
+	Lines    []GitDiffLine `json:"lines"`
+	Patch    string        `json:"patch"`
+}
+
+// GitDiffResult is a parsed diff plus its raw text.
+type GitDiffResult struct {
+	Path  string        `json:"path,omitempty"`
+	Hunks []GitHunk     `json:"hunks"`
+	Text  string        `json:"text"`
+	Files []GitFileDiff `json:"files,omitempty"`
+}
+
+// GitFileDiff groups hunks by file when the request covered the repository.
+type GitFileDiff struct {
+	Path    string    `json:"path"`
+	OldPath string    `json:"oldPath,omitempty"`
+	Hunks   []GitHunk `json:"hunks"`
+}
+
+// GitStageParams stages a whole file, or one hunk when Hunk is set.
+type GitStageParams struct {
+	Path string   `json:"path"`
+	Hunk *GitHunk `json:"hunk,omitempty"`
+}
+
+// GitCommitParams commits the selected repository-relative paths.
+type GitCommitParams struct {
+	Message string   `json:"message"`
+	Paths   []string `json:"paths,omitempty"`
+	Amend   bool     `json:"amend,omitempty"`
+}
+
+// GitCommitResult is the new commit hash.
+type GitCommitResult struct {
+	Commit string `json:"commit"`
 }
 
 // DiagnosticsChanged is the diagnostics.changed event.

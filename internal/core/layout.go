@@ -14,6 +14,12 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 	if c.lsp.hover.active {
 		cur = c.renderHover(g)
 	}
+	if c.git.commit.active {
+		cur = c.renderCommit(g)
+	}
+	if c.git.view.kind != gitViewNone {
+		cur = c.renderGitView(g)
+	}
 	return cur
 }
 

@@ -364,6 +364,7 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 		Paths:     p,
 		Name:      name,
 		Path:      abs,
+		Dir:       dir,
 		Editor:    cfg.Editor,
 		Agents:    cfg.Agents,
 		Languages: cfg.Languages,

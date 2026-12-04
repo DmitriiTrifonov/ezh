@@ -19,7 +19,11 @@ func (c *Core) gutterWidth(s edit.Text) int {
 	for ; n >= 10; n /= 10 {
 		d++
 	}
-	return max(d, 3) + 1
+	width := max(d, 3) + 1
+	if c.gitSigns() {
+		width++ // one column for +, ~ and -
+	}
+	return width
 }
 
 // renderEditor draws the active editor into g. It does not allocate in
@@ -41,6 +45,11 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 
 	rows := c.textRows()
 	gw := c.gutterWidth(s)
+	gitSigns := c.gitSigns()
+	numWidth := gw - 1
+	if gitSigns {
+		numWidth = gw - 2
+	}
 	tab := c.cfg.TabWidth
 	lines := edit.LastLine(s) + 1
 	primLine := edit.LineOf(s, prim.Head)
@@ -59,10 +68,15 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 				st = th.GutterCur
 			}
 			c.num = strconv.AppendInt(c.num[:0], int64(line+1), 10)
-			x := gw - 1 - len(c.num)
+			x := numWidth - len(c.num)
 			for _, b := range c.num {
 				g.Set(x, y0+y, rune(b), st)
 				x++
+			}
+			if gitSigns {
+				if mark, style := c.gitMarkGlyph(line); mark != 0 {
+					g.Set(numWidth, y0+y, mark, style)
+				}
 			}
 			if showDiags && line < len(c.lsp.lineSeverity) {
 				if sev := c.lsp.lineSeverity[line]; sev != 0 {
@@ -134,6 +148,12 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 		}
 		// The line end: the '\n' can be selected or carry a cursor.
 		paint(len(c.line), [2]rune{' ', 0}, 1, th.Text)
+		if blame := c.gitBlameAt(line); blame != "" {
+			bx := gw + col - c.left + 2
+			if bx > gw && bx < g.W-1 {
+				g.Text(bx, y0+y, g.W-1, blame, th.StatusDim)
+			}
+		}
 	}
 	c.renderStatus(g, s, prim)
 	c.renderMessage(g, &cur)
@@ -186,11 +206,19 @@ func (c *Core) renderStatus(g *ui.Grid, s edit.Text, prim edit.Range) {
 	c.num = append(c.num, ':')
 	c.num = strconv.AppendInt(c.num, int64(edit.Column(s, prim.Head)+1), 10)
 	c.num = append(c.num, ' ')
+	gitText := c.gitStatusText()
 	right := len(c.num) + len(c.km.Name()) + 3
+	if gitText != "" {
+		right += ui.TextWidth(gitText) + 1
+	}
 	rx := g.W - right
 	if rx > x {
-		g.Text(rx, y, g.W, c.km.Name(), th.StatusDim)
-		end := rx + len(c.km.Name()) + 2
+		cx := rx
+		if gitText != "" {
+			cx = g.Text(cx, y, g.W, gitText, th.StatusDim) + 1
+		}
+		g.Text(cx, y, g.W, c.km.Name(), th.StatusDim)
+		end := cx + len(c.km.Name()) + 2
 		for _, b := range c.num {
 			g.Set(end, y, rune(b), th.Status)
 			end++

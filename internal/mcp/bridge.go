@@ -113,11 +113,46 @@ func NewServer(client *rpc.Client, version string) *sdk.Server {
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.LSPApplyCodeActionParams) (*sdk.CallToolResult, proto.LSPRenameResult, error) {
 		return call[proto.LSPRenameResult](ctx, client, proto.MethodLSPApplyCodeAction, in)
 	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "git_status",
+		Description: "Read the branch, ahead/behind counts and changed files of the session's git repository.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.GitStatusParams) (*sdk.CallToolResult, proto.GitStatusResult, error) {
+		return call[proto.GitStatusResult](ctx, client, proto.MethodGitStatus, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "git_diff",
+		Description: "Read a parsed unified diff of one file, or of the whole repository when path is empty. Set staged for index-vs-HEAD.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.GitDiffParams) (*sdk.CallToolResult, proto.GitDiffResult, error) {
+		return call[proto.GitDiffResult](ctx, client, proto.MethodGitDiff, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "git_stage",
+		Description: "Stage a whole file, or one hunk returned by git_diff when hunk is set.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.GitStageParams) (*sdk.CallToolResult, gitStageResult, error) {
+		if _, _, err := call[bool](ctx, client, proto.MethodGitStage, in); err != nil {
+			return nil, gitStageResult{}, err
+		}
+		return nil, gitStageResult{Staged: true}, nil
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "git_commit",
+		Description: "Commit the selected repository-relative paths with a message. An empty paths list commits every change; amend rewrites the last commit.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.GitCommitParams) (*sdk.CallToolResult, proto.GitCommitResult, error) {
+		return call[proto.GitCommitResult](ctx, client, proto.MethodGitCommit, in)
+	})
 	return s
 }
 
 type revealResult struct {
 	Revealed bool `json:"revealed"`
+}
+
+type gitStageResult struct {
+	Staged bool `json:"staged"`
 }
 
 func call[Out any](ctx context.Context, client *rpc.Client, method string, params any) (*sdk.CallToolResult, Out, error) {

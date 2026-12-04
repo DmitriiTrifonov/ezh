@@ -16,6 +16,7 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/agent"
 	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
+	"github.com/DmitriiTrifonov/ezh/internal/git"
 	"github.com/DmitriiTrifonov/ezh/internal/lsp"
 	"github.com/DmitriiTrifonov/ezh/internal/proto"
 	"github.com/DmitriiTrifonov/ezh/internal/syntax"
@@ -30,6 +31,7 @@ type Options struct {
 	Paths     config.Paths
 	Name      string // session name, see NameForDir
 	Path      string // file to open, "" for a scratch buffer
+	Dir       string // working directory, default: the process directory
 	Editor    config.Editor
 	Agents    config.Agents
 	Languages map[string]config.Language
@@ -46,6 +48,9 @@ type Session struct {
 	w         *fileWatcher
 	agents    *agent.Hub
 	agentReqs chan core.AgentRequest
+
+	git     *git.Repo
+	gitReqs chan core.GitRequest
 
 	lsp            *lsp.Manager
 	lspQueue       *lspQueue
@@ -81,6 +86,7 @@ type Session struct {
 	ideWg    sync.WaitGroup
 	agentWg  sync.WaitGroup // the :agent worker
 	lspWg    sync.WaitGroup // the language-server worker
+	gitWg    sync.WaitGroup // the git worker
 	idePort  atomic.Int64
 }
 
@@ -110,6 +116,7 @@ func New(opt Options) (*Session, error) {
 		w:           w,
 		agents:      agent.NewHub(filepath.Join(opt.Paths.State, "agents")),
 		agentReqs:   make(chan core.AgentRequest, 8),
+		gitReqs:     make(chan core.GitRequest, 16),
 		lspQueue:    newLSPQueue(),
 		lspReqs:     make(chan core.LSPRequest, 16),
 		lspVersions: make(map[string]uint64),
@@ -119,11 +126,26 @@ func New(opt Options) (*Session, error) {
 		acceptErr:   make(chan error, 1),
 		clients:     make(map[*clientConn]struct{}),
 	}
-	if dir, err := os.Getwd(); err == nil {
-		s.dir = dir
-	} else {
-		s.dir = filepath.Dir(opt.Path)
+	s.dir = opt.Dir
+	if s.dir == "" {
+		if dir, err := os.Getwd(); err == nil {
+			s.dir = dir
+		} else {
+			s.dir = filepath.Dir(opt.Path)
+		}
 	}
+	if abs, err := filepath.Abs(s.dir); err == nil {
+		s.dir = abs
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	if root, err := git.Discover(ctx, s.dir); err == nil {
+		repo := git.Open(root)
+		if opt.Path == "" || repo.Contains(opt.Path) {
+			s.git = repo
+			c.SetGitRepo(root)
+		}
+	}
+	cancel()
 	s.lsp = lsp.NewManager(lsp.ManagerOptions{
 		Languages: opt.Languages, InstallDir: opt.Paths.LSP, Dir: s.dir,
 		OnDiagnostics: s.lspDiagnostics,
@@ -154,6 +176,7 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 		s.agentWg.Wait()
 		s.ideWg.Wait()
 		s.lspWg.Wait()
+		s.gitWg.Wait()
 		s.CloseAllReviews()
 		s.agents.Close()
 		if s.lsp != nil {
@@ -188,7 +211,15 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 		defer s.lspWg.Done()
 		s.serveLSP()
 	}()
+	if s.git != nil {
+		s.gitWg.Add(1)
+		go func() {
+			defer s.gitWg.Done()
+			s.serveGit()
+		}()
+	}
 	s.collectLSP(s.core)
+	s.collectGit(s.core)
 	s.updateLSPStatus(s.core)
 	s.loop()
 	return s.err
@@ -322,6 +353,7 @@ func (s *Session) loop() {
 			c.fn(s.core)
 			s.collectLSP(s.core)
 			s.collectSavedLSP(s.core)
+			s.collectGit(s.core)
 			if req, ok := s.core.TakeAgentRequest(); ok {
 				select {
 				case s.agentReqs <- req:
@@ -371,6 +403,7 @@ func (s *Session) loop() {
 				delete(pending, path)
 			}
 			s.collectLSP(s.core)
+			s.collectGit(s.core)
 			s.updateLSPStatus(s.core)
 			s.renderClients()
 		case err := <-s.acceptErr:

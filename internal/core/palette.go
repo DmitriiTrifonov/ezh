@@ -2,6 +2,7 @@ package core
 
 import (
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -19,6 +20,8 @@ const (
 	paletteProblems
 	paletteCodeActions
 	paletteHelp
+	paletteGitStatus
+	paletteGitBranches
 )
 
 type paletteItem struct {
@@ -72,6 +75,14 @@ var editorActions = []paletteItem{
 	{label: "Settings: Line Numbers Off", command: "set nonumber", detail: "editor.line_numbers"},
 	{label: "Settings: Use Vim Keys", command: "keys vim", detail: "editor.keys"},
 	{label: "Settings: Use Select Keys", command: "keys select", detail: "editor.keys"},
+	{label: "Git Status", command: "git status", detail: "Space g t"},
+	{label: "Git Diff", command: "git diff", detail: "Space g d"},
+	{label: "Git Log", command: "git log", detail: "Space g l"},
+	{label: "Git Commit", command: "git commit", detail: "Space g c"},
+	{label: "Git Stage File", command: "git stage", detail: "Space g f"},
+	{label: "Git Unstage File", command: "git unstage", detail: "Space g u"},
+	{label: "Git Blame", command: "git blame", detail: "Space g b"},
+	{label: "Git Branches", command: "git branch", detail: ":git branch"},
 	{label: "Run Agent", command: "agent run", detail: "agents.default"},
 	{label: "List Agents", command: "agent list", detail: "Space i"},
 	{label: "Detach Client", command: "detach", detail: "Ctrl-q d"},
@@ -116,7 +127,7 @@ func (c *Core) openActions() {
 
 func (c *Core) openContext(x, y int) {
 	c.palette = paletteState{kind: paletteContext, x: x, y: y, width: 30}
-	commands := []string{"write", "vsplit", "tabclose", "search", "actions", "project", "definition", "references", "codeaction", "rename ", "format", "problems"}
+	commands := []string{"write", "vsplit", "tabclose", "search", "actions", "project", "definition", "references", "codeaction", "rename ", "format", "problems", "git status", "git diff", "git log", "git commit"}
 	for _, command := range commands {
 		for _, action := range editorActions {
 			if action.command == command {
@@ -255,6 +266,18 @@ func (c *Core) paletteActivate() {
 			c.fail(err.Error())
 		}
 		return
+	case paletteGitStatus:
+		if item.path == "" {
+			return
+		}
+		if _, err := os.Stat(item.path); err != nil {
+			c.info("deleted file: " + item.label)
+			return
+		}
+		if err := c.Open(item.path); err != nil {
+			c.fail(err.Error())
+		}
+		return
 	case paletteCodeActions:
 		if item.action >= 0 && item.action < len(c.lsp.actions) {
 			c.lsp.generation++
@@ -342,6 +365,10 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 		title = " Code Actions "
 	case paletteHelp:
 		title = " Quick Reference "
+	case paletteGitStatus:
+		title = " Git Status "
+	case paletteGitBranches:
+		title = " Branches "
 	}
 	g.Fill(x, y, width, 1, ' ', th.ModeNormal)
 	g.Text(x, y, x+width, title, th.ModeNormal)
@@ -369,6 +396,9 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 	}
 	if c.palette.kind == paletteHelp {
 		g.Text(x+1, y+height-1, x+width-1, "Enter/Esc close · type to filter · :help opens the manual", th.StatusDim)
+	}
+	if c.palette.kind == paletteGitStatus {
+		g.Text(x+1, y+height-1, x+width-1, "Enter opens the file · Space g s/r stages or reverts a hunk", th.StatusDim)
 	}
 	if c.palette.kind == paletteContext {
 		return ui.Cursor{Shape: ui.CursorHidden}

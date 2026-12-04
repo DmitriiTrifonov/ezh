@@ -305,6 +305,9 @@ func (c *Core) leaderKey(key string) {
 		if !c.FocusNextTerminal() {
 			c.agentCommand("list")
 		}
+	case "g", "G", "п", "П":
+		c.gitPrefix = true
+		c.info("git: s stage · r revert · f/u file · d diff · c commit · l log · b blame · t status")
 	case "d", "D", "в", "В":
 		c.definition()
 	case "h", "H", "р", "Р":

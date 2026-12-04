@@ -19,13 +19,14 @@ type Cursor struct {
 // own colors so ezh fits light and dark terminals; accents use the 256-color
 // palette, which every terminal ezh targets supports.
 type Theme struct {
-	Text, Gutter, GutterCur, Tilde  Style
-	Selection, Cursor               Style
-	Status, StatusDim               Style
-	ModeNormal, ModeInsert, ModeSel Style
-	Message, Error                  Style
-	DiagnosticError, DiagnosticWarn Style
-	DiagnosticInfo, DiagnosticHint  Style
+	Text, Gutter, GutterCur, Tilde    Style
+	Selection, Cursor                 Style
+	Status, StatusDim                 Style
+	ModeNormal, ModeInsert, ModeSel   Style
+	Message, Error                    Style
+	DiagnosticError, DiagnosticWarn   Style
+	DiagnosticInfo, DiagnosticHint    Style
+	GitAdded, GitModified, GitDeleted Style
 	// Syntax is indexed by syntax.Kind.
 	Syntax [8]Style
 }
@@ -48,6 +49,9 @@ func DefaultTheme() Theme {
 		DiagnosticWarn:  Style{Fg: Palette(173), Attr: Underline},
 		DiagnosticInfo:  Style{Fg: Palette(110), Attr: Underline},
 		DiagnosticHint:  Style{Fg: Palette(245), Attr: Underline},
+		GitAdded:        Style{Fg: Palette(107)},
+		GitModified:     Style{Fg: Palette(173)},
+		GitDeleted:      Style{Fg: Palette(167)},
 	}
 	t.Syntax = [8]Style{
 		{},                               // plain
