@@ -30,7 +30,7 @@ func TestLoad(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("[editor]\nkeys = \"select\"\ntab_width = 8\n[agents]\ndefault = [\"kimi\", \"--continue\"]\nclaude_ide = false\n[plugins]\ninstall = [\"github.com/user/repo@v1\"]\n")
+	write("[editor]\nkeys = \"select\"\ntab_width = 8\n[agents]\ndefault = [\"kimi\", \"--continue\"]\nclaude_ide = false\n[plugins]\ninstall = [\"github.com/user/repo@v1\"]\n[remote]\nssh = \"ssh\"\nargs = [\"-p\", \"2222\"]\n")
 	c, err = Load(path)
 	if err != nil || c.Editor.Keys != "select" || c.Editor.TabWidth != 8 || !c.Editor.Mouse || c.Agents.ClaudeIDE {
 		t.Fatalf("got %+v, %v", c, err)
@@ -40,6 +40,13 @@ func TestLoad(t *testing.T) {
 	}
 	if got := strings.Join(c.Agents.Default, " "); got != "kimi --continue" {
 		t.Fatalf("default agent %q", got)
+	}
+	if c.Remote.SSH != "ssh" || strings.Join(c.Remote.Args, " ") != "-p 2222" || c.Remote.Ezh != "ezh" {
+		t.Fatalf("remote: %+v", c.Remote)
+	}
+	write("[remote]\nargs = [\"-p\", \"2222\"]\n")
+	if c, err = Load(path); err != nil || c.Remote.SSH != "ssh" || c.Remote.Ezh != "ezh" {
+		t.Fatalf("remote defaults: %+v, %v", c.Remote, err)
 	}
 
 	for in, want := range map[string]string{
@@ -55,6 +62,9 @@ func TestLoad(t *testing.T) {
 		"[debuggers.go]\ntransport = \"carrier\"\n":   "transport",
 		"[debuggers.go]\nrequest = \"spawn\"\n":       "request",
 		"[debuggers.python]\nextensions = [\"py\"]\n": "must start with a dot",
+		"[remote]\nssh = \"\"\n":                      "remote.ssh",
+		"[remote]\nezh = \"\"\n":                      "remote.ezh",
+		"[remote]\nargs = [\"\"]\n":                   "remote.args",
 	} {
 		write(in)
 		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), want) {

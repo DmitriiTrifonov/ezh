@@ -2,7 +2,7 @@
 
 A terminal IDE that combines vim keys with IntelliJ IDEA tooling and is built for AI agents.
 
-> Early stage: the multi-file IDE shell, detachable server sessions, tree-sitter highlighting, language servers, a DAP debugger, git integration, MCP, ACP, tiled agent terminals and git-installed plugins are implemented.
+> Early stage: the multi-file IDE shell, detachable server sessions, remote sessions over SSH, tree-sitter highlighting, language servers, a DAP debugger, git integration, MCP, ACP, tiled agent terminals and git-installed plugins are implemented.
 
 - **vim + select.** Modal editing on one selection-based core, with mouse support and external-file reloads for every open buffer.
 - **Project navigation.** Open files in tabs or vertical splits, browse the project tree, and use Search Everywhere, Find Action and right-click menus.
@@ -11,6 +11,7 @@ A terminal IDE that combines vim keys with IntelliJ IDEA tooling and is built fo
 - **Debugging.** Breakpoints in the gutter, `F5`/`F9`/`F10`/`F11` stepping and a Debug panel with the call stack and variables. Go runs through `dlv dap`; any other Debug Adapter Protocol adapter is configured in `[debuggers]`. The same `debug.*` operations are available through the Core API and MCP.
 - **Git in the editor.** Gutter signs, `]c`/`[c` hunk navigation, stage/revert by hunk, inline blame, a commit window, log with commit patches, branches, stash, worktrees and a 3-way merge view for conflicts (ours | result | theirs). The same status/diff/stage/commit operations are exposed through the Core API and MCP.
 - **Detach and keep working.** The session runs as a server and the TUI is only a client. Agents and unsaved buffers survive detach.
+- **Remote sessions.** `ezh ssh host /path/to/project` starts the session on that host and attaches the local TUI over SSH. Detach closes only the SSH connection; the remote session, its agents and unsaved buffers keep running.
 - **Any agent CLI.** `:agent run -- <command>` in the editor (or `ezh agent run -- <command>` from a shell) starts exactly the command supplied by the user. An optional default can be configured; an explicit command always overrides it. Kimi Code, OpenCode, Pi, Claude and other CLIs run in server-owned PTY panels.
 - **ACP chat.** `:agent acp -- kimi acp` (or `ezh agent acp -- kimi acp`) drives an Agent Client Protocol agent in a chat window: streamed answers, reasoning, tool calls, plans, cancellation and permission requests. The agent keeps running after detach.
 - **Editor access for agents.** `ezh mcp` exposes versioned buffer reads, edits and saves, diagnostics and LSP queries to MCP-compatible agents over stdio. An optional Claude IDE WebSocket bridge provides selections and blocking diff review: `y` accepts and saves, `n` rejects.
@@ -51,6 +52,29 @@ The command line accepts one initial file; open more inside the session:
 `gt` and `gT` switch to the next and previous tab from Normal mode.
 
 `Space e` toggles the project tree, `Space Space` opens Search Everywhere, and `Space a` opens Find Action. `Ctrl-w h/l/w/c` switches or closes editor splits. Tabs, the tree, palettes and split borders also work with the mouse; right-click opens a context menu. `F1` or `Space ?` opens a filterable quick reference, and `:help [topic]` opens the full manual in a scratch tab (`:q` closes it).
+
+## Remote sessions
+
+The editor runs on the remote host; only the TUI and the SSH connection are local:
+
+```sh
+ezh ssh devbox /srv/project      # start the session there if needed
+ezh ssh --session project devbox # reattach to an existing one
+ezh ssh --no-start --session project devbox
+```
+
+`ezh` must be installed in `PATH` on the remote host. The path is remote: use an absolute path or a relative one (`.` is the remote login directory); paths with spaces work because arguments are quoted, but `~` is not expanded. The session is an ordinary detached server, so `Ctrl-q d` / `:detach` only closes SSH — agents, LSP servers and unsaved buffers keep working on the remote machine, and `ezh ssh` brings them back. Use `ezh start [path]` on a machine to create a headless session without attaching at all.
+
+Ports and keys go in `~/.ezh/config/config.toml`:
+
+```toml
+[remote]
+ssh = "ssh"
+args = ["-p", "2222", "-i", "~/.ssh/work"]
+ezh = "ezh"          # remote executable, or an absolute path
+```
+
+If non-interactive SSH does not see `ezh` in `PATH`, set `remote.ezh` to its absolute path on the remote host. `--ssh-arg` adds one more argument for a single invocation. `ezh bridge` is the remote-side relay used by `ezh ssh`; it is normally started by SSH, not by hand.
 
 ## Language servers
 

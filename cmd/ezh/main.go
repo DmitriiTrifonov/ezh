@@ -56,6 +56,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return where(stdout, stderr)
 	case "attach":
 		return attachCmd(args[1:], stderr)
+	case "start":
+		return startCmd(args[1:], stdout, stderr)
+	case "bridge":
+		return bridgeCmd(args[1:], os.Stdin, stdout, stderr)
+	case "ssh":
+		return sshCmd(args[1:], stdout, stderr)
 	case "ls":
 		return listCmd(stdout, stderr)
 	case "kill":
@@ -638,6 +644,10 @@ Usage:
   ezh [--keys vim|select] [file]
                               attach to the project's session, or start one
   ezh attach [session]        attach to a running session
+  ezh start [path]            start a headless session without attaching
+  ezh bridge [--session <s>]  relay stdio to a session socket (used by ssh)
+  ezh ssh [--session <s>] <host> [path]
+                              attach to a session on another host over ssh
   ezh ls                      list sessions, clients and files
   ezh kill <session>          stop a session
   ezh serve --headless [path] run a session without a TUI

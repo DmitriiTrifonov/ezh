@@ -20,6 +20,17 @@ type Config struct {
 	Languages map[string]Language `toml:"languages"`
 	Debuggers map[string]Debugger `toml:"debuggers"`
 	Plugins   Plugins             `toml:"plugins"`
+	Remote    Remote              `toml:"remote"`
+}
+
+// Remote is the [remote] section used by `ezh ssh`. SSH is the ssh binary
+// (default "ssh"); Args are inserted before -T and the host, so port and
+// identity flags work without a wrapper script. Ezh is the executable searched
+// on the remote host (default "ezh").
+type Remote struct {
+	SSH  string   `toml:"ssh"`
+	Args []string `toml:"args"`
+	Ezh  string   `toml:"ezh"`
 }
 
 // Debugger configures one DAP adapter (docs/ARCHITECTURE.md, section 8.1).
@@ -115,6 +126,7 @@ func Default() Config {
 		Agents:    Agents{ClaudeIDE: false, Mode: "propose"},
 		Languages: DefaultLanguages(),
 		Debuggers: DefaultDebuggers(),
+		Remote:    Remote{SSH: "ssh", Ezh: "ezh"},
 	}
 }
 
@@ -359,6 +371,17 @@ func (c Config) validate(path string) error {
 		case "", "launch", "attach":
 		default:
 			return fmt.Errorf("%s: debuggers.%s.request = %q, want \"launch\" or \"attach\"", path, name, dbg.Request)
+		}
+	}
+	if strings.TrimSpace(c.Remote.SSH) == "" {
+		return fmt.Errorf("%s: remote.ssh must not be empty", path)
+	}
+	if strings.TrimSpace(c.Remote.Ezh) == "" {
+		return fmt.Errorf("%s: remote.ezh must not be empty", path)
+	}
+	for _, arg := range c.Remote.Args {
+		if arg == "" {
+			return fmt.Errorf("%s: remote.args: empty argument", path)
 		}
 	}
 	return nil
