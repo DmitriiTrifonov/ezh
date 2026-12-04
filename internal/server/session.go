@@ -20,6 +20,7 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/lsp"
 	"github.com/DmitriiTrifonov/ezh/internal/proto"
 	"github.com/DmitriiTrifonov/ezh/internal/syntax"
+	"github.com/DmitriiTrifonov/ezh/internal/task"
 )
 
 // debounce coalesces the bursts of events one save produces (write, chmod,
@@ -35,6 +36,8 @@ type Options struct {
 	Editor    config.Editor
 	Agents    config.Agents
 	Languages map[string]config.Language
+	// Notify shows a desktop notification; nil disables it (tests).
+	Notify func(title, body string)
 }
 
 // Session owns one editor state and serves it to clients.
@@ -51,6 +54,27 @@ type Session struct {
 
 	git     *git.Repo
 	gitReqs chan core.GitRequest
+
+	project config.Project
+	journal *agent.Journal
+
+	tasks    *task.Runner
+	taskReqs chan core.TaskRequest
+
+	notify func(title, body string)
+
+	acpMu    sync.Mutex
+	acpSet   map[string]*acpAgent
+	acpNext  int
+	chatReqs chan core.ChatRequest
+
+	questionsMu  sync.Mutex
+	questions    []*questionEntry
+	questionNext int
+
+	approvalsMu  sync.Mutex
+	approvals    []*approvalEntry
+	approvalNext int
 
 	lsp            *lsp.Manager
 	lspQueue       *lspQueue
@@ -85,6 +109,8 @@ type Session struct {
 	clientsW sync.WaitGroup // per-connection goroutines
 	ideWg    sync.WaitGroup
 	agentWg  sync.WaitGroup // the :agent worker
+	taskWg   sync.WaitGroup // the :task worker
+	acpWg    sync.WaitGroup // the :agent acp chat worker
 	lspWg    sync.WaitGroup // the language-server worker
 	gitWg    sync.WaitGroup // the git worker
 	idePort  atomic.Int64
@@ -137,6 +163,28 @@ func New(opt Options) (*Session, error) {
 	if abs, err := filepath.Abs(s.dir); err == nil {
 		s.dir = abs
 	}
+	project, err := config.LoadProject(s.dir)
+	if err != nil {
+		w.close()
+		return nil, err
+	}
+	s.project = project
+	s.notify = opt.Notify
+	s.journal = agent.NewJournal(filepath.Join(opt.Paths.State, "agents"))
+	s.acpSet = make(map[string]*acpAgent)
+	s.chatReqs = make(chan core.ChatRequest, 8)
+	s.taskReqs = make(chan core.TaskRequest, 8)
+	s.tasks = task.NewRunner(task.Options{
+		Root:   s.dir,
+		LogDir: filepath.Join(opt.Paths.State, "tasks"),
+		Env:    []string{"EZH_SESSION=" + opt.Name},
+		OnExit: s.taskExit,
+	})
+	specs := make(map[string]task.Spec, len(project.Tasks))
+	for name, t := range project.Tasks {
+		specs[name] = task.Spec{Command: t.Command, Dir: t.Dir}
+	}
+	s.tasks.SetSpecs(specs)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	if root, err := git.Discover(ctx, s.dir); err == nil {
 		repo := git.Open(root)
@@ -170,15 +218,20 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 	if s.lsp != nil {
 		s.lsp.SetContext(s.ctx)
 	}
+	s.tasks.SetContext(s.ctx)
 	defer func() {
 		s.cancel()
 		s.stop(nil)
 		s.agentWg.Wait()
+		s.acpWg.Wait()
+		s.closeAllACP()
+		s.taskWg.Wait()
 		s.ideWg.Wait()
 		s.lspWg.Wait()
 		s.gitWg.Wait()
 		s.CloseAllReviews()
 		s.agents.Close()
+		s.tasks.Close()
 		if s.lsp != nil {
 			s.lsp.CloseAll()
 		}
@@ -205,6 +258,16 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 	go func() {
 		defer s.agentWg.Done()
 		s.serveAgentRequests()
+	}()
+	s.taskWg.Add(1)
+	go func() {
+		defer s.taskWg.Done()
+		s.serveTaskRequests()
+	}()
+	s.acpWg.Add(1)
+	go func() {
+		defer s.acpWg.Done()
+		s.serveChatRequests()
 	}()
 	s.lspWg.Add(1)
 	go func() {
@@ -361,6 +424,20 @@ func (s *Session) loop() {
 					s.core.Warn("too many :agent commands; try again")
 				}
 			}
+			if req, ok := s.core.TakeTaskRequest(); ok {
+				select {
+				case s.taskReqs <- req:
+				default:
+					s.core.Warn("too many :task commands; try again")
+				}
+			}
+			if req, ok := s.core.TakeChatRequest(); ok {
+				select {
+				case s.chatReqs <- req:
+				default:
+					s.core.Warn("too many chat actions; try again")
+				}
+			}
 			if req, ok := s.core.TakeLSPRequest(); ok {
 				select {
 				case s.lspReqs <- req:
@@ -487,6 +564,6 @@ func (s *Session) info(c *core.Core) proto.SessionInfo {
 		Dir:    s.dir,
 		Path:   b.Path,
 		Keys:   c.Keys(),
-		Agents: s.agents.Count(),
+		Agents: s.agents.Count() + s.acpRunning(),
 	}
 }

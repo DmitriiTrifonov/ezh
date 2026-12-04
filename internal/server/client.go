@@ -4,6 +4,7 @@ import (
 	"net"
 	"sync"
 
+	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
 	"github.com/DmitriiTrifonov/ezh/internal/proto"
 	"github.com/DmitriiTrifonov/ezh/internal/rpc"
@@ -30,6 +31,12 @@ type clientConn struct {
 	subs     map[string]bool
 	watchID  string // detach this client when that agent exits
 
+	// Agent identity and policy, set by initialize. Empty for the TUI and
+	// CLI helpers; only MCP/ACP connections are gated.
+	agentID string
+	mode    string
+	policy  config.Policy
+
 	// Owned by the core goroutine.
 	grid, prev ui.Grid
 	seq        uint64
@@ -46,6 +53,7 @@ func newClientConn(s *Session, nc net.Conn) *clientConn {
 
 func (cc *clientConn) serve() {
 	cc.mux = rpc.NewMux()
+	cc.mux.Use(cc.sess.guard(cc))
 	cc.sess.register(cc)
 	go cc.writer()
 	_ = cc.mux.Serve(cc.sess.ctx, cc.conn)

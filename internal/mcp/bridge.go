@@ -66,6 +66,23 @@ func NewServer(client *rpc.Client, version string) *sdk.Server {
 	})
 
 	sdk.AddTool(s, &sdk.Tool{
+		Name:        "ui_notify",
+		Description: "Show a message in the editor, and a desktop notification when no client is attached.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.UINotifyParams) (*sdk.CallToolResult, notifyResult, error) {
+		if _, _, err := call[bool](ctx, client, proto.MethodUINotify, in); err != nil {
+			return nil, notifyResult{}, err
+		}
+		return nil, notifyResult{Notified: true}, nil
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "ui_ask",
+		Description: "Ask the human a question with options. Blocks until answered; the question is queued while the editor is detached.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.UIAskParams) (*sdk.CallToolResult, proto.UIAskResult, error) {
+		return call[proto.UIAskResult](ctx, client, proto.MethodUIAsk, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
 		Name:        "diagnostics_get",
 		Description: "Read language-server diagnostics for one buffer, or for every open buffer when path is empty. Positions are 1-based.",
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.LSPDiagnosticsParams) (*sdk.CallToolResult, proto.LSPDiagnosticsResult, error) {
@@ -144,11 +161,36 @@ func NewServer(client *rpc.Client, version string) *sdk.Server {
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.GitCommitParams) (*sdk.CallToolResult, proto.GitCommitResult, error) {
 		return call[proto.GitCommitResult](ctx, client, proto.MethodGitCommit, in)
 	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "task_list",
+		Description: "List tasks configured in the project's .ezh.toml and recent runs.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, proto.TaskListResult, error) {
+		return call[proto.TaskListResult](ctx, client, proto.MethodTaskList, struct{}{})
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "task_run",
+		Description: "Start a named build, test or lint task from the project's .ezh.toml.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.TaskRunParams) (*sdk.CallToolResult, proto.TaskInfo, error) {
+		return call[proto.TaskInfo](ctx, client, proto.MethodTaskRun, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "task_output",
+		Description: "Read the output tail of a task run; an empty id means the latest run.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.TaskOutputParams) (*sdk.CallToolResult, proto.TaskOutputResult, error) {
+		return call[proto.TaskOutputResult](ctx, client, proto.MethodTaskOutput, in)
+	})
 	return s
 }
 
 type revealResult struct {
 	Revealed bool `json:"revealed"`
+}
+
+type notifyResult struct {
+	Notified bool `json:"notified"`
 }
 
 type gitStageResult struct {

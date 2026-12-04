@@ -65,7 +65,7 @@ func newGitTestSession(t *testing.T) (Options, *Session, func()) {
 	return opt, s, cleanup
 }
 
-func runGit(t *testing.T, dir string, args ...string) {
+func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
@@ -73,6 +73,7 @@ func runGit(t *testing.T, dir string, args ...string) {
 	if err != nil {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
+	return string(out)
 }
 
 func waitGitStatus(t *testing.T, cli interface {

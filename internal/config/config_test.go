@@ -93,3 +93,74 @@ func TestLoadLanguages(t *testing.T) {
 		t.Fatalf(".ts selected %q", name)
 	}
 }
+
+func TestAgentPolicies(t *testing.T) {
+	a := Agents{
+		Mode:  "propose",
+		Allow: []string{"buffer.*"},
+		Ask:   []string{"task.*"},
+		Policies: map[string]Policy{
+			"kimi": {Mode: "direct", Deny: []string{"git.push"}},
+		},
+	}
+	base := a.PolicyFor("mcp")
+	if base.Mode != "propose" || len(base.Allow) != 1 || len(base.Ask) != 1 || base.Deny != nil {
+		t.Fatalf("default policy: %+v", base)
+	}
+	kimi := a.PolicyFor("kimi")
+	if kimi.Mode != "direct" || len(kimi.Allow) != 1 || kimi.Deny[0] != "git.push" {
+		t.Fatalf("named policy did not inherit: %+v", kimi)
+	}
+
+	project := ProjectAgents{
+		Deny: []string{"git.commit"},
+		Policies: map[string]Policy{
+			"kimi": {Allow: []string{"*"}},
+		},
+	}
+	effective := a.PolicyForProject("kimi", project)
+	if effective.Mode != "direct" {
+		t.Fatalf("project changed the mode: %+v", effective)
+	}
+	if len(effective.Allow) != 1 || effective.Allow[0] != "*" || len(effective.Ask) != 1 || effective.Deny[0] != "git.commit" {
+		t.Fatalf("project overlay: %+v", effective)
+	}
+}
+
+func TestLoadProject(t *testing.T) {
+	dir := t.TempDir()
+	if p, err := LoadProject(dir); err != nil || len(p.Tasks) != 0 {
+		t.Fatalf("missing .ezh.toml: %+v, %v", p, err)
+	}
+	body := `
+[agents]
+mode = "direct"
+deny = ["git.push"]
+
+[tasks.test]
+command = ["go", "test", "./..."]
+dir = "internal"
+
+[tasks.lint]
+command = ["go", "vet", "./..."]
+`
+	if err := os.WriteFile(filepath.Join(dir, ".ezh.toml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := LoadProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Agents.Mode != "direct" || p.Agents.Deny[0] != "git.push" {
+		t.Fatalf("project agents: %+v", p.Agents)
+	}
+	if got := p.Tasks["test"]; len(got.Command) != 3 || got.Dir != "internal" {
+		t.Fatalf("test task: %+v", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".ezh.toml"), []byte("[agents]\nmode = \"chaos\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadProject(dir); err == nil || !strings.Contains(err.Error(), "mode") {
+		t.Fatalf("invalid mode: %v", err)
+	}
+}

@@ -26,6 +26,7 @@ type TerminalPanelSize struct {
 
 // ShowTerminal shows an agent beside the editor and focuses its panel.
 func (c *Core) ShowTerminal(id, title string, frame term.Frame) {
+	c.chat.active = false
 	state := terminalState{id: id, title: title, status: " AGENT " + title, frame: frame}
 	found := false
 	for i := range c.terminals {
@@ -112,6 +113,27 @@ func (c *Core) HideTerminal() {
 	c.terminalLayoutDirty = true
 	c.lastTerminalID = ""
 	c.detachPrefix = false
+}
+
+// CloseTerminal removes an agent's panel whether or not the editor has focus.
+// :agent close stops the process instead of keeping its final screen, so the
+// freed space returns to the editor even when keys were going to the buffer.
+func (c *Core) CloseTerminal(id string) bool {
+	index := c.terminalIndex(id)
+	if index < 0 {
+		return false
+	}
+	c.terminals = append(c.terminals[:index], c.terminals[index+1:]...)
+	if c.terminal.id == id {
+		c.terminal.id = ""
+		c.detachPrefix = false
+		c.terminalFull = false
+	}
+	if c.lastTerminalID == id {
+		c.lastTerminalID = ""
+	}
+	c.terminalLayoutDirty = true
+	return true
 }
 
 // FocusEditor leaves all terminal panels visible but sends keys to the editor.

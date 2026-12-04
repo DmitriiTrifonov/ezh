@@ -15,29 +15,61 @@ const (
 	ReviewReject
 )
 
+type reviewKind uint8
+
+const (
+	reviewNone reviewKind = iota
+	reviewBlocking
+	reviewChangeset
+)
+
 type reviewState struct {
+	kind   reviewKind
 	id     string
 	title  string
 	status string
 	lines  []string
 	top    int
 	err    string
+
+	// Changeset review (reviewChangeset).
+	agent    string
+	path     string
+	base     string
+	version  uint64
+	hunks    []changesetHunk
+	selected int
 }
 
 // ShowReview opens a unified diff without changing the document.
 func (c *Core) ShowReview(id, title, oldText, newText string) {
+	c.chat.active = false
 	c.review = reviewState{
-		id: id, title: title, status: " REVIEW " + title + "  y accept · n reject · Ctrl-q d detach",
-		lines: unifiedDiff(oldText, newText),
+		kind:   reviewBlocking,
+		id:     id,
+		title:  title,
+		status: " REVIEW " + title + "  y accept · n reject · Ctrl-q d detach",
+		lines:  unifiedDiff(oldText, newText),
 	}
 	c.detachPrefix = false
 }
 
 // ActiveReview returns the visible diff ID.
-func (c *Core) ActiveReview() (string, bool) { return c.review.id, c.review.id != "" }
+func (c *Core) ActiveReview() (string, bool) {
+	if c.review.kind == reviewNone {
+		return "", false
+	}
+	if c.review.kind == reviewChangeset {
+		return "changeset:" + c.review.agent, true
+	}
+	return c.review.id, true
+}
+
+// ChangesetReviewActive reports whether the review is an agent changeset.
+func (c *Core) ChangesetReviewActive() bool { return c.review.kind == reviewChangeset }
 
 // CloseReview closes the diff without changing the document.
-func (c *Core) CloseReview() { c.review.id = ""; c.detachPrefix = false }
+func (c *Core) CloseReview() { c.review = reviewState{}; c.detachPrefix = false }
 
 // SetReviewError keeps the diff open and explains why it could not be accepted.
 func (c *Core) SetReviewError(err error) {
@@ -74,8 +106,12 @@ func (*reviewStaleError) Error() string {
 }
 
 // ReviewKey handles scrolling and review answers. Global detach keys return
-// ReviewNone, just as they do in a terminal panel.
+// ReviewNone, just as they do in a terminal panel. A changeset review is
+// handled entirely here and returns ReviewNone.
 func (c *Core) ReviewKey(key string) ReviewDecision {
+	if c.review.kind == reviewChangeset {
+		return c.changesetKey(key)
+	}
 	if c.detachPrefix {
 		c.detachPrefix = false
 		if key == "d" || key == "D" || key == "в" || key == "В" {
@@ -105,7 +141,8 @@ func (c *Core) ReviewKey(key string) ReviewDecision {
 func (c *Core) renderReview(g *ui.Grid) ui.Cursor {
 	rows := max(g.H-1, 0)
 	for y := 0; y < rows && c.review.top+y < len(c.review.lines); y++ {
-		line := c.review.lines[c.review.top+y]
+		lineNo := c.review.top + y
+		line := c.review.lines[lineNo]
 		st := c.theme.Text
 		if strings.HasPrefix(line, "+") {
 			st.Fg = ui.Palette(2)
@@ -114,11 +151,33 @@ func (c *Core) renderReview(g *ui.Grid) ui.Cursor {
 		} else if strings.HasPrefix(line, "@@") {
 			st.Fg = ui.Palette(4)
 		}
+		if c.review.kind == reviewChangeset {
+			if h := c.hunkAtLine(lineNo); h != nil {
+				if c.review.selected >= 0 && c.review.selected < len(c.review.hunks) && h == &c.review.hunks[c.review.selected] {
+					st.Bg = ui.Palette(238)
+				}
+				if lineNo == h.dispStart {
+					st.Attr |= ui.Bold
+					st.Bg = ui.Palette(236)
+				}
+			}
+		}
 		g.Text(0, y, g.W, line, st)
 	}
 	g.Fill(0, rows, g.W, 1, ' ', c.theme.Status)
 	g.Text(0, rows, g.W, c.review.status, c.theme.Status)
 	return ui.Cursor{Shape: ui.CursorHidden}
+}
+
+// hunkAtLine returns the hunk whose display range contains line, or nil.
+func (c *Core) hunkAtLine(line int) *changesetHunk {
+	for i := range c.review.hunks {
+		h := &c.review.hunks[i]
+		if line >= h.dispStart && line < h.dispEnd {
+			return h
+		}
+	}
+	return nil
 }
 
 func unifiedDiff(oldText, newText string) []string {

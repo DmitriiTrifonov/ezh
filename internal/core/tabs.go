@@ -22,6 +22,7 @@ type tabState struct {
 	top, left int
 	help      bool
 	helpKey   string
+	scratch   bool
 }
 
 func (c *Core) syncTab() {

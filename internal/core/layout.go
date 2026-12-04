@@ -23,6 +23,12 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 	if c.merge.active {
 		cur = c.renderMerge(g)
 	}
+	if c.approval.active {
+		cur = c.renderApprovals(g, cur)
+	}
+	if c.question.active {
+		cur = c.renderQuestions(g, cur)
+	}
 	return cur
 }
 
@@ -31,7 +37,10 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 func (c *Core) renderBase(g *ui.Grid) ui.Cursor {
 	g.Resize(c.w, c.h)
 	g.Fill(0, 0, g.W, g.H, ' ', c.theme.Text)
-	if c.review.id != "" {
+	if c.chat.active {
+		return c.renderChat(g)
+	}
+	if c.review.kind != reviewNone {
 		return c.renderReview(g)
 	}
 	if index := c.fullTerminalIndex(); index >= 0 {

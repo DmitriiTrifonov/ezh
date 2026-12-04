@@ -27,39 +27,52 @@ import (
 
 // Core is the editor state.
 type Core struct {
-	cfg                 config.Editor
-	theme               ui.Theme
-	doc                 *Doc
-	km                  vim.Keymap
-	tabs                []*tabState
-	activeTab           int
-	tabHits             []tabHit
-	split               bool
-	splitLeft           int
-	splitRight          int
-	splitWidth          int
-	resizingSplit       bool
-	windowPrefix        bool
-	gPrefix             bool // g was pressed, waiting for t/T (tabs)
-	project             projectState
-	palette             paletteState
-	terminals           []terminalState
-	terminal            terminalState
-	lastTerminalID      string
-	terminalFull        bool
-	terminalLayoutDirty bool
-	terminalDirection   string
-	terminalExtent      int
-	resizingTerminal    bool
-	review              reviewState
-	agentReq            *AgentRequest
-	terminalMouseReq    *TerminalMouse
-	leader              bool
-	gitPrefix           bool
-	bracketDir          int // ] or [ was pressed, waiting for c
-	git                 gitState
-	merge               mergeState
-	lsp                 lspState
+	cfg                    config.Editor
+	theme                  ui.Theme
+	doc                    *Doc
+	km                     vim.Keymap
+	tabs                   []*tabState
+	activeTab              int
+	tabHits                []tabHit
+	split                  bool
+	splitLeft              int
+	splitRight             int
+	splitWidth             int
+	resizingSplit          bool
+	windowPrefix           bool
+	gPrefix                bool // g was pressed, waiting for t/T (tabs)
+	project                projectState
+	palette                paletteState
+	terminals              []terminalState
+	terminal               terminalState
+	lastTerminalID         string
+	terminalFull           bool
+	terminalLayoutDirty    bool
+	terminalDirection      string
+	terminalExtent         int
+	resizingTerminal       bool
+	review                 reviewState
+	changeset              changesetState
+	changesetResolvedAgent string
+	changesetResolvedPath  string
+	agentReq               *AgentRequest
+	taskReq                *TaskRequest
+	approval               approvalState
+	approvalDecision       approvalDecision
+	question               questionState
+	questionAnswer         questionAnswer
+	chat                   chatState
+	chatReq                *ChatRequest
+	agentsRunning          int
+	agentsWaiting          int
+	agentsText             string
+	terminalMouseReq       *TerminalMouse
+	leader                 bool
+	gitPrefix              bool
+	bracketDir             int // ] or [ was pressed, waiting for c
+	git                    gitState
+	merge                  mergeState
+	lsp                    lspState
 
 	w, h      int // screen size
 	top, left int // first visible line, first visible display column
@@ -155,7 +168,10 @@ func (c *Core) Title() string {
 	if c.merge.active {
 		return "ezh — merge: " + filepath.Base(c.merge.path)
 	}
-	if c.review.id != "" {
+	if c.chat.active {
+		return "ezh — chat: " + c.chat.title
+	}
+	if c.review.kind != reviewNone {
 		return "ezh — review: " + c.review.title
 	}
 	if c.terminal.id != "" {
@@ -192,6 +208,18 @@ func (c *Core) Key(k string) {
 		if r := keyText(k); r != 0 {
 			c.paste = append(c.paste, r)
 		}
+		return
+	}
+	if c.question.active {
+		c.questionKey(k)
+		return
+	}
+	if c.approval.active {
+		c.approvalKey(k)
+		return
+	}
+	if c.chat.active {
+		c.chatKey(k)
 		return
 	}
 	if c.merge.active {
@@ -594,7 +622,7 @@ func (c *Core) exec(line string) {
 	case "w", "write":
 		c.write(arg, bang)
 	case "q", "quit", "qa", "qall":
-		if c.doc != nil && c.tabs[c.activeTab].help && len(c.tabs) > 1 {
+		if c.doc != nil && (c.tabs[c.activeTab].help || c.tabs[c.activeTab].scratch) && len(c.tabs) > 1 {
 			c.closeTab(bang)
 			return
 		}
@@ -713,6 +741,12 @@ func (c *Core) exec(line string) {
 		}
 	case "agent":
 		c.agentCommand(arg)
+	case "task":
+		c.taskCommand(arg)
+	case "review", "changeset":
+		if _, err := c.OpenChangeset(arg); err != nil {
+			c.fail(err.Error())
+		}
 	case "git":
 		c.gitCommand(arg)
 	case "detach":

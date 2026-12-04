@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/DmitriiTrifonov/ezh/internal/agent"
 	"github.com/DmitriiTrifonov/ezh/internal/buffer"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
 	"github.com/DmitriiTrifonov/ezh/internal/proto"
@@ -29,6 +30,17 @@ func (s *Session) register(cc *clientConn) {
 				Message: "protocol version mismatch",
 				Data:    map[string]int{"server": proto.Version, "client": in.Protocol},
 			}
+		}
+		if in.Agent != "" || in.Client == "mcp" || in.Client == "acp" {
+			name := agent.SanitizeName(in.Agent)
+			if in.Agent == "" {
+				name = in.Client
+			}
+			cc.agentID = name
+			cc.policy = s.makePolicy(name)
+			cc.mode = agent.Mode(cc.policy)
+			s.journal.Append(agent.Entry{Agent: name, Method: "session.start", Detail: in.Client, Result: "ok"})
+			s.syncApprovals()
 		}
 		if in.Keys != "" {
 			var kerr error
@@ -144,12 +156,21 @@ func (s *Session) register(cc *clientConn) {
 			return nil, rpc.InvalidParams(err)
 		}
 		var (
-			version uint64
-			editErr error
-			after   proto.BufferInfo
-			fresh   proto.BufferReadResult
+			version  uint64
+			editErr  error
+			after    proto.BufferInfo
+			fresh    proto.BufferReadResult
+			baseline string
+			baseVer  uint64
+			file     string
 		)
+		propose := cc.agentID != "" && cc.mode == "propose"
 		if !s.run(func(c *core.Core) {
+			if propose {
+				if info, text, err := c.BufferTextPath(in.Path); err == nil {
+					baseline, baseVer = text, info.Version
+				}
+			}
 			var b core.BufferInfo
 			b, editErr = c.EditAtPath(in.Path, in.Version, in.Start, in.End, in.Text, core.AuthorAgent)
 			if editErr != nil {
@@ -161,6 +182,10 @@ func (s *Session) register(cc *clientConn) {
 			}
 			version = b.Version
 			after = wireBuffer(b)
+			file = b.Path
+			if propose && file != "" {
+				c.NoteAgentEdit(cc.agentID, file, baseline, baseVer, version)
+			}
 		}) {
 			return nil, rpc.Internal(errors.New("session is stopping"))
 		}
@@ -171,6 +196,9 @@ func (s *Session) register(cc *clientConn) {
 			return nil, rpc.InvalidParams(editErr)
 		}
 		author := in.Author
+		if cc.agentID != "" {
+			author = "agent:" + cc.agentID
+		}
 		if author == "" {
 			author = "agent"
 		}
@@ -233,6 +261,8 @@ func (s *Session) register(cc *clientConn) {
 			return nil, rpc.Internal(errors.New("session is stopping"))
 		}
 		s.resizeAgents()
+		s.syncApprovals()
+		s.syncQuestions()
 		// The agent may have exited between `agent run` and this attach: tell
 		// the client to leave after the response to ui.attach is sent.
 		if in.WatchAgent != "" {
@@ -271,15 +301,34 @@ func (s *Session) register(cc *clientConn) {
 			var terminalHandled bool
 			var terminalID string
 			var layoutChanged bool
+			var approvalID string
+			var approvalAllow bool
+			var hasApproval bool
+			var questionID, questionText string
+			var questionCancelled, hasQuestion bool
+			var resolvedAgent, resolvedPath string
+			var changesetResolved bool
 			s.input(cc, func(c *core.Core) {
 				defer func() { layoutChanged = c.TakeTerminalLayoutChange() }()
+				if len(c.Questions()) > 0 {
+					c.Key(in.Key)
+					questionID, questionText, questionCancelled, hasQuestion = c.TakeQuestionAnswer()
+					return
+				}
+				if len(c.Approvals()) > 0 {
+					c.Key(in.Key)
+					approvalID, approvalAllow, hasApproval = c.TakeApprovalDecision()
+					return
+				}
 				if activeReview, ok := c.ActiveReview(); ok {
 					reviewID, decision = activeReview, c.ReviewKey(in.Key)
+					resolvedAgent, resolvedPath, changesetResolved = c.TakeChangesetResolved()
 					return
 				}
 				agentID, active := c.ActiveTerminal()
 				if !active {
 					c.Key(in.Key)
+					approvalID, approvalAllow, hasApproval = c.TakeApprovalDecision()
 					return
 				}
 				terminalID = agentID
@@ -291,6 +340,19 @@ func (s *Session) register(cc *clientConn) {
 					id, data = agentID, term.KeyBytes(in.Key)
 				}
 			})
+			if hasApproval {
+				s.resolveApproval(approvalID, approvalAllow)
+			}
+			if hasQuestion {
+				index := -1
+				if !questionCancelled {
+					index = s.questionIndex(questionID, questionText)
+				}
+				s.resolveQuestion(questionID, questionText, index, questionCancelled)
+			}
+			if changesetResolved {
+				s.journal.Append(agent.Entry{Agent: resolvedAgent, Method: "changeset.review", Detail: resolvedPath, Result: "ok"})
+			}
 			if decision != core.ReviewNone {
 				s.finishReview(reviewID, decision)
 			}
@@ -360,6 +422,8 @@ func (s *Session) register(cc *clientConn) {
 	})
 
 	s.registerAgents(m)
+	s.registerTasks(m)
+	s.registerUI(m, cc)
 	s.registerSelection(m)
 	s.registerLSP(m)
 	s.registerGit(m)

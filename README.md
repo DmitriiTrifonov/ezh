@@ -2,7 +2,7 @@
 
 A terminal IDE that combines vim keys with IntelliJ IDEA tooling and is built for AI agents.
 
-> Early stage: the multi-file IDE shell, detachable server sessions, tree-sitter highlighting, language servers, git integration, MCP and tiled agent terminals are implemented.
+> Early stage: the multi-file IDE shell, detachable server sessions, tree-sitter highlighting, language servers, git integration, MCP, ACP and tiled agent terminals are implemented.
 
 - **vim + select.** Modal editing on one selection-based core, with mouse support and external-file reloads for every open buffer.
 - **Project navigation.** Open files in tabs or vertical splits, browse the project tree, and use Search Everywhere, Find Action and right-click menus.
@@ -11,7 +11,9 @@ A terminal IDE that combines vim keys with IntelliJ IDEA tooling and is built fo
 - **Git in the editor.** Gutter signs, `]c`/`[c` hunk navigation, stage/revert by hunk, inline blame, a commit window, log with commit patches, branches, stash, worktrees and a 3-way merge view for conflicts (ours | result | theirs). The same status/diff/stage/commit operations are exposed through the Core API and MCP.
 - **Detach and keep working.** The session runs as a server and the TUI is only a client. Agents and unsaved buffers survive detach.
 - **Any agent CLI.** `:agent run -- <command>` in the editor (or `ezh agent run -- <command>` from a shell) starts exactly the command supplied by the user. An optional default can be configured; an explicit command always overrides it. Kimi Code, OpenCode, Pi, Claude and other CLIs run in server-owned PTY panels.
+- **ACP chat.** `:agent acp -- kimi acp` (or `ezh agent acp -- kimi acp`) drives an Agent Client Protocol agent in a chat window: streamed answers, reasoning, tool calls, plans, cancellation and permission requests. The agent keeps running after detach.
 - **Editor access for agents.** `ezh mcp` exposes versioned buffer reads, edits and saves, diagnostics and LSP queries to MCP-compatible agents over stdio. An optional Claude IDE WebSocket bridge provides selections and blocking diff review: `y` accepts and saves, `n` rejects.
+- **Policies, review and worktrees.** `config.toml`/`.ezh.toml` allow, ask or deny Core API methods per agent; `ask` requests wait in a queue across detach. MCP edits in `propose` mode collect into `:agent review` changesets with per-hunk accept/revert. `--worktree feature-x` gives an agent an isolated git worktree and leaves the branch for review. `:task run <name>` runs project tasks from `.ezh.toml` and streams their status to agents.
 - **Small and tidy.** One Go binary for macOS and Linux. State lives in `~/.ezh` (or `$EZH_HOME`). Claude's temporary IDE discovery lock is created only when its bridge is explicitly enabled.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (in Russian) for the design and roadmap.
@@ -118,7 +120,7 @@ bin/ezh mcp config --session myproj
 
 Merge the printed `mcpServers` entry into `~/.kimi-code/mcp.json` (or `$KIMI_CODE_HOME/mcp.json`). ezh never modifies Kimi's configuration. Start a new Kimi session after changing this file.
 
-The bridge exposes `session_info`, `buffer_list`/`buffer_read`/`buffer_edit`/`buffer_save`, `ui_reveal`, `diagnostics_get`, `lsp_hover`/`lsp_definition`/`lsp_references`/`lsp_rename`, `lsp_code_actions`/`lsp_apply_code_action`, and `git_status`/`git_diff`/`git_stage`/`git_commit`. LSP tools work on buffers that are open in the session; `diagnostics_get` with an empty path returns problems for every open buffer.
+The bridge exposes `session_info`, `buffer_list`/`buffer_read`/`buffer_edit`/`buffer_save`, `ui_reveal`/`ui_notify`/`ui_ask`, `diagnostics_get`, `lsp_hover`/`lsp_definition`/`lsp_references`/`lsp_rename`, `lsp_code_actions`/`lsp_apply_code_action`, `git_status`/`git_diff`/`git_stage`/`git_commit`, and `task_list`/`task_run`/`task_output`. LSP tools work on buffers that are open in the session; `diagnostics_get` with an empty path returns problems for every open buffer. `ui_ask` blocks until a human answers and survives client detach; `ezh mcp --agent kimi` names the connection for policies and the action log.
 
 Start and manage an agent from inside ezh:
 
@@ -146,7 +148,48 @@ default = ["kimi", "--continue"]
 
 Then `ezh agent run` and `:agent run` use that command. There is no built-in default, and an explicit command after `--` overrides the setting. The CLI must be installed and available in `PATH`.
 
-`F10` returns keyboard focus to the editor without hiding agent panels; from a full-screen panel it restores the tiled layout. `:agent full` (or `Ctrl-q f` in a panel) expands the focused panel to the whole screen, and repeating the command tiles it back. The wheel and `Shift-PgUp`/`Shift-PgDn` scroll the panel history; when the agent app enables mouse reporting, wheel events are forwarded to it so full-screen TUIs scroll their own transcript. `Space i` focuses or cycles visible panels, or opens the agent list when none are visible. In a focused panel, `Ctrl-q i` cycles panels, `Ctrl-q a` hides the panel without stopping its process, and `Ctrl-q d` detaches the TUI. When an agent exits, focus returns to the editor but its final screen remains visible; `ezh agent show <id>` can reopen it from a shell.
+`:agent acp -- kimi acp` starts an ACP agent in a chat window instead of a PTY. `Enter` sends a prompt, `Ctrl-c` cancels the turn, `Esc` hides the window while the agent keeps running, and `:agent show <id>` reopens it. Permission requests appear in the same approvals window as MCP policies (`y` allows, `n` rejects).
+
+MCP edits use the `propose` mode by default: `:agent review kimi` opens the accumulated changes, `y`/`n` accept or revert a hunk, `]h`/`[h` move between hunks, `Y`/`N` handle the whole file and `Ctrl-s` saves. Set `mode = "direct"` in the policy to apply edits immediately.
+
+```toml
+[agents]
+mode = "propose"
+allow = ["buffer.read", "lsp.*", "diagnostics.*", "search.*", "git.status", "git.diff"]
+ask   = ["buffer.edit", "task.run", "git.stage"]
+deny  = ["git.push", "git.commit"]
+
+[agents.policies.kimi]
+mode = "direct"
+deny = ["git.push"]
+```
+
+The same table can live in a project's `.ezh.toml`; project values win. `ask` requests wait in a queue when no client is attached, and the status bar shows `⚙ 2 agents · 1 waiting`.
+
+Give an agent an isolated worktree and leave the branch for review:
+
+```
+ezh agent run --worktree feature-x -- kimi
+ezh agent acp --worktree feature-y -- kimi acp
+:agent run --worktree feature-z -- opencode
+```
+
+The worktree is created under `$EZH_HOME/state/worktrees/<session>/`; the original checkout stays on its branch. Review the result with ordinary git commands (`git diff main...feature-x`) or a second ezh session.
+
+Project tasks come from `.ezh.toml` and run in the server:
+
+```toml
+[tasks.test]
+command = ["go", "test", "./..."]
+
+[tasks.lint]
+command = ["go", "vet", "./..."]
+dir = "internal"
+```
+
+`:task run test`, `:task list` and `:task output` control them from the editor; agents use the `task_run`/`task_output` MCP tools.
+
+`F10` returns keyboard focus to the editor without hiding agent panels; from a full-screen panel it restores the tiled layout. `:agent full` (or `Ctrl-q f` in a panel) expands the focused panel to the whole screen, and repeating the command tiles it back. The wheel and `Shift-PgUp`/`Shift-PgDn` scroll the panel history; when the agent app enables mouse reporting, wheel events are forwarded to it so full-screen TUIs scroll their own transcript. `Space i` focuses or cycles visible panels, or opens the agent list when none are visible. In a focused panel, `Ctrl-q i` cycles panels, `Ctrl-q a` hides the panel without stopping its process, and `Ctrl-q d` detaches the TUI. When an agent exits, focus returns to the editor but its final screen remains visible; `ezh agent show <id>` can reopen it from a shell. `:agent log <id>` opens the structured action log written to `$EZH_HOME/state/agents/`.
 
 ## License
 

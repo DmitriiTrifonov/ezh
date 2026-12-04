@@ -57,6 +57,61 @@ func TestF10ReturnsToEditor(t *testing.T) {
 	}
 }
 
+func TestCloseTerminalRemovesPanelWithoutFocus(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "one", markedTerminalFrame('A'))
+	c.ShowTerminal("agent-2", "two", markedTerminalFrame('B'))
+	c.TerminalKey("<F10>") // the editor has focus, both panels stay visible
+	c.TakeTerminalLayoutChange()
+
+	if !c.CloseTerminal("agent-1") {
+		t.Fatal("a visible panel was not closed while the editor had focus")
+	}
+	if sizes := c.TerminalSizes(); len(sizes) != 1 || sizes[0].ID != "agent-2" {
+		t.Fatalf("panels after close = %#v", sizes)
+	}
+	if _, active := c.ActiveTerminal(); active {
+		t.Fatal("closing a background panel changed keyboard focus")
+	}
+	if !c.TakeTerminalLayoutChange() {
+		t.Fatal("closing a panel did not request a PTY resize")
+	}
+
+	if !c.CloseTerminal("agent-2") {
+		t.Fatal("the last visible panel was not closed")
+	}
+	if sizes := c.TerminalSizes(); len(sizes) != 0 {
+		t.Fatalf("panels after the last close = %#v", sizes)
+	}
+	if c.editorWidth() != c.w {
+		t.Fatalf("editor width %d, want the full %d", c.editorWidth(), c.w)
+	}
+	var g ui.Grid
+	c.Render(&g)
+	if got := g.At(4, 0).Ch; got != 'h' {
+		t.Fatalf("editor text after the last close = %q", got)
+	}
+	if got := g.At(20, 0).Ch; got != ' ' {
+		t.Fatalf("closed panel still painted over the editor: %q", got)
+	}
+	if c.CloseTerminal("agent-2") {
+		t.Fatal("closing an unknown panel reported success")
+	}
+
+	// Closing the focused full-screen panel also restores the whole window.
+	c.ShowTerminal("agent-3", "three", markedTerminalFrame('C'))
+	c.ToggleTerminalFull()
+	if !c.CloseTerminal("agent-3") {
+		t.Fatal("the full-screen panel was not closed")
+	}
+	if c.terminalFull || len(c.TerminalSizes()) != 0 {
+		t.Fatalf("full-screen panel survived close: full=%v sizes=%#v", c.terminalFull, c.TerminalSizes())
+	}
+	if c.editorWidth() != c.w {
+		t.Fatalf("editor width %d after closing full screen, want %d", c.editorWidth(), c.w)
+	}
+}
+
 func TestTerminalFullScreenToggle(t *testing.T) {
 	c, _ := newCore(t, "hello\n")
 	c.ShowTerminal("agent-1", "one", markedTerminalFrame('A'))

@@ -56,6 +56,20 @@ func TestAgentRunRequiresCommandOrDefault(t *testing.T) {
 	}
 }
 
+func TestAgentACPRequiresCommand(t *testing.T) {
+	t.Setenv("EZH_HOME", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"agent", "acp", "--no-attach"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "ezh agent acp") || !strings.Contains(stderr.String(), "kimi acp") {
+		t.Fatalf("missing ACP instructions: %q", stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("unexpected ACP launch output: %q", stdout.String())
+	}
+}
+
 func TestAgentCommandDefaultAndOverride(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("EZH_HOME", home)

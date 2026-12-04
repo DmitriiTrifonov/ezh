@@ -1,7 +1,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +46,83 @@ func agentStopped(t *testing.T, cli *rpc.Client, id string) proto.AgentInfo {
 			t.Fatalf("agent %s did not stop: %+v", id, list.Agents)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestAgentRunInWorktree(t *testing.T) {
+	opt, _, cleanup := newGitTestSession(t)
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+
+	started := callT[proto.AgentRunResult](t, cli, proto.MethodAgentRun, proto.AgentRunParams{
+		Command:  []string{"/bin/sh", "-c", `printf 'worktree-ready\n'; sleep 0.2`},
+		Worktree: "feature-x",
+	})
+	a := started.Agent
+	if a.Worktree != "feature-x" {
+		t.Fatalf("agent worktree = %q", a.Worktree)
+	}
+	if !strings.HasPrefix(a.Dir, opt.Paths.State+string('/')) {
+		t.Fatalf("worktree %q is outside %q", a.Dir, opt.Paths.State)
+	}
+	if _, err := os.Stat(filepath.Join(a.Dir, "main.go")); err != nil {
+		t.Fatalf("worktree does not contain the branch contents: %v", err)
+	}
+	runGit(t, opt.Dir, "rev-parse", "--verify", "feature-x")
+	agentStopped(t, cli, a.ID)
+
+	list := callT[proto.AgentListResult](t, cli, proto.MethodAgentList, struct{}{})
+	if len(list.Agents) != 1 || list.Agents[0].Worktree != "feature-x" {
+		t.Fatalf("agent list after a worktree run: %+v", list.Agents)
+	}
+
+	// The main worktree still has the original branch checked out.
+	out := runGit(t, opt.Dir, "branch", "--show-current")
+	if strings.TrimSpace(out) != "main" {
+		t.Fatalf("main worktree switched to %q", out)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err := cli.Call(ctx, proto.MethodAgentRun, proto.AgentRunParams{
+		Command: []string{"/bin/sh"}, Worktree: "../escape",
+	}, nil)
+	if err == nil {
+		t.Fatal("a worktree name escaping EZH_HOME was accepted")
+	}
+}
+
+func TestAgentsInDifferentWorktrees(t *testing.T) {
+	opt, _, cleanup := newGitTestSession(t)
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+
+	var ids []string
+	dirs := make(map[string]string)
+	for _, branch := range []string{"feature/one", "feature/two"} {
+		started := callT[proto.AgentRunResult](t, cli, proto.MethodAgentRun, proto.AgentRunParams{
+			Command:  []string{"/bin/sh", "-c", "sleep 0.5"},
+			Worktree: branch,
+		})
+		ids = append(ids, started.Agent.ID)
+		dirs[started.Agent.Dir] = branch
+	}
+	if len(dirs) != 2 {
+		t.Fatalf("worktrees are not distinct: %v", dirs)
+	}
+	for dir := range dirs {
+		if _, err := os.Stat(filepath.Join(dir, "main.go")); err != nil {
+			t.Fatalf("worktree %s: %v", dir, err)
+		}
+	}
+	runGit(t, opt.Dir, "rev-parse", "--verify", "feature/one")
+	runGit(t, opt.Dir, "rev-parse", "--verify", "feature/two")
+	for _, id := range ids {
+		callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: id})
 	}
 }
 
@@ -113,6 +193,9 @@ func TestAgentCommandFromEditor(t *testing.T) {
 	typeCommand(t, cli, ":agent close "+id)
 	waitForFrame(t, frames, "agent "+id+" closed")
 	agentStopped(t, cli, id)
+	if n := terminalPanelCount(t, sess); n != 0 {
+		t.Fatalf("%d agent panels remain after close", n)
+	}
 }
 
 func TestAgentFullScreenResizesPTY(t *testing.T) {
@@ -141,7 +224,12 @@ func TestAgentFullScreenResizesPTY(t *testing.T) {
 	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "f"})
 	waitForAgentSize(t, sess, id, 33, 19)
 
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<F10>"})
+	waitForFrame(t, frames, "NORMAL")
 	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: id})
+	if n := terminalPanelCount(t, sess); n != 0 {
+		t.Fatalf("%d agent panels remain after close", n)
+	}
 }
 
 func waitForAgentSize(t *testing.T, sess *Session, id string, width, height int) {
@@ -203,6 +291,15 @@ func activeTerminalID(t *testing.T, sess *Session) string {
 		t.Fatal("session stopped")
 	}
 	return v.(string)
+}
+
+func terminalPanelCount(t *testing.T, sess *Session) int {
+	t.Helper()
+	v, ok := sess.call(func(c *core.Core) any { return len(c.TerminalSizes()) })
+	if !ok {
+		t.Fatal("session stopped")
+	}
+	return v.(int)
 }
 
 func typeCommand(t *testing.T, cli *rpc.Client, line string) {

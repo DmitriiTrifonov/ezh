@@ -7,18 +7,21 @@ type AgentAction uint8
 
 const (
 	AgentRun AgentAction = iota + 1
+	AgentACP
 	AgentList
 	AgentShow
 	AgentClose
+	AgentLog
 )
 
 // AgentRequest is one parsed :agent command. The core only records it; the
 // server drains it with TakeAgentRequest on its core loop, because the core
 // does not own the agent processes.
 type AgentRequest struct {
-	Action  AgentAction
-	Command []string // AgentRun: command and arguments; empty uses agents.default
-	ID      string   // AgentShow, AgentClose
+	Action   AgentAction
+	Command  []string // AgentRun: command and arguments; empty uses agents.default
+	Worktree string   // AgentRun: create this branch/worktree and run the agent there
+	ID       string   // AgentShow, AgentClose
 }
 
 // TakeAgentRequest returns the pending :agent command, if any.
@@ -31,7 +34,7 @@ func (c *Core) TakeAgentRequest() (AgentRequest, bool) {
 	return req, true
 }
 
-const agentUsage = ":agent [run] [--] <command> · list · show <id> · close <id> · tile left|right|top|bottom · resize <cells> · full · hide · focus"
+const agentUsage = ":agent [run] [--worktree <branch>] [--] <command> · acp [--worktree <branch>] -- <command> · list · show <id> · log <id> · review [id] · close <id> · tile left|right|top|bottom · resize <cells> · full · hide · focus"
 
 // agentCommand parses the text after ":agent ". With no arguments it starts
 // agents.default; ":agent kimi" is shorthand for ":agent run -- kimi".
@@ -46,11 +49,21 @@ func (c *Core) agentCommand(arg string) {
 	}
 	switch f[0] {
 	case "run", "start":
-		command := f[1:]
-		if len(command) > 0 && command[0] == "--" {
-			command = command[1:]
+		command, worktree, ok := c.agentRunArgs(f[1:], ":agent run")
+		if !ok {
+			return
 		}
-		c.agentReq = &AgentRequest{Action: AgentRun, Command: command}
+		c.agentReq = &AgentRequest{Action: AgentRun, Command: command, Worktree: worktree}
+	case "acp":
+		command, worktree, ok := c.agentRunArgs(f[1:], ":agent acp")
+		if !ok {
+			return
+		}
+		if len(command) == 0 {
+			c.fail("usage: :agent acp [--worktree <branch>] -- <command>")
+			return
+		}
+		c.agentReq = &AgentRequest{Action: AgentACP, Command: command, Worktree: worktree}
 	case "list", "ls":
 		if len(f) != 1 {
 			c.fail("usage: :agent list")
@@ -63,6 +76,24 @@ func (c *Core) agentCommand(arg string) {
 			return
 		}
 		c.agentReq = &AgentRequest{Action: AgentShow, ID: f[1]}
+	case "log":
+		if len(f) != 2 {
+			c.fail("usage: :agent log <id>")
+			return
+		}
+		c.agentReq = &AgentRequest{Action: AgentLog, ID: f[1]}
+	case "review", "diff":
+		if len(f) > 2 {
+			c.fail("usage: :agent review [id]")
+			return
+		}
+		id := ""
+		if len(f) == 2 {
+			id = f[1]
+		}
+		if _, err := c.OpenChangeset(id); err != nil {
+			c.fail(err.Error())
+		}
 	case "close", "stop":
 		if len(f) != 2 {
 			c.fail("usage: :agent close <id>")
@@ -107,4 +138,26 @@ func (c *Core) agentCommand(arg string) {
 	default:
 		c.agentReq = &AgentRequest{Action: AgentRun, Command: f}
 	}
+}
+
+// agentRunArgs strips the optional --worktree/-w flag before the command. It
+// returns ok=false after reporting a usage error.
+func (c *Core) agentRunArgs(args []string, usage string) (command []string, worktree string, ok bool) {
+	command = args
+	for len(command) > 0 {
+		if command[0] == "--" {
+			command = command[1:]
+			break
+		}
+		if command[0] != "--worktree" && command[0] != "-w" {
+			break
+		}
+		if len(command) < 2 {
+			c.fail("usage: " + usage + " --worktree <branch> [--] <command>")
+			return nil, "", false
+		}
+		worktree = command[1]
+		command = command[2:]
+	}
+	return command, worktree, true
 }

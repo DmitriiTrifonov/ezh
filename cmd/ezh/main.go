@@ -19,6 +19,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/DmitriiTrifonov/ezh/internal/agent"
 	"github.com/DmitriiTrifonov/ezh/internal/client"
 	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
@@ -368,6 +369,7 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 		Editor:    cfg.Editor,
 		Agents:    cfg.Agents,
 		Languages: cfg.Languages,
+		Notify:    agent.NotifySystem,
 	})
 	if err != nil {
 		if errors.Is(err, server.ErrRunning) {
@@ -397,12 +399,20 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
+	agentFlag := fs.String("agent", "", "agent identity for policies and the action log (default: $EZH_AGENT_ID or mcp)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: ezh mcp [--session <s>]")
+		fmt.Fprintln(stderr, "usage: ezh mcp [--session <s>] [--agent <name>]")
 		return 2
+	}
+	agentName := *agentFlag
+	if agentName == "" {
+		agentName = os.Getenv("EZH_AGENT_ID")
+	}
+	if agentName == "" {
+		agentName = "mcp"
 	}
 	p, err := config.Resolve(config.OSEnv)
 	if err != nil {
@@ -427,6 +437,7 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 		Protocol: proto.Version,
 		Client:   "mcp",
 		Version:  version,
+		Agent:    agentName,
 	}, nil); err != nil {
 		fmt.Fprintln(stderr, "ezh mcp:", err)
 		return 1
@@ -442,17 +453,22 @@ func mcpConfigCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("mcp config", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
+	agentFlag := fs.String("agent", "", "agent identity to put in the snippet")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: ezh mcp config [--session <s>]")
+		fmt.Fprintln(stderr, "usage: ezh mcp config [--session <s>] [--agent <name>]")
 		return 2
 	}
 	name, err := namedSession(*nameFlag)
 	if err != nil {
 		fmt.Fprintln(stderr, "ezh mcp config:", err)
 		return 2
+	}
+	argsOut := []string{"mcp", "--session", name}
+	if *agentFlag != "" {
+		argsOut = append(argsOut, "--agent", *agentFlag)
 	}
 	snippet := struct {
 		Servers map[string]struct {
@@ -463,7 +479,7 @@ func mcpConfigCmd(args []string, stdout, stderr io.Writer) int {
 		Command string   `json:"command"`
 		Args    []string `json:"args"`
 	}{
-		"ezh": {Command: "ezh", Args: []string{"mcp", "--session", name}},
+		"ezh": {Command: "ezh", Args: argsOut},
 	}}
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
@@ -627,6 +643,7 @@ Usage:
   ezh mcp --session <s>       stdio MCP bridge for agents
   ezh mcp config --session <s> print an MCP server configuration snippet
   ezh agent run [...] -- cmd  run an agent inside a session
+  ezh agent acp [...] -- cmd  run an ACP agent in a chat window
   ezh plugin add|rm|update|sync|list
   ezh grammar fetch <lang>
   ezh lsp status              print configured language servers

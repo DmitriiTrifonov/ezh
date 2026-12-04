@@ -17,6 +17,21 @@ func TestAgentCommandParsing(t *testing.T) {
 		t.Fatal("the request was not cleared")
 	}
 
+	keys(c, ":agent run --worktree feature-x -- kimi<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentRun || req.Worktree != "feature-x" || strings.Join(req.Command, " ") != "kimi" {
+		t.Fatalf("run in a worktree: %+v, ok=%v", req, ok)
+	}
+
+	keys(c, ":agent run -w feature/y kimi<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Worktree != "feature/y" || strings.Join(req.Command, " ") != "kimi" {
+		t.Fatalf("run in a slashed worktree: %+v, ok=%v", req, ok)
+	}
+
+	keys(c, ":agent acp --worktree review -- kimi acp<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentACP || req.Worktree != "review" || strings.Join(req.Command, " ") != "kimi acp" {
+		t.Fatalf("acp in a worktree: %+v, ok=%v", req, ok)
+	}
+
 	keys(c, ":agent run<CR>")
 	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentRun || len(req.Command) != 0 {
 		t.Fatalf("run with the default command: %+v, ok=%v", req, ok)

@@ -16,6 +16,13 @@ const Version = 1
 // older than the buffer; Data carries a fresh BufferReadResult.
 const CodeStale = -32010
 
+// CodeDenied is returned when an agent policy forbids a Core API method.
+const CodeDenied = -32013
+
+// CodeApproval is returned when a policy requires a human decision and none
+// arrived (the client went away).
+const CodeApproval = -32014
+
 // Methods of the protocol. Input and frame traffic are notifications; the
 // Core API methods take requests.
 const (
@@ -32,6 +39,8 @@ const (
 	MethodBufferSave = "buffer.save"
 
 	MethodUIReveal = "ui.reveal"
+	MethodUINotify = "ui.notify"
+	MethodUIAsk    = "ui.ask"
 	MethodUIAttach = "ui.attach" // a TUI client starts receiving frames
 	MethodUIResize = "ui.resize"
 	MethodUIFrame  = "ui.frame" // server -> client notification
@@ -62,9 +71,17 @@ const (
 	MethodEventsSubscribe = "events.subscribe"
 
 	MethodAgentRun   = "agent.run"
+	MethodAgentACP   = "agent.acp"
 	MethodAgentList  = "agent.list"
 	MethodAgentShow  = "agent.show"
 	MethodAgentClose = "agent.close"
+	MethodAgentLog   = "agent.log"
+
+	MethodTaskList     = "task.list"
+	MethodTaskRun      = "task.run"
+	MethodTaskOutput   = "task.output"
+	MethodTaskStop     = "task.stop"
+	MethodTaskFinished = "task.finished" // server -> client event
 )
 
 // InitializeParams is the first request a client sends. Protocol must equal
@@ -74,6 +91,9 @@ type InitializeParams struct {
 	Client   string `json:"client,omitempty"`  // "tui", "agent", ...
 	Version  string `json:"version,omitempty"` // ezh build
 	Keys     string `json:"keys,omitempty"`    // "vim" or "select"
+	// Agent is the identity used for policies, changesets and the action log
+	// by an MCP or ACP agent connection. Empty for a TUI client.
+	Agent string `json:"agent,omitempty"`
 }
 
 // InitializeResult tells the client which session it reached.
@@ -90,7 +110,7 @@ type SessionInfo struct {
 	Path    string `json:"path,omitempty"` // the open file, "" for a scratch buffer
 	Keys    string `json:"keys"`
 	Clients int    `json:"clients"` // attached TUI clients
-	Agents  int    `json:"agents"`  // running server-owned PTY agents
+	Agents  int    `json:"agents"`  // running server-owned agents (PTY and ACP)
 }
 
 // AttachParams tells the server the client's screen size and preferences.
@@ -230,6 +250,26 @@ type RevealParams struct {
 	Col  int    `json:"col"`
 }
 
+// UINotifyParams asks the editor to show a notification.
+type UINotifyParams struct {
+	Title string `json:"title,omitempty"`
+	Body  string `json:"body"`
+}
+
+// UIAskParams asks the human a question with a list of answers. The agent
+// call blocks until the answer arrives, queued across detach/attach.
+type UIAskParams struct {
+	Question string   `json:"question"`
+	Options  []string `json:"options,omitempty"`
+}
+
+// UIAskResult is the chosen option; Index is -1 when cancelled.
+type UIAskResult struct {
+	Answer    string `json:"answer,omitempty"`
+	Index     int    `json:"index"`
+	Cancelled bool   `json:"cancelled"`
+}
+
 // BufferChanged is the buffer.changed event.
 type BufferChanged struct {
 	Buffer BufferInfo `json:"buffer"`
@@ -255,14 +295,20 @@ type SubscribeParams struct {
 }
 
 // AgentRunParams starts a command in a server-owned PTY and shows its panel.
+// Worktree, when set, creates an isolated git worktree on a new branch of that
+// name and runs the agent with it as the working directory.
 type AgentRunParams struct {
-	Command []string `json:"command"`
+	Command  []string `json:"command"`
+	Worktree string   `json:"worktree,omitempty"`
 }
 
 // AgentInfo describes a server-owned agent process.
 type AgentInfo struct {
 	ID       string   `json:"id"`
+	Kind     string   `json:"kind,omitempty"`
 	Command  []string `json:"command"`
+	Dir      string   `json:"dir,omitempty"`
+	Worktree string   `json:"worktree,omitempty"`
 	PID      int      `json:"pid"`
 	Running  bool     `json:"running"`
 	ExitCode int      `json:"exit_code"`
@@ -283,6 +329,51 @@ type AgentListResult struct {
 // AgentParams selects an agent by ID.
 type AgentParams struct {
 	ID string `json:"id"`
+}
+
+// AgentLogResult is the structured action log of one agent.
+type AgentLogResult struct {
+	Agent string `json:"agent"`
+	Text  string `json:"text"`
+}
+
+// TaskInfo describes a configured task or one of its runs.
+type TaskInfo struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Command  []string `json:"command"`
+	Running  bool     `json:"running"`
+	ExitCode int      `json:"exit_code"`
+	Error    string   `json:"error,omitempty"`
+	Log      string   `json:"log,omitempty"`
+	Dir      string   `json:"dir,omitempty"`
+}
+
+// TaskListResult lists configured task names and recent runs.
+type TaskListResult struct {
+	Tasks []string   `json:"tasks"`
+	Runs  []TaskInfo `json:"runs"`
+}
+
+// TaskRunParams starts a configured task.
+type TaskRunParams struct {
+	Name string `json:"name"`
+}
+
+// TaskOutputParams selects a run by ID; an empty ID means the latest run.
+type TaskOutputParams struct {
+	ID string `json:"id,omitempty"`
+}
+
+// TaskOutputResult is one run and its in-memory output tail.
+type TaskOutputResult struct {
+	Task   TaskInfo `json:"task"`
+	Output string   `json:"output"`
+}
+
+// TaskFinished is the task.finished event.
+type TaskFinished struct {
+	Task TaskInfo `json:"task"`
 }
 
 // TextPosition is a 0-based line and UTF-8 byte column.

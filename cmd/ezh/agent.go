@@ -24,6 +24,8 @@ func agentCmd(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "run":
 		return agentRunCmd(args[1:], stdout, stderr)
+	case "acp":
+		return agentACPCmd(args[1:], stdout, stderr)
 	case "list":
 		return agentListCmd(args[1:], stdout, stderr)
 	case "show":
@@ -41,6 +43,7 @@ func agentRunCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
 	noAttach := fs.Bool("no-attach", false, "start the agent without opening its terminal panel")
+	worktreeFlag := fs.String("worktree", "", "create a git worktree on this new branch and run the agent there")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -50,7 +53,7 @@ func agentRunCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if len(command) == 0 {
-		fmt.Fprintln(stderr, "usage: ezh agent run [--session <s>] [--no-attach] -- <command> [args...]")
+		fmt.Fprintln(stderr, "usage: ezh agent run [--session <s>] [--no-attach] [--worktree <branch>] -- <command> [args...]")
 		fmt.Fprintln(stderr, "or set agents.default = [\"command\", \"args...\"] in config.toml")
 		return 2
 	}
@@ -60,13 +63,16 @@ func agentRunCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	var started proto.AgentRunResult
-	err = agentCall(cli, proto.MethodAgentRun, proto.AgentRunParams{Command: command}, &started)
+	err = agentCall(cli, proto.MethodAgentRun, proto.AgentRunParams{Command: command, Worktree: *worktreeFlag}, &started)
 	cli.Close()
 	if err != nil {
 		fmt.Fprintln(stderr, "ezh agent run:", err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "started %s (pid %d)\n", started.Agent.ID, started.Agent.PID)
+	if started.Agent.Worktree != "" {
+		fmt.Fprintf(stdout, "worktree %s on branch %s\n", started.Agent.Dir, started.Agent.Worktree)
+	}
 	if !started.Agent.Running {
 		fmt.Fprintf(stdout, "agent %s exited (code %d)\n", started.Agent.ID, started.Agent.ExitCode)
 		fmt.Fprintln(stdout, "log:", started.Agent.Log)
@@ -77,6 +83,43 @@ func agentRunCmd(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	return attachAgent(name, started.Agent.ID, stderr)
+}
+
+func agentACPCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("agent acp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
+	noAttach := fs.Bool("no-attach", false, "start the agent without opening its chat window")
+	worktreeFlag := fs.String("worktree", "", "create a git worktree on this new branch and run the agent there")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	command := fs.Args()
+	if len(command) == 0 {
+		fmt.Fprintln(stderr, "usage: ezh agent acp [--session <s>] [--no-attach] [--worktree <branch>] -- <command> [args...]")
+		fmt.Fprintln(stderr, `for example: ezh agent acp -- kimi acp`)
+		return 2
+	}
+	name, cli, err := connectAgent(*nameFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent acp:", err)
+		return 1
+	}
+	var started proto.AgentRunResult
+	err = agentCall(cli, proto.MethodAgentACP, proto.AgentRunParams{Command: command, Worktree: *worktreeFlag}, &started)
+	cli.Close()
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent acp:", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "started %s (pid %d)\n", started.Agent.ID, started.Agent.PID)
+	if started.Agent.Worktree != "" {
+		fmt.Fprintf(stdout, "worktree %s on branch %s\n", started.Agent.Dir, started.Agent.Worktree)
+	}
+	if *noAttach {
+		return 0
+	}
+	return attachAgent(name, "", stderr)
 }
 
 func agentCommand(explicit []string) ([]string, error) {
@@ -121,13 +164,21 @@ func agentListCmd(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "AGENT\tPID\tSTATUS\tCOMMAND")
+	fmt.Fprintln(tw, "AGENT\tPID\tSTATUS\tKIND\tWORKTREE\tCOMMAND")
 	for _, a := range list.Agents {
 		status := "running"
 		if !a.Running {
 			status = fmt.Sprintf("exited(%d)", a.ExitCode)
 		}
-		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\n", a.ID, a.PID, status, strings.Join(a.Command, " "))
+		worktree := a.Worktree
+		if worktree == "" {
+			worktree = "-"
+		}
+		kind := a.Kind
+		if kind == "" {
+			kind = "pty"
+		}
+		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\n", a.ID, a.PID, status, kind, worktree, strings.Join(a.Command, " "))
 	}
 	if err := tw.Flush(); err != nil {
 		fmt.Fprintln(stderr, "ezh agent list:", err)
@@ -241,7 +292,8 @@ func attachAgent(name, agentID string, stderr io.Writer) int {
 
 func agentUsage(w io.Writer) {
 	fmt.Fprint(w, `usage:
-  ezh agent run [--session <s>] [--no-attach] -- <command> [args...]
+  ezh agent run [--session <s>] [--no-attach] [--worktree <branch>] -- <command> [args...]
+  ezh agent acp [--session <s>] [--no-attach] [--worktree <branch>] -- <command> [args...]
   ezh agent list [--session <s>]
   ezh agent show [--session <s>] <agent>
   ezh agent close [--session <s>] <agent>

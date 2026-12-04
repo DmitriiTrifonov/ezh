@@ -230,6 +230,10 @@ func (c *Core) renderStatus(g *ui.Grid, s edit.Text, prim edit.Range) {
 		x = g.Text(x, y, rx-1, c.lsp.text, th.StatusDim)
 		x = g.Text(x, y, rx-1, "  ", th.Status)
 	}
+	if c.agentsText != "" {
+		x = g.Text(x, y, rx-1, c.agentsText, th.StatusDim)
+		x = g.Text(x, y, rx-1, "  ", th.Status)
+	}
 
 	d := c.doc
 	name := d.Name

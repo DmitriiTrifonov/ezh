@@ -151,12 +151,35 @@ type message struct {
 
 // Mux maps method names to handlers.
 type Mux struct {
-	mu sync.RWMutex
-	m  map[string]Handler
+	mu         sync.RWMutex
+	m          map[string]Handler
+	middleware []Middleware
 }
+
+// Middleware wraps a handler. It may reject a request before it reaches the
+// handler, which lets a connection apply agent policies to every method.
+type Middleware func(method string, next Handler) Handler
 
 // NewMux returns an empty method registry.
 func NewMux() *Mux { return &Mux{m: make(map[string]Handler)} }
+
+// Use appends middleware. Middleware runs in registration order around the
+// handler.
+func (m *Mux) Use(mw Middleware) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.middleware = append(m.middleware, mw)
+}
+
+func (m *Mux) wrap(method string, h Handler) Handler {
+	m.mu.RLock()
+	mws := m.middleware
+	m.mu.RUnlock()
+	for i := len(mws) - 1; i >= 0; i-- {
+		h = mws[i](method, h)
+	}
+	return h
+}
 
 // Handle registers or replaces a method.
 func (m *Mux) Handle(method string, h Handler) {
@@ -187,7 +210,7 @@ func (m *Mux) Serve(ctx context.Context, c *Conn) error {
 		h, ok := m.lookup(req.Method)
 		if req.ID == nil {
 			if ok {
-				_, _ = h(ctx, req.Params) // notifications cannot report errors
+				_, _ = m.wrap(req.Method, h)(ctx, req.Params) // notifications cannot report errors
 			}
 			continue
 		}
@@ -197,7 +220,7 @@ func (m *Mux) Serve(ctx context.Context, c *Conn) error {
 			}
 			continue
 		}
-		result, rerr := h(ctx, req.Params)
+		result, rerr := m.wrap(req.Method, h)(ctx, req.Params)
 		if rerr != nil {
 			if err := c.ReplyError(req.ID, rerr); err != nil {
 				return err

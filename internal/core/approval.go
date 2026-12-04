@@ -1,0 +1,161 @@
+package core
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/DmitriiTrifonov/ezh/internal/ui"
+)
+
+// ApprovalInfo is one policy decision an agent is waiting for.
+type ApprovalInfo struct {
+	ID     string
+	Agent  string
+	Method string
+	Detail string
+}
+
+type approvalState struct {
+	list     []ApprovalInfo
+	lines    []string
+	title    string
+	selected int
+	active   bool
+}
+
+type approvalDecision struct {
+	id    string
+	allow bool
+	set   bool
+}
+
+// SetApprovals replaces the list of queued decisions. The caller builds it
+// outside the render path; render only reads the preformatted lines.
+func (c *Core) SetApprovals(list []ApprovalInfo) {
+	c.approval.active = len(list) > 0
+	c.approval.list = append(c.approval.list[:0], list...)
+	c.approval.lines = c.approval.lines[:0]
+	c.approval.title = fmt.Sprintf(" Agents waiting (%d) ", len(list))
+	for _, a := range list {
+		line := a.Agent + "  " + a.Method
+		if a.Detail != "" {
+			line += "  " + a.Detail
+		}
+		c.approval.lines = append(c.approval.lines, line)
+	}
+	if c.approval.selected >= len(list) {
+		c.approval.selected = max(len(list)-1, 0)
+	}
+}
+
+// SetAgentStatus updates the status-bar indicator for server-owned agents.
+// The text is built once here so rendering stays allocation-free.
+func (c *Core) SetAgentStatus(running, waiting int) {
+	c.agentsRunning, c.agentsWaiting = running, waiting
+	if running == 0 && waiting == 0 {
+		c.agentsText = ""
+		return
+	}
+	var b strings.Builder
+	b.WriteString("⚙ ")
+	b.WriteString(fmt.Sprint(running))
+	b.WriteString(" agent")
+	if running != 1 {
+		b.WriteString("s")
+	}
+	if waiting > 0 {
+		b.WriteString(" · ")
+		b.WriteString(fmt.Sprint(waiting))
+		b.WriteString(" waiting")
+	}
+	c.agentsText = b.String()
+}
+
+// Approvals returns the queued decisions.
+func (c *Core) Approvals() []ApprovalInfo { return c.approval.list }
+
+// TakeApprovalDecision returns and clears the answer the user just gave.
+func (c *Core) TakeApprovalDecision() (id string, allow bool, ok bool) {
+	d := c.approvalDecision
+	c.approvalDecision = approvalDecision{}
+	return d.id, d.allow, d.set
+}
+
+// approvalKey handles keys while the approvals window is open. It consumes
+// every key except the detach prefix, so normal editing cannot happen behind
+// a modal policy decision.
+func (c *Core) approvalKey(k string) bool {
+	if c.detachPrefix {
+		c.detachPrefix = false
+		if k == "d" || k == "D" || k == "в" || k == "В" {
+			c.detach = true
+		}
+		return true
+	}
+	if k == "<C-q>" {
+		c.detachPrefix = true
+		return true
+	}
+	switch k {
+	case "j", "<Down>", "о", "О":
+		if len(c.approval.list) > 0 {
+			c.approval.selected = (c.approval.selected + 1) % len(c.approval.list)
+		}
+	case "k", "<Up>", "л", "Л":
+		if len(c.approval.list) > 0 {
+			c.approval.selected = (c.approval.selected + len(c.approval.list) - 1) % len(c.approval.list)
+		}
+	case "y", "Y", "н", "Н", "<CR>":
+		c.decideApproval(true)
+	case "n", "N", "т", "Т", "<Esc>":
+		c.decideApproval(false)
+	}
+	return true
+}
+
+func (c *Core) decideApproval(allow bool) {
+	if len(c.approval.list) == 0 {
+		return
+	}
+	a := c.approval.list[c.approval.selected]
+	c.approvalDecision = approvalDecision{id: a.ID, allow: allow, set: true}
+	// The server sends the new queue after resolving this entry; hiding the
+	// row immediately makes the answer visible even before that round trip.
+	c.approval.list = append(c.approval.list[:c.approval.selected], c.approval.list[c.approval.selected+1:]...)
+	c.approval.lines = append(c.approval.lines[:c.approval.selected], c.approval.lines[c.approval.selected+1:]...)
+	if c.approval.selected >= len(c.approval.list) {
+		c.approval.selected = max(len(c.approval.list)-1, 0)
+	}
+	c.approval.active = len(c.approval.list) > 0
+}
+
+// renderApprovals draws a centered modal over the current screen.
+func (c *Core) renderApprovals(g *ui.Grid, cur ui.Cursor) ui.Cursor {
+	if !c.approval.active {
+		return cur
+	}
+	width := 20
+	for _, line := range c.approval.lines {
+		if w := ui.TextWidth(line) + 4; w > width {
+			width = w
+		}
+	}
+	width = min(width, max(g.W-2, 10))
+	height := min(len(c.approval.lines)+4, max(g.H-2, 4))
+	x := max((g.W-width)/2, 0)
+	y := max((g.H-height)/2, 0)
+	g.Fill(x, y, width, height, ' ', c.theme.Status)
+	g.Text(x+1, y, x+width, c.approval.title, c.theme.ModeNormal)
+	for i := 0; i < height-3 && i < len(c.approval.lines); i++ {
+		st := c.theme.Text
+		prefix := "  "
+		if i == c.approval.selected {
+			st = c.theme.Selection
+			prefix = "> "
+		}
+		g.Text(x+1, y+1+i, x+width-1, prefix, st)
+		g.Text(x+3, y+1+i, x+width-1, c.approval.lines[i], st)
+	}
+	g.Text(x+1, y+height-2, x+width-1, " y allow · n deny · j/k select · Ctrl-q d detach", c.theme.StatusDim)
+	return ui.Cursor{Shape: ui.CursorHidden}
+}

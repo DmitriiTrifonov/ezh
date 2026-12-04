@@ -17,6 +17,7 @@ import (
 type Options struct {
 	Root     string
 	Dir      string
+	Worktree string // branch name when Dir is an isolated worktree
 	Session  string
 	Command  []string
 	Env      []string
@@ -27,7 +28,10 @@ type Options struct {
 // Info describes an agent for the Core API.
 type Info struct {
 	ID       string   `json:"id"`
+	Kind     string   `json:"kind"` // "pty" or "acp"
 	Command  []string `json:"command"`
+	Dir      string   `json:"dir,omitempty"`
+	Worktree string   `json:"worktree,omitempty"`
 	PID      int      `json:"pid"`
 	Running  bool     `json:"running"`
 	ExitCode int      `json:"exit_code"`
@@ -36,9 +40,11 @@ type Info struct {
 }
 
 type record struct {
-	process *term.Process
-	command []string
-	log     string
+	process  *term.Process
+	command  []string
+	dir      string
+	worktree string
+	log      string
 }
 
 // Hub owns agent processes. They are stopped only when the server session
@@ -94,7 +100,7 @@ func (h *Hub) Start(opt Options) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	r := record{process: p, command: append([]string(nil), opt.Command...), log: logPath}
+	r := record{process: p, command: append([]string(nil), opt.Command...), dir: opt.Dir, worktree: opt.Worktree, log: logPath}
 	h.mu.Lock()
 	h.set[id] = r
 	h.mu.Unlock()
@@ -119,7 +125,7 @@ func agentName(path string) string {
 
 func agentInfo(id string, r record) Info {
 	p := r.process
-	i := Info{ID: id, Command: append([]string(nil), r.command...), PID: p.PID(), Running: true, Log: r.log}
+	i := Info{ID: id, Kind: "pty", Command: append([]string(nil), r.command...), Dir: r.dir, Worktree: r.worktree, PID: p.PID(), Running: true, Log: r.log}
 	select {
 	case <-p.Done():
 		i.Running = false

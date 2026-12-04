@@ -205,13 +205,20 @@ Diagnostics appear as gutter markers, underlines and an E/W counter.
 ## Agents
 --------
   :agent run -- <cmd>   start an agent CLI in a PTY panel
+  :agent acp -- <cmd>   start an ACP agent and open its chat window
   :agent list/show/close <id>
+  :agent log <id>       open the structured action log
+  :agent review [id]    review an MCP agent's proposed changes
   :agent tile left|right|top|bottom
   :agent resize <cells>, :agent hide, :agent focus
   :agent full           expand the focused panel to the whole screen
   Space i               focus/cycle agent panels or open the list
   F10                   return to the editor, panel stays visible
   Ctrl-q i/a/f/d        cycle / hide / full screen / detach client
+
+In an ACP chat window Enter sends the prompt, Ctrl-c cancels the turn and
+Esc closes the window while the agent keeps running. Permission requests use
+the same approvals window as MCP agents: y allows, n rejects.
 
 ` + agentHelpText() + `
 ## Git

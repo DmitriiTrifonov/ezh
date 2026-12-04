@@ -1,0 +1,192 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/DmitriiTrifonov/ezh/internal/core"
+	"github.com/DmitriiTrifonov/ezh/internal/proto"
+	"github.com/DmitriiTrifonov/ezh/internal/rpc"
+	"github.com/DmitriiTrifonov/ezh/internal/task"
+)
+
+func (s *Session) registerTasks(m *rpc.Mux) {
+	m.Handle(proto.MethodTaskList, func(context.Context, json.RawMessage) (any, *rpc.Error) {
+		return s.taskList(), nil
+	})
+
+	m.Handle(proto.MethodTaskRun, func(_ context.Context, p json.RawMessage) (any, *rpc.Error) {
+		var in proto.TaskRunParams
+		if err := json.Unmarshal(p, &in); err != nil {
+			return nil, rpc.InvalidParams(err)
+		}
+		run, err := s.tasks.StartName(in.Name)
+		if err != nil {
+			return nil, rpc.InvalidParams(err)
+		}
+		s.run(func(c *core.Core) {
+			c.Info(fmt.Sprintf("task %s started as %s", in.Name, run.ID))
+		})
+		return wireTask(run), nil
+	})
+
+	m.Handle(proto.MethodTaskOutput, func(_ context.Context, p json.RawMessage) (any, *rpc.Error) {
+		var in proto.TaskOutputParams
+		if err := json.Unmarshal(p, &in); err != nil {
+			return nil, rpc.InvalidParams(err)
+		}
+		run, ok := s.taskOutput(in.ID)
+		if !ok {
+			return nil, rpc.InvalidParams(errors.New("no task runs"))
+		}
+		return proto.TaskOutputResult{Task: wireTask(run), Output: run.Output}, nil
+	})
+
+	m.Handle(proto.MethodTaskStop, func(_ context.Context, p json.RawMessage) (any, *rpc.Error) {
+		var in proto.TaskOutputParams
+		if err := json.Unmarshal(p, &in); err != nil {
+			return nil, rpc.InvalidParams(err)
+		}
+		id := in.ID
+		if id == "" {
+			if run, ok := s.taskOutput(""); ok {
+				id = run.ID
+			}
+		}
+		if id == "" || !s.tasks.Stop(id) {
+			return nil, rpc.InvalidParams(fmt.Errorf("task %q is not running", id))
+		}
+		return true, nil
+	})
+}
+
+func (s *Session) taskList() proto.TaskListResult {
+	runs := s.tasks.List()
+	out := proto.TaskListResult{Tasks: s.tasks.Specs(), Runs: make([]proto.TaskInfo, len(runs))}
+	for i, run := range runs {
+		out.Runs[i] = wireTask(run)
+	}
+	return out
+}
+
+func (s *Session) taskOutput(id string) (task.Run, bool) {
+	if id == "" {
+		list := s.tasks.List()
+		if len(list) == 0 {
+			return task.Run{}, false
+		}
+		return s.tasks.Get(list[len(list)-1].ID)
+	}
+	return s.tasks.Get(id)
+}
+
+// taskExit runs after a task process finishes, on the runner's goroutine.
+func (s *Session) taskExit(run task.Run) {
+	info := wireTask(run)
+	s.broadcast(proto.MethodTaskFinished, proto.TaskFinished{Task: info})
+	message := fmt.Sprintf("task %s finished (exit %d)", run.ID, run.ExitCode)
+	if run.ExitCode != 0 {
+		message = fmt.Sprintf("task %s failed (exit %d)", run.ID, run.ExitCode)
+	}
+	s.run(func(c *core.Core) { c.Info(message) })
+	s.notifyUser("ezh: "+message, strings.Join(run.Command, " "))
+	s.invalidateClients()
+}
+
+// serveTaskRequests executes :task commands away from the core goroutine.
+func (s *Session) serveTaskRequests() {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case req := <-s.taskReqs:
+			s.handleTaskRequest(req)
+		}
+	}
+}
+
+func (s *Session) handleTaskRequest(req core.TaskRequest) {
+	switch req.Action {
+	case core.TaskList:
+		list := s.taskList()
+		s.run(func(c *core.Core) { c.Info(taskSummary(list)) })
+	case core.TaskRun:
+		run, err := s.tasks.StartName(req.Name)
+		if err != nil {
+			s.run(func(c *core.Core) { c.Warn("task: " + err.Error()) })
+			return
+		}
+		s.run(func(c *core.Core) { c.Info("task " + run.ID + " started") })
+	case core.TaskOutput:
+		run, ok := s.taskOutput(req.ID)
+		if !ok {
+			s.run(func(c *core.Core) { c.Warn("no task runs") })
+			return
+		}
+		name := "[task " + run.ID + "]"
+		s.run(func(c *core.Core) { c.ShowScratch(name, taskText(run)) })
+	case core.TaskStop:
+		run, ok := s.taskOutput(req.ID)
+		if !ok {
+			s.run(func(c *core.Core) { c.Warn("no task runs") })
+			return
+		}
+		if !s.tasks.Stop(run.ID) {
+			s.run(func(c *core.Core) { c.Warn("task " + run.ID + " is not running") })
+			return
+		}
+		s.run(func(c *core.Core) { c.Info("stopped task " + run.ID) })
+	}
+}
+
+func taskText(run task.Run) string {
+	head := "$ " + strings.Join(run.Command, " ")
+	if run.Running {
+		head += "  [running]"
+	} else {
+		head += fmt.Sprintf("  [exit %d]", run.ExitCode)
+	}
+	if run.Dir != "" {
+		head += "\n# " + run.Dir
+	}
+	if run.Error != "" {
+		head += "\n# " + run.Error
+	}
+	if run.Log != "" {
+		head += "\n# log: " + run.Log
+	}
+	text := head + "\n\n" + run.Output
+	if strings.TrimSpace(run.Output) == "" {
+		text += "(no output yet)"
+	}
+	return text
+}
+
+func taskSummary(list proto.TaskListResult) string {
+	if len(list.Tasks) == 0 {
+		return "no tasks configured; add [tasks.<name>] to .ezh.toml"
+	}
+	var b strings.Builder
+	b.WriteString("tasks: ")
+	b.WriteString(strings.Join(list.Tasks, " · "))
+	running := 0
+	for _, run := range list.Runs {
+		if run.Running {
+			running++
+		}
+	}
+	if len(list.Runs) > 0 {
+		fmt.Fprintf(&b, " · %d run(s), %d running", len(list.Runs), running)
+	}
+	return b.String()
+}
+
+func wireTask(run task.Run) proto.TaskInfo {
+	return proto.TaskInfo{
+		ID: run.ID, Name: run.Name, Command: run.Command, Running: run.Running,
+		ExitCode: run.ExitCode, Error: run.Error, Log: run.Log, Dir: run.Dir,
+	}
+}
