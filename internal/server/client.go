@@ -28,6 +28,7 @@ type clientConn struct {
 	pending  *proto.Frame
 	wake     chan struct{}
 	subs     map[string]bool
+	watchID  string // detach this client when that agent exits
 
 	// Owned by the core goroutine.
 	grid, prev ui.Grid
@@ -109,6 +110,23 @@ func (cc *clientConn) resize(w, h int) {
 	cc.mu.Unlock()
 }
 
+// watch tells the session to detach this client when the agent exits. A
+// client opened by `ezh agent run` uses it to return to its shell.
+func (cc *clientConn) watch(id string) {
+	if id == "" {
+		return
+	}
+	cc.mu.Lock()
+	cc.watchID = id
+	cc.mu.Unlock()
+}
+
+func (cc *clientConn) watches(id string) bool {
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+	return cc.watchID != "" && cc.watchID == id
+}
+
 func (cc *clientConn) subscribe(events []string) {
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
@@ -137,7 +155,7 @@ func (cc *clientConn) render(c *core.Core) {
 		return
 	}
 	w, h := cc.w, cc.h
-	full := cc.full || cc.grid.W != w || cc.grid.H != h
+	full := cc.full || cc.pending != nil || cc.grid.W != w || cc.grid.H != h
 	cc.mu.Unlock()
 
 	c.Resize(w, h)

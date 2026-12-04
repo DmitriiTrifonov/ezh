@@ -4,7 +4,7 @@
 // methods; the in-process client used by tests does the same.
 //
 // M0 has one document in one window; the command line understands :w, :q,
-// :wq, :x, :e, :keys, :detach and :<line>.
+// :wq, :x, :e, :keys, :detach, :agent and :<line>.
 package core
 
 import (
@@ -27,10 +27,13 @@ import (
 
 // Core is the editor state.
 type Core struct {
-	cfg   config.Editor
-	theme ui.Theme
-	doc   *Doc
-	km    vim.Keymap
+	cfg      config.Editor
+	theme    ui.Theme
+	doc      *Doc
+	km       vim.Keymap
+	terminal terminalState
+	review   reviewState
+	agentReq *AgentRequest
 
 	w, h      int // screen size
 	top, left int // first visible line, first visible display column
@@ -106,8 +109,17 @@ func (c *Core) Message() (string, bool) { return c.msg, c.msgErr }
 // Warn shows a problem the client ran into (no file watcher, …).
 func (c *Core) Warn(s string) { c.fail(s) }
 
+// Info shows a status message from the server or a subsystem.
+func (c *Core) Info(s string) { c.info(s) }
+
 // Title is the terminal window title.
 func (c *Core) Title() string {
+	if c.review.id != "" {
+		return "ezh — review: " + c.review.title
+	}
+	if c.terminal.id != "" {
+		return "ezh — agent: " + c.terminal.title
+	}
 	name := c.doc.Name
 	if name == "" {
 		name = "[scratch]"
@@ -139,7 +151,9 @@ func (c *Core) Key(k string) {
 	}
 	if c.detachPrefix {
 		c.detachPrefix = false
-		if k == "d" {
+		// в is the D key in the Russian layout; the command may be typed
+		// without switching back to Latin.
+		if k == "d" || k == "D" || k == "в" || k == "В" {
 			c.detach = true
 			return
 		}
@@ -413,6 +427,8 @@ func (c *Core) exec(line string) {
 		if err := c.SetKeys(arg); err != nil {
 			c.fail(err.Error())
 		}
+	case "agent":
+		c.agentCommand(arg)
 	case "detach":
 		c.detach = true
 	default:

@@ -17,6 +17,13 @@ import (
 
 func newTestSession(t *testing.T, content string) (Options, *Session, <-chan struct{}, func()) {
 	t.Helper()
+	return newTestSessionWith(t, content, nil)
+}
+
+// newTestSessionWith lets a test change the options, such as agents.default,
+// before the session starts.
+func newTestSessionWith(t *testing.T, content string, mutate func(*Options)) (Options, *Session, <-chan struct{}, func()) {
+	t.Helper()
 	t.Setenv(config.EnvHome, t.TempDir())
 	paths, err := config.Resolve(config.OSEnv)
 	if err != nil {
@@ -27,6 +34,9 @@ func newTestSession(t *testing.T, content string) (Options, *Session, <-chan str
 		t.Fatal(err)
 	}
 	opt := Options{Paths: paths, Name: "test", Path: path, Editor: config.Default().Editor}
+	if mutate != nil {
+		mutate(&opt)
+	}
 	s, err := New(opt)
 	if err != nil {
 		t.Fatal(err)
@@ -314,6 +324,139 @@ func TestEventsSubscribe(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("buffer.changed not delivered")
+	}
+}
+
+func TestAgentSurvivesDetach(t *testing.T) {
+	opt, _, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+
+	frames := make(chan proto.Frame, 32)
+	cli.Handle(proto.MethodUIFrame, func(p json.RawMessage) {
+		var f proto.Frame
+		if json.Unmarshal(p, &f) == nil {
+			select {
+			case frames <- f:
+			default:
+			}
+		}
+	})
+	detached := make(chan struct{}, 1)
+	cli.Handle(proto.MethodSessionDetach, func(json.RawMessage) {
+		select {
+		case detached <- struct{}{}:
+		default:
+		}
+	})
+	callT[bool](t, cli, proto.MethodUIAttach, proto.AttachParams{Width: 60, Height: 12})
+	started := callT[proto.AgentRunResult](t, cli, proto.MethodAgentRun, proto.AgentRunParams{Command: []string{
+		"/bin/sh", "-c", `printf 'agent-ready\n'; while IFS= read -r line; do printf 'input:%s\n' "$line"; done`,
+	}})
+	id := started.Agent.ID
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = cli.Call(ctx, proto.MethodAgentClose, proto.AgentParams{ID: id}, nil)
+	}()
+	waitForFrame(t, frames, "agent-ready")
+
+	for _, key := range []string{"h", "i", "<CR>"} {
+		notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: key})
+	}
+	waitForFrame(t, frames, "input:hi")
+
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<C-q>"})
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "d"})
+	select {
+	case <-detached:
+	case <-time.After(3 * time.Second):
+		t.Fatal("TUI did not detach")
+	}
+
+	cli2 := dialSession(t, opt.Paths, opt.Name)
+	defer cli2.Close()
+	init := initialize(t, cli2)
+	if init.Session.Agents != 1 {
+		t.Fatalf("running agents after detach: %+v", init.Session)
+	}
+	list := callT[proto.AgentListResult](t, cli2, proto.MethodAgentList, struct{}{})
+	if len(list.Agents) != 1 || !list.Agents[0].Running {
+		t.Fatalf("agents after detach: %+v", list.Agents)
+	}
+	callT[bool](t, cli2, proto.MethodAgentShow, proto.AgentParams{ID: id})
+	callT[bool](t, cli2, proto.MethodAgentClose, proto.AgentParams{ID: id})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		list = callT[proto.AgentListResult](t, cli2, proto.MethodAgentList, struct{}{})
+		if !list.Agents[0].Running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("agent did not stop")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	log, err := os.ReadFile(started.Agent.Log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), "agent-ready") || !strings.Contains(string(log), "input:hi") {
+		t.Fatalf("agent log: %q", log)
+	}
+}
+
+func waitForFrame(t *testing.T, frames <-chan proto.Frame, want string) {
+	t.Helper()
+	var (
+		screen [][]rune
+		w, h   int
+		seen   []string
+	)
+	apply := func(f proto.Frame) {
+		if f.Width <= 0 || f.Height <= 0 {
+			return
+		}
+		if f.Full || f.Width != w || f.Height != h {
+			w, h = f.Width, f.Height
+			screen = make([][]rune, h)
+			for y := range screen {
+				screen[y] = make([]rune, w)
+				for x := range screen[y] {
+					screen[y][x] = ' '
+				}
+			}
+		}
+		for _, c := range f.Cells {
+			if c.X >= 0 && c.X < w && c.Y >= 0 && c.Y < h {
+				screen[c.Y][c.X] = c.Ch
+			}
+		}
+	}
+	text := func() string {
+		var b strings.Builder
+		for y := range screen {
+			b.WriteString(string(screen[y]))
+			b.WriteByte('\n')
+		}
+		return b.String()
+	}
+	for {
+		select {
+		case f := <-frames:
+			apply(f)
+			if strings.Contains(text(), want) {
+				return
+			}
+			if len(seen) < 5 && f.Width > 0 {
+				seen = append(seen, text())
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no frame containing %q; recent screens: %q", want, seen)
+		}
 	}
 }
 

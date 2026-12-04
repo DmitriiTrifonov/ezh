@@ -1,0 +1,116 @@
+package core
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/DmitriiTrifonov/ezh/internal/term"
+	"github.com/DmitriiTrifonov/ezh/internal/ui"
+)
+
+func TestSelectionUsesExclusiveByteOffsets(t *testing.T) {
+	c, path := newCore(t, "αβ\nsecond\n")
+	got := c.Selection()
+	if got.FilePath != path || !got.IsEmpty || got.Start != (Position{}) || got.End != (Position{}) {
+		t.Fatalf("collapsed selection: %+v", got)
+	}
+
+	keys(c, "vl")
+	got = c.Selection()
+	if got.Text != "αβ" || got.IsEmpty {
+		t.Fatalf("selected text: %+v", got)
+	}
+	if got.Start != (Position{}) || got.End != (Position{Line: 0, Character: 4}) {
+		t.Fatalf("selection offsets: %+v", got)
+	}
+}
+
+func TestReviewAcceptSavesDirtyBuffer(t *testing.T) {
+	c, path := newCore(t, "old\n")
+	keys(c, "A!<Esc>")
+	_, version := c.BufferText()
+	c.ShowReview("tab", "main.go", text(c), "new\n")
+	if !c.doc.Dirty() {
+		t.Fatal("the original edit should remain dirty before review")
+	}
+	if _, err := c.AcceptReview(version, "new\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, path); got != "new\n" {
+		t.Fatalf("saved file %q", got)
+	}
+	if c.doc.Dirty() || text(c) != "new\n" {
+		t.Fatalf("accepted buffer %q dirty=%v", text(c), c.doc.Dirty())
+	}
+	if _, active := c.ActiveReview(); active {
+		t.Fatal("accepted review is still visible")
+	}
+	keys(c, "u")
+	if text(c) != "old!\n" {
+		t.Fatalf("one undo should restore the dirty pre-review text, got %q", text(c))
+	}
+}
+
+func TestReviewRejectsStaleAccept(t *testing.T) {
+	c, path := newCore(t, "abc\n")
+	_, version := c.BufferText()
+	c.ShowReview("tab", "main.go", "abc\n", "proposal\n")
+	keys(c, "x")
+	if _, err := c.AcceptReview(version, "proposal\n"); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("stale accept: %v", err)
+	}
+	if got := text(c); got != "bc\n" {
+		t.Fatalf("stale accept changed buffer to %q", got)
+	}
+	if got := readFile(t, path); got != "abc\n" {
+		t.Fatalf("stale accept wrote %q", got)
+	}
+	if id, active := c.ActiveReview(); !active || id != "tab" {
+		t.Fatal("stale review should stay open")
+	}
+}
+
+func TestReviewKeys(t *testing.T) {
+	c, _ := newCore(t, "a\n")
+	c.ShowReview("tab", "main.go", "a\n", "b\n")
+	if got := c.ReviewKey("y"); got != ReviewAccept {
+		t.Fatalf("y = %v", got)
+	}
+	if got := c.ReviewKey("n"); got != ReviewReject {
+		t.Fatalf("n = %v", got)
+	}
+	if got := c.ReviewKey("н"); got != ReviewAccept {
+		t.Fatalf("н (the Y key) = %v", got)
+	}
+	if got := c.ReviewKey("т"); got != ReviewReject {
+		t.Fatalf("т (the N key) = %v", got)
+	}
+	c.ReviewKey("<C-q>")
+	if got := c.ReviewKey("в"); got != ReviewNone || !c.Detach() {
+		t.Fatalf("detach: decision=%v detach=%v", got, c.Detach())
+	}
+}
+
+func TestPanelRenderDoesNotAllocate(t *testing.T) {
+	c, _ := newCore(t, "a\n")
+	frame := term.Frame{Width: 40, Height: 9, Cells: make([]ui.Cell, 40*9)}
+	c.ShowTerminal("a1", "shell", frame)
+	var g ui.Grid
+	c.Render(&g)
+	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
+		t.Errorf("terminal: %v allocations per frame", n)
+	}
+	c.TerminalExited("a1", 0)
+	c.Render(&g)
+	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
+		t.Errorf("editor after an agent: %v allocations per frame", n)
+	}
+
+	c.HideTerminal()
+	c.ShowReview("tab", "main.go", "a\n", "b\n")
+	c.SetReviewError(&reviewStaleError{})
+	c.Render(&g)
+	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
+		t.Errorf("review: %v allocations per frame", n)
+	}
+}

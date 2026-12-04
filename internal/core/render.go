@@ -28,6 +28,12 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 	g.Resize(c.w, c.h)
 	th := &c.theme
 	g.Fill(0, 0, g.W, g.H, ' ', th.Text)
+	if c.review.id != "" {
+		return c.renderReview(g)
+	}
+	if c.terminal.id != "" {
+		return c.renderTerminal(g)
+	}
 	s := c.text()
 	mode := c.km.Mode()
 	c.sels = c.doc.ed.AppendSels(c.sels[:0])

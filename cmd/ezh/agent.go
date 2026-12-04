@@ -1,0 +1,249 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/DmitriiTrifonov/ezh/internal/client"
+	"github.com/DmitriiTrifonov/ezh/internal/config"
+	"github.com/DmitriiTrifonov/ezh/internal/proto"
+	"github.com/DmitriiTrifonov/ezh/internal/rpc"
+	"github.com/DmitriiTrifonov/ezh/internal/server"
+)
+
+func agentCmd(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		agentUsage(stderr)
+		return 2
+	}
+	switch args[0] {
+	case "run":
+		return agentRunCmd(args[1:], stdout, stderr)
+	case "list":
+		return agentListCmd(args[1:], stdout, stderr)
+	case "show":
+		return agentShowCmd(args[1:], stderr)
+	case "close":
+		return agentCloseCmd(args[1:], stdout, stderr)
+	default:
+		agentUsage(stderr)
+		return 2
+	}
+}
+
+func agentRunCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("agent run", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
+	noAttach := fs.Bool("no-attach", false, "start the agent without opening its terminal panel")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	command, err := agentCommand(fs.Args())
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent run:", err)
+		return 1
+	}
+	if len(command) == 0 {
+		fmt.Fprintln(stderr, "usage: ezh agent run [--session <s>] [--no-attach] -- <command> [args...]")
+		fmt.Fprintln(stderr, "or set agents.default = [\"command\", \"args...\"] in config.toml")
+		return 2
+	}
+	name, cli, err := connectAgent(*nameFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent run:", err)
+		return 1
+	}
+	var started proto.AgentRunResult
+	err = agentCall(cli, proto.MethodAgentRun, proto.AgentRunParams{Command: command}, &started)
+	cli.Close()
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent run:", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "started %s (pid %d)\n", started.Agent.ID, started.Agent.PID)
+	if !started.Agent.Running {
+		fmt.Fprintf(stdout, "agent %s exited (code %d)\n", started.Agent.ID, started.Agent.ExitCode)
+		fmt.Fprintln(stdout, "log:", started.Agent.Log)
+		return 0
+	}
+	if *noAttach {
+		fmt.Fprintln(stdout, "log:", started.Agent.Log)
+		return 0
+	}
+	return attachAgent(name, started.Agent.ID, stderr)
+}
+
+func agentCommand(explicit []string) ([]string, error) {
+	if len(explicit) > 0 {
+		return explicit, nil
+	}
+	p, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := config.Load(p.ConfigFile())
+	if err != nil {
+		return nil, err
+	}
+	return cfg.Agents.Default, nil
+}
+
+func agentListCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("agent list", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nameFlag := fs.String("session", "", "session name")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: ezh agent list [--session <s>]")
+		return 2
+	}
+	_, cli, err := connectAgent(*nameFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent list:", err)
+		return 1
+	}
+	defer cli.Close()
+	var list proto.AgentListResult
+	if err := agentCall(cli, proto.MethodAgentList, struct{}{}, &list); err != nil {
+		fmt.Fprintln(stderr, "ezh agent list:", err)
+		return 1
+	}
+	if len(list.Agents) == 0 {
+		fmt.Fprintln(stdout, "no agents")
+		return 0
+	}
+	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "AGENT\tPID\tSTATUS\tCOMMAND")
+	for _, a := range list.Agents {
+		status := "running"
+		if !a.Running {
+			status = fmt.Sprintf("exited(%d)", a.ExitCode)
+		}
+		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\n", a.ID, a.PID, status, strings.Join(a.Command, " "))
+	}
+	if err := tw.Flush(); err != nil {
+		fmt.Fprintln(stderr, "ezh agent list:", err)
+		return 1
+	}
+	return 0
+}
+
+func agentShowCmd(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("agent show", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nameFlag := fs.String("session", "", "session name")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "usage: ezh agent show [--session <s>] <agent>")
+		return 2
+	}
+	name, cli, err := connectAgent(*nameFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent show:", err)
+		return 1
+	}
+	err = agentCall(cli, proto.MethodAgentShow, proto.AgentParams{ID: fs.Arg(0)}, nil)
+	cli.Close()
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent show:", err)
+		return 1
+	}
+	// `agent show` is for looking at the final screen of a finished agent, so
+	// it does not detach when the agent exits.
+	return attachAgent(name, "", stderr)
+}
+
+func agentCloseCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("agent close", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nameFlag := fs.String("session", "", "session name")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "usage: ezh agent close [--session <s>] <agent>")
+		return 2
+	}
+	_, cli, err := connectAgent(*nameFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent close:", err)
+		return 1
+	}
+	defer cli.Close()
+	if err := agentCall(cli, proto.MethodAgentClose, proto.AgentParams{ID: fs.Arg(0)}, nil); err != nil {
+		fmt.Fprintln(stderr, "ezh agent close:", err)
+		return 1
+	}
+	fmt.Fprintln(stdout, "stopped", fs.Arg(0))
+	return 0
+}
+
+func connectAgent(nameFlag string) (string, *rpc.Client, error) {
+	name, err := namedSession(nameFlag)
+	if err != nil {
+		return "", nil, err
+	}
+	p, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		return "", nil, err
+	}
+	nc, err := server.Dial(p, name, time.Second)
+	if err != nil {
+		return "", nil, fmt.Errorf("no session %q is running", name)
+	}
+	cli := rpc.NewClient(nc)
+	if err := agentCall(cli, proto.MethodInitialize, proto.InitializeParams{Protocol: proto.Version, Client: "agent-cli", Version: version}, nil); err != nil {
+		cli.Close()
+		return "", nil, err
+	}
+	return name, cli, nil
+}
+
+func agentCall(cli *rpc.Client, method string, params, result any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return cli.Call(ctx, method, params, result)
+}
+
+func attachAgent(name, agentID string, stderr io.Writer) int {
+	p, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent:", err)
+		return 1
+	}
+	cfg, err := config.Load(p.ConfigFile())
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent:", err)
+		return 1
+	}
+	nc, err := server.Dial(p, name, time.Second)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent:", err)
+		return 1
+	}
+	defer nc.Close()
+	if err := client.Attach(nc, client.Options{Mouse: cfg.Editor.Mouse, Agent: agentID}); err != nil {
+		fmt.Fprintln(stderr, "ezh agent:", err)
+		return 1
+	}
+	return 0
+}
+
+func agentUsage(w io.Writer) {
+	fmt.Fprint(w, `usage:
+  ezh agent run [--session <s>] [--no-attach] -- <command> [args...]
+  ezh agent list [--session <s>]
+  ezh agent show [--session <s>] <agent>
+  ezh agent close [--session <s>] <agent>
+`)
+}

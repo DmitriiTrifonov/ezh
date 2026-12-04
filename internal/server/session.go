@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/DmitriiTrifonov/ezh/internal/agent"
 	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
 	"github.com/DmitriiTrifonov/ezh/internal/proto"
@@ -27,6 +29,7 @@ type Options struct {
 	Name   string // session name, see NameForDir
 	Path   string // file to open, "" for a scratch buffer
 	Editor config.Editor
+	Agents config.Agents
 }
 
 // Session owns one editor state and serves it to clients.
@@ -35,9 +38,11 @@ type Session struct {
 	core *core.Core
 	dir  string
 
-	sock *socketFiles
-	ln   net.Listener
-	w    *fileWatcher
+	sock      *socketFiles
+	ln        net.Listener
+	w         *fileWatcher
+	agents    *agent.Hub
+	agentReqs chan core.AgentRequest
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -48,11 +53,20 @@ type Session struct {
 	err       error
 	acceptErr chan error
 
+	lastSelection proto.SelectionResult
+	haveSelection bool
+
 	mu      sync.Mutex
 	clients map[*clientConn]struct{}
 
+	reviewsMu sync.Mutex
+	reviews   map[string]*reviewProposal
+
 	wg       sync.WaitGroup // the accept loop
 	clientsW sync.WaitGroup // per-connection goroutines
+	ideWg    sync.WaitGroup
+	agentWg  sync.WaitGroup // the :agent worker
+	idePort  atomic.Int64
 }
 
 type call struct {
@@ -75,6 +89,9 @@ func New(opt Options) (*Session, error) {
 		opts:      opt,
 		core:      c,
 		w:         w,
+		agents:    agent.NewHub(filepath.Join(opt.Paths.State, "agents")),
+		agentReqs: make(chan core.AgentRequest, 8),
+		reviews:   make(map[string]*reviewProposal),
 		calls:     make(chan call),
 		quit:      make(chan struct{}),
 		acceptErr: make(chan error, 1),
@@ -102,6 +119,11 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 	s.ctx, s.cancel = context.WithCancel(ctx)
 	defer func() {
 		s.cancel()
+		s.stop(nil)
+		s.agentWg.Wait()
+		s.ideWg.Wait()
+		s.CloseAllReviews()
+		s.agents.Close()
 		_ = s.ln.Close()
 		s.wg.Wait()
 		s.closeClients()
@@ -116,6 +138,15 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 	go func() {
 		defer s.wg.Done()
 		s.accept()
+	}()
+	if s.opts.Agents.ClaudeIDE {
+		s.ideWg.Add(1)
+		go s.serveIDE()
+	}
+	s.agentWg.Add(1)
+	go func() {
+		defer s.agentWg.Done()
+		s.serveAgentRequests()
 	}()
 	s.loop()
 	return s.err
@@ -208,6 +239,23 @@ func (s *Session) closeClients() {
 	}
 }
 
+// detachWatching closes clients that were opened just to follow one agent,
+// so `ezh agent run` returns to the shell when the agent exits.
+func (s *Session) detachWatching(id string) {
+	s.mu.Lock()
+	list := make([]*clientConn, 0, len(s.clients))
+	for cc := range s.clients {
+		if cc.watches(id) {
+			list = append(list, cc)
+		}
+	}
+	s.mu.Unlock()
+	for _, cc := range list {
+		_ = cc.conn.Notify(proto.MethodSessionDetach, nil)
+		cc.close()
+	}
+}
+
 func (s *Session) loop() {
 	var reload <-chan time.Time
 	var timer *time.Timer
@@ -229,6 +277,14 @@ func (s *Session) loop() {
 			return
 		case c := <-s.calls:
 			c.fn(s.core)
+			if req, ok := s.core.TakeAgentRequest(); ok {
+				select {
+				case s.agentReqs <- req:
+				default:
+					s.core.Warn("too many :agent commands; try again")
+				}
+			}
+			s.broadcastSelection(s.core)
 			s.syncWatch()
 			if s.core.Quit() {
 				close(c.done)
@@ -326,10 +382,11 @@ func (s *Session) attachedCount() int {
 func (s *Session) info(c *core.Core) proto.SessionInfo {
 	b := c.BufferInfo()
 	return proto.SessionInfo{
-		Name: s.opts.Name,
-		PID:  os.Getpid(),
-		Dir:  s.dir,
-		Path: b.Path,
-		Keys: c.Keys(),
+		Name:   s.opts.Name,
+		PID:    os.Getpid(),
+		Dir:    s.dir,
+		Path:   b.Path,
+		Keys:   c.Keys(),
+		Agents: s.agents.Count(),
 	}
 }

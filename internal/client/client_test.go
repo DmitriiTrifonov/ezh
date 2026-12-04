@@ -12,6 +12,8 @@ import (
 
 	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
+	"github.com/DmitriiTrifonov/ezh/internal/proto"
+	"github.com/DmitriiTrifonov/ezh/internal/rpc"
 	"github.com/DmitriiTrifonov/ezh/internal/server"
 	"github.com/DmitriiTrifonov/ezh/internal/vim"
 )
@@ -36,6 +38,13 @@ func TestKeyName(t *testing.T) {
 		{tcell.NewEventKey(tcell.KeyLeft, 0, 0), "<Left>"},
 		{tcell.NewEventKey(tcell.KeyPgDn, 0, 0), "<PgDn>"},
 		{tcell.NewEventKey(tcell.KeyF5, 0, 0), ""},
+		{tcell.NewEventKey(tcell.KeyF10, 0, 0), "<F10>"},
+		// Ghostty with a Russian layout sends the Cyrillic codepoint with
+		// ModCtrl instead of a control byte.
+		{tcell.NewEventKey(tcell.KeyRune, 'й', tcell.ModCtrl), "<C-q>"},
+		{tcell.NewEventKey(tcell.KeyRune, 'в', tcell.ModCtrl), "<C-d>"},
+		{tcell.NewEventKey(tcell.KeyRune, 'Й', tcell.ModCtrl), "<C-q>"},
+		{tcell.NewEventKey(tcell.KeyRune, '.', tcell.ModCtrl), "."},
 	} {
 		if got := keyName(tc.ev); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.ev.Name(), got, tc.want)
@@ -280,5 +289,81 @@ func TestAttachRemote(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(path); string(b) != "hello\n" {
 		t.Fatalf("detach must not save: %q", b)
+	}
+}
+
+// TestAttachDetachesWhenAgentExits is the `ezh agent run` path: the client is
+// attached only while its agent lives and must return to the shell when the
+// agent exits.
+func TestAttachDetachesWhenAgentExits(t *testing.T) {
+	t.Setenv(config.EnvHome, t.TempDir())
+	paths, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(path, []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := server.New(server.Options{
+		Paths:  paths,
+		Name:   "agentwatch",
+		Path:   path,
+		Editor: config.Default().Editor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneSession := make(chan struct{})
+	go func() { _ = sess.Serve(context.Background()); close(doneSession) }()
+	defer func() {
+		sess.Stop()
+		select {
+		case <-doneSession:
+		case <-time.After(3 * time.Second):
+			t.Error("session did not stop")
+		}
+	}()
+
+	nc, err := server.WaitDial(paths, "agentwatch", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := rpc.NewClient(nc)
+	defer cli.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := cli.Call(ctx, proto.MethodInitialize, proto.InitializeParams{Protocol: proto.Version}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var started proto.AgentRunResult
+	err = cli.Call(ctx, proto.MethodAgentRun, proto.AgentRunParams{Command: []string{
+		"/bin/sh", "-c", `printf 'agent-ready\n'; while :; do sleep 1; done`,
+	}}, &started)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	scr := tcell.NewSimulationScreen("UTF-8")
+	nc2, err := server.WaitDial(paths, "agentwatch", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attached := make(chan error, 1)
+	go func() { attached <- attach(scr, nc2, Options{Agent: started.Agent.ID}) }()
+	waitScreen(t, scr, "agent-ready")
+
+	ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := cli.Call(ctx, proto.MethodAgentClose, proto.AgentParams{ID: started.Agent.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-attached:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("agent-run client stayed attached:\n%s", screenText(scr))
 	}
 }

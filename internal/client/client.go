@@ -9,6 +9,7 @@ import (
 	"os"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/gdamore/tcell/v2"
 
@@ -20,6 +21,7 @@ import (
 type Options struct {
 	Mouse bool
 	Keys  string // keymap to request from the session, "" to keep its own
+	Agent string // detach when this agent exits (ezh agent run)
 }
 
 // debounce coalesces the bursts of events one save produces (write,
@@ -84,6 +86,9 @@ func run(scr tcell.Screen, c *core.Core, opt Options) error {
 		case <-reload:
 			reload = nil
 			c.DiskChanged()
+		}
+		if _, ok := c.TakeAgentRequest(); ok {
+			c.Warn(":agent works only in a server session")
 		}
 		w.set(c.WatchPath()) // :e may have opened another file
 	}
@@ -242,6 +247,7 @@ var named = map[tcell.Key]string{
 	tcell.KeyDelete: "<Del>", tcell.KeyInsert: "<Insert>",
 	tcell.KeyLeft: "<Left>", tcell.KeyRight: "<Right>", tcell.KeyUp: "<Up>", tcell.KeyDown: "<Down>",
 	tcell.KeyHome: "<Home>", tcell.KeyEnd: "<End>", tcell.KeyPgUp: "<PgUp>", tcell.KeyPgDn: "<PgDn>",
+	tcell.KeyF10: "<F10>",
 }
 
 // keyName converts a tcell key to the keymaps' notation, "" for keys ezh
@@ -254,8 +260,11 @@ func keyName(ev *tcell.EventKey) string {
 	switch {
 	case k == tcell.KeyRune && mod&tcell.ModAlt != 0:
 		return fmt.Sprintf("<A-%c>", r)
-	case k == tcell.KeyRune && mod&tcell.ModCtrl != 0 && r >= 'a' && r <= 'z':
-		return fmt.Sprintf("<C-%c>", r)
+	case k == tcell.KeyRune && mod&tcell.ModCtrl != 0:
+		if c, ok := ctrlKey(r); ok {
+			return fmt.Sprintf("<C-%c>", c)
+		}
+		return string(r)
 	case k == tcell.KeyRune:
 		return string(r)
 	case k >= tcell.KeyCtrlA && k <= tcell.KeyCtrlZ:
@@ -264,6 +273,32 @@ func keyName(ev *tcell.EventKey) string {
 		return fmt.Sprintf("<C-%c>", 'a'+rune(k-1))
 	}
 	return ""
+}
+
+// ctrlKey maps a letter from the current layout to the Latin key in the same
+// physical position. Ghostty and other Kitty-protocol terminals send the
+// Cyrillic character with ModCtrl instead of a control byte on a Russian
+// layout, so Ctrl-q would otherwise reach the agent as Ctrl-й.
+func ctrlKey(r rune) (rune, bool) {
+	switch {
+	case r >= 'a' && r <= 'z':
+		return r, true
+	case r >= 'A' && r <= 'Z':
+		return r - 'A' + 'a', true
+	}
+	if c, ok := cyrillicKeys[unicode.ToLower(r)]; ok {
+		return c, true
+	}
+	return 0, false
+}
+
+// cyrillicKeys is the Russian ЙЦУКЕН layout over the US physical letters.
+var cyrillicKeys = map[rune]rune{
+	'й': 'q', 'ц': 'w', 'у': 'e', 'к': 'r', 'е': 't', 'н': 'y', 'г': 'u',
+	'ш': 'i', 'щ': 'o', 'з': 'p',
+	'ф': 'a', 'ы': 's', 'в': 'd', 'а': 'f', 'п': 'g', 'р': 'h', 'о': 'j',
+	'л': 'k', 'д': 'l',
+	'я': 'z', 'ч': 'x', 'с': 'c', 'м': 'v', 'и': 'b', 'т': 'n', 'ь': 'm',
 }
 
 // mouseState turns tcell's button masks into press, drag and release.

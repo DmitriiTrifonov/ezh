@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -21,6 +22,9 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/client"
 	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
+	ezhmcp "github.com/DmitriiTrifonov/ezh/internal/mcp"
+	"github.com/DmitriiTrifonov/ezh/internal/proto"
+	"github.com/DmitriiTrifonov/ezh/internal/rpc"
 	"github.com/DmitriiTrifonov/ezh/internal/server"
 )
 
@@ -30,8 +34,6 @@ var version = "dev"
 // planned maps not-yet-implemented subcommands to the roadmap milestone
 // (docs/ARCHITECTURE.md, section 14) that delivers them.
 var planned = map[string]string{
-	"mcp":     "M2",
-	"agent":   "M2",
 	"grammar": "M3",
 	"lsp":     "M4",
 	"plugin":  "M7",
@@ -63,6 +65,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return killCmd(args[1:], stdout, stderr)
 	case "serve":
 		return serveCmd(args[1:], stdout, stderr)
+	case "mcp":
+		return mcpCmd(args[1:], stdout, stderr)
+	case "agent":
+		return agentCmd(args[1:], stdout, stderr)
 	case "doctor":
 		return doctorCmd(stdout, stderr)
 	case "clean":
@@ -274,17 +280,17 @@ func listCmd(stdout, stderr io.Writer) int {
 		return 0
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "SESSION\tPID\tCLIENTS\tFILE")
+	fmt.Fprintln(tw, "SESSION\tPID\tCLIENTS\tAGENTS\tFILE")
 	for _, l := range list {
 		if l.Stale {
-			fmt.Fprintf(tw, "%s\t-\t-\tstale: %v\n", l.Name, l.Err)
+			fmt.Fprintf(tw, "%s\t-\t-\t-\tstale: %v\n", l.Name, l.Err)
 			continue
 		}
 		file := l.Info.Path
 		if file == "" {
 			file = "[scratch]"
 		}
-		fmt.Fprintf(tw, "%s\t%d\t%d\t%s\n", l.Name, l.Info.PID, l.Info.Clients, file)
+		fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%s\n", l.Name, l.Info.PID, l.Info.Clients, l.Info.Agents, file)
 	}
 	if err := tw.Flush(); err != nil {
 		fmt.Fprintln(stderr, "ezh ls:", err)
@@ -357,6 +363,7 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 		Name:   name,
 		Path:   abs,
 		Editor: cfg.Editor,
+		Agents: cfg.Agents,
 	})
 	if err != nil {
 		if errors.Is(err, server.ErrRunning) {
@@ -377,6 +384,97 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func mcpCmd(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "config" {
+		return mcpConfigCmd(args[1:], stdout, stderr)
+	}
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: ezh mcp [--session <s>]")
+		return 2
+	}
+	p, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh mcp:", err)
+		return 1
+	}
+	name, err := namedSession(*nameFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh mcp:", err)
+		return 2
+	}
+	nc, err := server.Dial(p, name, time.Second)
+	if err != nil {
+		fmt.Fprintf(stderr, "ezh mcp: no session %q is running\n", name)
+		return 1
+	}
+	client := rpc.NewClient(nc)
+	defer client.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := client.Call(ctx, proto.MethodInitialize, proto.InitializeParams{
+		Protocol: proto.Version,
+		Client:   "mcp",
+		Version:  version,
+	}, nil); err != nil {
+		fmt.Fprintln(stderr, "ezh mcp:", err)
+		return 1
+	}
+	if err := ezhmcp.Run(ctx, client, version); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, io.EOF) {
+		fmt.Fprintln(stderr, "ezh mcp:", err)
+		return 1
+	}
+	return 0
+}
+
+func mcpConfigCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("mcp config", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "usage: ezh mcp config [--session <s>]")
+		return 2
+	}
+	name, err := namedSession(*nameFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh mcp config:", err)
+		return 2
+	}
+	snippet := struct {
+		Servers map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		} `json:"mcpServers"`
+	}{Servers: map[string]struct {
+		Command string   `json:"command"`
+		Args    []string `json:"args"`
+	}{
+		"ezh": {Command: "ezh", Args: []string{"mcp", "--session", name}},
+	}}
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(snippet); err != nil {
+		fmt.Fprintln(stderr, "ezh mcp config:", err)
+		return 1
+	}
+	return 0
+}
+
+func namedSession(name string) (string, error) {
+	if name != "" {
+		return name, server.ValidName(name)
+	}
+	return sessionArg(nil)
 }
 
 func doctorCmd(stdout, stderr io.Writer) int {
@@ -523,6 +621,7 @@ Usage:
   ezh kill <session>          stop a session
   ezh serve --headless [path] run a session without a TUI
   ezh mcp --session <s>       stdio MCP bridge for agents
+  ezh mcp config --session <s> print an MCP server configuration snippet
   ezh agent run [...] -- cmd  run an agent inside a session
   ezh plugin add|rm|update|sync|list
   ezh grammar fetch <lang>

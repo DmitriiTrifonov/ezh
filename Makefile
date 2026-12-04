@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-# CGO is off until tree-sitter arrives (milestone M2).
+# CGO is off until tree-sitter arrives (milestone M3).
 export CGO_ENABLED ?= 0
 
 .PHONY: build test vet fmt check size clean

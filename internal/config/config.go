@@ -14,6 +14,13 @@ import (
 // implemented so far are here; unknown keys are an error so typos show up.
 type Config struct {
 	Editor Editor `toml:"editor"`
+	Agents Agents `toml:"agents"`
+}
+
+// Agents is the [agents] section.
+type Agents struct {
+	Default   []string `toml:"default"`
+	ClaudeIDE bool     `toml:"claude_ide"`
 }
 
 // Editor is the [editor] section.
@@ -27,7 +34,10 @@ type Editor struct {
 
 // Default is the configuration used when config.toml is missing.
 func Default() Config {
-	return Config{Editor: Editor{Keys: "vim", TabWidth: 4, Mouse: true, LineNumbers: true, ScrollOff: 3}}
+	return Config{
+		Editor: Editor{Keys: "vim", TabWidth: 4, Mouse: true, LineNumbers: true, ScrollOff: 3},
+		Agents: Agents{ClaudeIDE: false},
+	}
 }
 
 // Load reads path over the defaults; a missing file is not an error.
@@ -61,6 +71,9 @@ func (c Config) validate(path string) error {
 		return fmt.Errorf("%s: editor.tab_width = %d, want 1..16", path, e.TabWidth)
 	case e.ScrollOff < 0:
 		return fmt.Errorf("%s: editor.scroll_off = %d, want >= 0", path, e.ScrollOff)
+	}
+	if len(c.Agents.Default) > 0 && c.Agents.Default[0] == "" {
+		return fmt.Errorf("%s: agents.default command must not be empty", path)
 	}
 	return nil
 }

@@ -75,7 +75,9 @@ func attach(scr tcell.Screen, rw io.ReadWriteCloser, opt Options) error {
 
 	w, h := scr.Size()
 	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
-	err = cli.Call(ctx, proto.MethodUIAttach, proto.AttachParams{Width: w, Height: h, Mouse: opt.Mouse}, nil)
+	err = cli.Call(ctx, proto.MethodUIAttach, proto.AttachParams{
+		Width: w, Height: h, Mouse: opt.Mouse, WatchAgent: opt.Agent,
+	}, nil)
 	cancel()
 	if err != nil {
 		return err
@@ -141,12 +143,13 @@ func (r *remote) register() {
 		if err := json.Unmarshal(p, &f); err != nil {
 			return
 		}
-		// Keep the newest frame; a slow terminal must not build a backlog.
+		// Keep one pending frame without losing intermediate cell diffs.
 		select {
 		case r.frames <- f:
 		default:
 			select {
-			case <-r.frames:
+			case previous := <-r.frames:
+				f = coalesceFrames(previous, f)
 			default:
 			}
 			select {
@@ -161,6 +164,17 @@ func (r *remote) register() {
 	r.cli.Handle(proto.MethodSessionQuit, func(json.RawMessage) {
 		r.quitOnce.Do(func() { close(r.quit) })
 	})
+}
+
+func coalesceFrames(previous, next proto.Frame) proto.Frame {
+	if next.Full || previous.Width != next.Width || previous.Height != next.Height {
+		return next
+	}
+	previous.Cells = append(previous.Cells, next.Cells...)
+	previous.Seq = next.Seq
+	previous.Cursor = next.Cursor
+	previous.Title = next.Title
+	return previous
 }
 
 func (r *remote) handle(ev tcell.Event) {

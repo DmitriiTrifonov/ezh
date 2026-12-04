@@ -40,10 +40,17 @@ const (
 	MethodInputMouse = "input.mouse"
 	MethodInputPaste = "input.paste"
 
-	MethodBufferChanged = "buffer.changed" // server -> client event
-	MethodBufferSaved   = "buffer.saved"   // server -> client event
+	MethodBufferChanged    = "buffer.changed"    // server -> client event
+	MethodBufferSaved      = "buffer.saved"      // server -> client event
+	MethodSelectionChanged = "selection.changed" // server -> client event
+	MethodEditorSelection  = "editor.selection"
 
 	MethodEventsSubscribe = "events.subscribe"
+
+	MethodAgentRun   = "agent.run"
+	MethodAgentList  = "agent.list"
+	MethodAgentShow  = "agent.show"
+	MethodAgentClose = "agent.close"
 )
 
 // InitializeParams is the first request a client sends. Protocol must equal
@@ -69,7 +76,7 @@ type SessionInfo struct {
 	Path    string `json:"path,omitempty"` // the open file, "" for a scratch buffer
 	Keys    string `json:"keys"`
 	Clients int    `json:"clients"` // attached TUI clients
-	Agents  int    `json:"agents"`  // reserved for M2
+	Agents  int    `json:"agents"`  // running server-owned PTY agents
 }
 
 // AttachParams tells the server the client's screen size and preferences.
@@ -77,6 +84,9 @@ type AttachParams struct {
 	Width  int  `json:"width"`
 	Height int  `json:"height"`
 	Mouse  bool `json:"mouse,omitempty"`
+	// WatchAgent detaches this client when that agent exits; `ezh agent run`
+	// uses it to return to the shell.
+	WatchAgent string `json:"watch_agent,omitempty"`
 }
 
 // InputKey is one key in the keymaps' notation ("x", "<Esc>", "<C-r>").
@@ -228,4 +238,56 @@ type KeysParams struct {
 // buffer.saved.
 type SubscribeParams struct {
 	Events []string `json:"events"`
+}
+
+// AgentRunParams starts a command in a server-owned PTY and shows its panel.
+type AgentRunParams struct {
+	Command []string `json:"command"`
+}
+
+// AgentInfo describes a server-owned agent process.
+type AgentInfo struct {
+	ID       string   `json:"id"`
+	Command  []string `json:"command"`
+	PID      int      `json:"pid"`
+	Running  bool     `json:"running"`
+	ExitCode int      `json:"exit_code"`
+	Error    string   `json:"error,omitempty"`
+	Log      string   `json:"log"`
+}
+
+// AgentRunResult is the started process.
+type AgentRunResult struct {
+	Agent AgentInfo `json:"agent"`
+}
+
+// AgentListResult lists both running and finished agents.
+type AgentListResult struct {
+	Agents []AgentInfo `json:"agents"`
+}
+
+// AgentParams selects an agent by ID.
+type AgentParams struct {
+	ID string `json:"id"`
+}
+
+// TextPosition is a 0-based line and UTF-8 byte column.
+type TextPosition struct {
+	Line      int `json:"line"`
+	Character int `json:"character"`
+}
+
+// TextSelection has an exclusive end position.
+type TextSelection struct {
+	Start   TextPosition `json:"start"`
+	End     TextPosition `json:"end"`
+	IsEmpty bool         `json:"isEmpty"`
+}
+
+// SelectionResult is the primary selection in the active editor.
+type SelectionResult struct {
+	Text      string        `json:"text"`
+	FilePath  string        `json:"filePath"`
+	FileURL   string        `json:"fileUrl"`
+	Selection TextSelection `json:"selection"`
 }

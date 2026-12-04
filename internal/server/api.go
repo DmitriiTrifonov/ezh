@@ -11,6 +11,7 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/core"
 	"github.com/DmitriiTrifonov/ezh/internal/proto"
 	"github.com/DmitriiTrifonov/ezh/internal/rpc"
+	"github.com/DmitriiTrifonov/ezh/internal/term"
 )
 
 // register installs the Core API on a connection. Input methods need to know
@@ -88,6 +89,15 @@ func (s *Session) register(cc *clientConn) {
 			return nil, rpc.InvalidParams(err)
 		}
 		cc.subscribe(in.Events)
+		for _, event := range in.Events {
+			if event == proto.MethodSelectionChanged {
+				v, ok := s.call(func(c *core.Core) any { return wireSelection(c) })
+				if !ok {
+					return nil, rpc.Internal(errors.New("session is stopping"))
+				}
+				_ = cc.conn.Notify(proto.MethodSelectionChanged, v)
+			}
+		}
 		return true, nil
 	})
 
@@ -227,8 +237,17 @@ func (s *Session) register(cc *clientConn) {
 			return nil, &rpc.Error{Code: rpc.CodeInvalidParams, Message: "width and height must be positive"}
 		}
 		cc.attach(in.Width, in.Height)
+		cc.watch(in.WatchAgent)
 		if !s.run(func(*core.Core) {}) {
 			return nil, rpc.Internal(errors.New("session is stopping"))
+		}
+		s.resizeActiveAgent()
+		// The agent may have exited between `agent run` and this attach: tell
+		// the client to leave after the response to ui.attach is sent.
+		if in.WatchAgent != "" {
+			if _, info, ok := s.agents.Get(in.WatchAgent); !ok || !info.Running {
+				_ = cc.conn.Notify(proto.MethodSessionDetach, nil)
+			}
 		}
 		return true, nil
 	})
@@ -243,6 +262,7 @@ func (s *Session) register(cc *clientConn) {
 			if !s.run(func(*core.Core) {}) {
 				return nil, rpc.Internal(errors.New("session is stopping"))
 			}
+			s.resizeActiveAgent()
 		}
 		return true, nil
 	})
@@ -253,7 +273,32 @@ func (s *Session) register(cc *clientConn) {
 			return nil, rpc.InvalidParams(err)
 		}
 		if in.Key != "" {
-			s.input(cc, func(c *core.Core) { c.Key(in.Key) })
+			var id string
+			var data []byte
+			var reviewID string
+			var decision core.ReviewDecision
+			s.input(cc, func(c *core.Core) {
+				if activeReview, ok := c.ActiveReview(); ok {
+					reviewID, decision = activeReview, c.ReviewKey(in.Key)
+					return
+				}
+				agentID, active := c.ActiveTerminal()
+				if !active {
+					c.Key(in.Key)
+					return
+				}
+				if !c.TerminalKey(in.Key) {
+					id, data = agentID, term.KeyBytes(in.Key)
+				}
+			})
+			if decision != core.ReviewNone {
+				s.finishReview(reviewID, decision)
+			}
+			if len(data) > 0 {
+				if p, _, ok := s.agents.Get(id); ok {
+					_ = p.Write(data)
+				}
+			}
 		}
 		return nil, nil
 	})
@@ -268,7 +313,11 @@ func (s *Session) register(cc *clientConn) {
 			return nil, nil
 		}
 		s.input(cc, func(c *core.Core) {
-			c.Mouse(core.Mouse{X: in.X, Y: in.Y, Action: action})
+			_, terminal := c.ActiveTerminal()
+			_, review := c.ActiveReview()
+			if !terminal && !review {
+				c.Mouse(core.Mouse{X: in.X, Y: in.Y, Action: action})
+			}
 		})
 		return nil, nil
 	})
@@ -278,9 +327,18 @@ func (s *Session) register(cc *clientConn) {
 		if err := json.Unmarshal(p, &in); err != nil {
 			return nil, rpc.InvalidParams(err)
 		}
-		s.input(cc, func(c *core.Core) { c.Paste(in.Start) })
+		s.input(cc, func(c *core.Core) {
+			_, terminal := c.ActiveTerminal()
+			_, review := c.ActiveReview()
+			if !terminal && !review {
+				c.Paste(in.Start)
+			}
+		})
 		return nil, nil
 	})
+
+	s.registerAgents(m)
+	s.registerSelection(m)
 }
 
 // input runs a key, mouse or paste event and handles the detach/quit flags it

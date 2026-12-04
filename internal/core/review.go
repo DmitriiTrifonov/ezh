@@ -1,0 +1,170 @@
+package core
+
+import (
+	"strings"
+
+	"github.com/DmitriiTrifonov/ezh/internal/ui"
+)
+
+// ReviewDecision is a user's answer to a proposed agent diff.
+type ReviewDecision int
+
+const (
+	ReviewNone ReviewDecision = iota
+	ReviewAccept
+	ReviewReject
+)
+
+type reviewState struct {
+	id     string
+	title  string
+	status string
+	lines  []string
+	top    int
+	err    string
+}
+
+// ShowReview opens a unified diff without changing the document.
+func (c *Core) ShowReview(id, title, oldText, newText string) {
+	c.review = reviewState{
+		id: id, title: title, status: " REVIEW " + title + "  y accept · n reject · Ctrl-q d detach",
+		lines: unifiedDiff(oldText, newText),
+	}
+	c.detachPrefix = false
+}
+
+// ActiveReview returns the visible diff ID.
+func (c *Core) ActiveReview() (string, bool) { return c.review.id, c.review.id != "" }
+
+// CloseReview closes the diff without changing the document.
+func (c *Core) CloseReview() { c.review.id = ""; c.detachPrefix = false }
+
+// SetReviewError keeps the diff open and explains why it could not be accepted.
+func (c *Core) SetReviewError(err error) {
+	if err == nil {
+		c.review.err = ""
+		c.review.status = " REVIEW " + c.review.title + "  y accept · n reject · Ctrl-q d detach"
+	} else {
+		c.review.err = err.Error()
+		c.review.status = " ERROR " + c.review.err + "  n reject"
+	}
+}
+
+// AcceptReview applies and saves the proposal as one agent undo group.
+func (c *Core) AcceptReview(version uint64, newText string) (int64, error) {
+	_, current := c.BufferText()
+	if current != version {
+		return 0, &reviewStaleError{}
+	}
+	if _, err := c.EditAt(version, 0, c.doc.buf.Len(), newText, AuthorAgent); err != nil {
+		return 0, err
+	}
+	n, err := c.SaveBuffer()
+	if err != nil {
+		return 0, err
+	}
+	c.CloseReview()
+	return n, nil
+}
+
+type reviewStaleError struct{}
+
+func (*reviewStaleError) Error() string {
+	return "the buffer changed after this diff opened; reject and ask the agent again"
+}
+
+// ReviewKey handles scrolling and review answers. Global detach keys return
+// ReviewNone, just as they do in a terminal panel.
+func (c *Core) ReviewKey(key string) ReviewDecision {
+	if c.detachPrefix {
+		c.detachPrefix = false
+		if key == "d" || key == "D" || key == "в" || key == "В" {
+			c.detach = true
+		}
+		return ReviewNone
+	}
+	switch key {
+	case "<C-q>":
+		c.detachPrefix = true
+	case "y", "Y", "н", "Н":
+		return ReviewAccept
+	case "n", "N", "т", "Т":
+		return ReviewReject
+	case "j", "<Down>":
+		c.review.top = min(c.review.top+1, max(len(c.review.lines)-c.textRows(), 0))
+	case "k", "<Up>":
+		c.review.top = max(c.review.top-1, 0)
+	case "<PgDn>":
+		c.review.top = min(c.review.top+c.textRows(), max(len(c.review.lines)-c.textRows(), 0))
+	case "<PgUp>":
+		c.review.top = max(c.review.top-c.textRows(), 0)
+	}
+	return ReviewNone
+}
+
+func (c *Core) renderReview(g *ui.Grid) ui.Cursor {
+	rows := max(g.H-1, 0)
+	for y := 0; y < rows && c.review.top+y < len(c.review.lines); y++ {
+		line := c.review.lines[c.review.top+y]
+		st := c.theme.Text
+		if strings.HasPrefix(line, "+") {
+			st.Fg = ui.Palette(2)
+		} else if strings.HasPrefix(line, "-") {
+			st.Fg = ui.Palette(1)
+		} else if strings.HasPrefix(line, "@@") {
+			st.Fg = ui.Palette(4)
+		}
+		g.Text(0, y, g.W, line, st)
+	}
+	g.Fill(0, rows, g.W, 1, ' ', c.theme.Status)
+	g.Text(0, rows, g.W, c.review.status, c.theme.Status)
+	return ui.Cursor{Shape: ui.CursorHidden}
+}
+
+func unifiedDiff(oldText, newText string) []string {
+	oldLines, newLines := diffLines(oldText), diffLines(newText)
+	out := []string{"@@ proposed changes @@"}
+	if len(oldLines)*len(newLines) > 1_000_000 {
+		for _, line := range oldLines {
+			out = append(out, "-"+line)
+		}
+		for _, line := range newLines {
+			out = append(out, "+"+line)
+		}
+		return out
+	}
+	width := len(newLines) + 1
+	lcs := make([]int, (len(oldLines)+1)*width)
+	for i := len(oldLines) - 1; i >= 0; i-- {
+		for j := len(newLines) - 1; j >= 0; j-- {
+			if oldLines[i] == newLines[j] {
+				lcs[i*width+j] = lcs[(i+1)*width+j+1] + 1
+			} else {
+				lcs[i*width+j] = max(lcs[(i+1)*width+j], lcs[i*width+j+1])
+			}
+		}
+	}
+	for i, j := 0, 0; i < len(oldLines) || j < len(newLines); {
+		switch {
+		case i < len(oldLines) && j < len(newLines) && oldLines[i] == newLines[j]:
+			out = append(out, " "+oldLines[i])
+			i++
+			j++
+		case j < len(newLines) && (i == len(oldLines) || lcs[i*width+j+1] >= lcs[(i+1)*width+j]):
+			out = append(out, "+"+newLines[j])
+			j++
+		default:
+			out = append(out, "-"+oldLines[i])
+			i++
+		}
+	}
+	return out
+}
+
+func diffLines(text string) []string {
+	lines := strings.Split(text, "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
+}
