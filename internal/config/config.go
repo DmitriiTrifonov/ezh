@@ -18,7 +18,21 @@ type Config struct {
 	Editor    Editor              `toml:"editor"`
 	Agents    Agents              `toml:"agents"`
 	Languages map[string]Language `toml:"languages"`
+	Debuggers map[string]Debugger `toml:"debuggers"`
 	Plugins   Plugins             `toml:"plugins"`
+}
+
+// Debugger configures one DAP adapter (docs/ARCHITECTURE.md, section 8.1).
+// Transport is "stdio" (the default) or "tcp"; Request is "launch" or
+// "attach". Launch and Attach are sent as the adapter's arguments, so their
+// keys are adapter-specific (for dlv: mode, program, args, …).
+type Debugger struct {
+	Extensions []string       `toml:"extensions"`
+	Command    []string       `toml:"command"`
+	Transport  string         `toml:"transport"`
+	Request    string         `toml:"request"`
+	Launch     map[string]any `toml:"launch"`
+	Attach     map[string]any `toml:"attach"`
 }
 
 // Plugins is the declarative [plugins] section. Install lists plugin sources
@@ -100,6 +114,22 @@ func Default() Config {
 		Editor:    Editor{Keys: "vim", TabWidth: 4, Mouse: true, LineNumbers: true, ScrollOff: 3},
 		Agents:    Agents{ClaudeIDE: false, Mode: "propose"},
 		Languages: DefaultLanguages(),
+		Debuggers: DefaultDebuggers(),
+	}
+}
+
+// DefaultDebuggers are the built-in DAP adapters. Delve is the only adapter
+// ezh knows how to launch out of the box; other languages are configured with
+// [debuggers.<name>] (docs/ARCHITECTURE.md, section 8.1).
+func DefaultDebuggers() map[string]Debugger {
+	return map[string]Debugger{
+		"go": {
+			Extensions: []string{".go"},
+			Command:    []string{"dlv", "dap"},
+			Transport:  "tcp",
+			Request:    "launch",
+			Launch:     map[string]any{"mode": "debug", "program": "${fileDir}"},
+		},
 	}
 }
 
@@ -172,6 +202,7 @@ func Load(path string) (Config, error) {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
 	c.mergeLanguages(defaults)
+	c.mergeDebuggers(DefaultDebuggers())
 	return c, c.validate(path)
 }
 
@@ -207,6 +238,60 @@ func (c *Config) mergeLanguages(defaults map[string]Language) {
 			c.Languages[name] = lang
 		}
 	}
+}
+
+// mergeDebuggers fills missing fields of user-defined debuggers from the
+// built-in defaults, so `[debuggers.go]` may override only the launch program.
+func (c *Config) mergeDebuggers(defaults map[string]Debugger) {
+	if c.Debuggers == nil {
+		c.Debuggers = make(map[string]Debugger, len(defaults))
+	}
+	for name, def := range defaults {
+		dbg, ok := c.Debuggers[name]
+		if !ok {
+			c.Debuggers[name] = def
+			continue
+		}
+		if len(dbg.Extensions) == 0 {
+			dbg.Extensions = def.Extensions
+		}
+		if len(dbg.Command) == 0 {
+			dbg.Command = def.Command
+		}
+		if dbg.Transport == "" {
+			dbg.Transport = def.Transport
+		}
+		if dbg.Request == "" {
+			dbg.Request = def.Request
+		}
+		if len(dbg.Launch) == 0 {
+			dbg.Launch = cloneMap(def.Launch)
+		}
+		if len(dbg.Attach) == 0 {
+			dbg.Attach = cloneMap(def.Attach)
+		}
+		c.Debuggers[name] = dbg
+	}
+	for name, dbg := range c.Debuggers {
+		if dbg.Transport == "" {
+			dbg.Transport = "stdio"
+		}
+		if dbg.Request == "" {
+			dbg.Request = "launch"
+		}
+		c.Debuggers[name] = dbg
+	}
+}
+
+func cloneMap(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func (c Config) validate(path string) error {
@@ -251,6 +336,29 @@ func (c Config) validate(path string) error {
 	for _, source := range c.Plugins.Install {
 		if strings.TrimSpace(source) == "" {
 			return fmt.Errorf("%s: plugins.install: empty source", path)
+		}
+	}
+	for name, dbg := range c.Debuggers {
+		if name == "" {
+			return fmt.Errorf("%s: debuggers: empty debugger name", path)
+		}
+		for _, ext := range dbg.Extensions {
+			if len(ext) < 2 || ext[0] != '.' {
+				return fmt.Errorf("%s: debuggers.%s.extensions: %q must start with a dot", path, name, ext)
+			}
+		}
+		if len(dbg.Command) > 0 && dbg.Command[0] == "" {
+			return fmt.Errorf("%s: debuggers.%s.command must not start with an empty argument", path, name)
+		}
+		switch dbg.Transport {
+		case "", "stdio", "tcp":
+		default:
+			return fmt.Errorf("%s: debuggers.%s.transport = %q, want \"stdio\" or \"tcp\"", path, name, dbg.Transport)
+		}
+		switch dbg.Request {
+		case "", "launch", "attach":
+		default:
+			return fmt.Errorf("%s: debuggers.%s.request = %q, want \"launch\" or \"attach\"", path, name, dbg.Request)
 		}
 	}
 	return nil
@@ -385,4 +493,22 @@ func (c Config) LanguageForPath(path string) (string, Language, bool) {
 		return "", Language{}, false
 	}
 	return bestName, c.Languages[bestName], true
+}
+
+// DebuggerForPath returns the configured debug adapter owning path. The
+// longest matching extension wins, like LanguageForPath.
+func (c Config) DebuggerForPath(path string) (string, Debugger, bool) {
+	ext := strings.ToLower(filepath.Ext(path))
+	bestName, bestLen := "", 0
+	for name, dbg := range c.Debuggers {
+		for _, candidate := range dbg.Extensions {
+			if strings.EqualFold(candidate, ext) && len(candidate) > bestLen {
+				bestName, bestLen = name, len(candidate)
+			}
+		}
+	}
+	if bestName == "" {
+		return "", Debugger{}, false
+	}
+	return bestName, c.Debuggers[bestName], true
 }

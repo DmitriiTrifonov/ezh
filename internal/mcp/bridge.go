@@ -182,6 +182,69 @@ func NewServer(client *rpc.Client, version string) *sdk.Server {
 	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.TaskOutputParams) (*sdk.CallToolResult, proto.TaskOutputResult, error) {
 		return call[proto.TaskOutputResult](ctx, client, proto.MethodTaskOutput, in)
 	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "debug_status",
+		Description: "Read the debugger state, breakpoints, call stack and program output.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, proto.DebugStatusResult, error) {
+		return call[proto.DebugStatusResult](ctx, client, proto.MethodDebugStatus, struct{}{})
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "debug_breakpoints",
+		Description: "List breakpoints, or replace the breakpoint lines of one file by setting path and lines.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.DebugBreakpointsParams) (*sdk.CallToolResult, proto.DebugBreakpointsResult, error) {
+		return call[proto.DebugBreakpointsResult](ctx, client, proto.MethodDebugBreakpoints, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "debug_start",
+		Description: "Start the configured DAP adapter for the active file. Program overrides the adapter's launch program.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.DebugStartParams) (*sdk.CallToolResult, proto.DebugStatusResult, error) {
+		return call[proto.DebugStatusResult](ctx, client, proto.MethodDebugStart, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "debug_stop",
+		Description: "Stop the debugger and terminate the debuggee.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, proto.DebugStatusResult, error) {
+		return call[proto.DebugStatusResult](ctx, client, proto.MethodDebugStop, struct{}{})
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "debug_continue",
+		Description: "Resume a paused debuggee.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}) (*sdk.CallToolResult, proto.DebugStatusResult, error) {
+		return call[proto.DebugStatusResult](ctx, client, proto.MethodDebugContinue, struct{}{})
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "debug_step",
+		Description: "Run one debugger command: over, into, out or pause.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.DebugStepParams) (*sdk.CallToolResult, proto.DebugStatusResult, error) {
+		return call[proto.DebugStatusResult](ctx, client, proto.MethodDebugStep, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "debug_stack",
+		Description: "Read the call stack and the scopes of the current frame. A nonzero frameId selects another frame first.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.DebugStackParams) (*sdk.CallToolResult, proto.DebugStackResult, error) {
+		return call[proto.DebugStackResult](ctx, client, proto.MethodDebugStack, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "debug_variables",
+		Description: "Read the children of a scope or structured value returned by debug_stack or debug_variables.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.DebugVariablesParams) (*sdk.CallToolResult, proto.DebugVariablesResult, error) {
+		return call[proto.DebugVariablesResult](ctx, client, proto.MethodDebugVariables, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "debug_evaluate",
+		Description: "Evaluate an expression in the current stack frame while the program is paused.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.DebugEvaluateParams) (*sdk.CallToolResult, proto.DebugEvaluateResult, error) {
+		return call[proto.DebugEvaluateResult](ctx, client, proto.MethodDebugEvaluate, in)
+	})
 	return s
 }
 

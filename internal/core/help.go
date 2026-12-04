@@ -39,6 +39,9 @@ var quickHelp = []paletteItem{
 	{label: "]c / [c", detail: "next / previous git hunk"},
 	{label: "Space g c / l / d", detail: "commit window / log / diff"},
 	{label: "Space g m", detail: "3-way merge of conflict markers"},
+	{label: "F5 / F9 / F10 / F11", detail: "debug / breakpoint / step over / step into"},
+	{label: "Shift-F5 / Shift-F11", detail: "stop debugging / step out"},
+	{label: "Space b / :debug", detail: "debug panel / debugger commands"},
 	{label: "Space i / :agent", detail: "agent panels / run an agent"},
 	{label: "Ctrl-q d / :detach", detail: "detach the client; session keeps running"},
 	{label: ":plugins", detail: "list loaded plugin commands"},
@@ -132,6 +135,8 @@ func helpSection(topic string) string {
 		return "Mouse"
 	case "git", "diff", "commit", "blame", "log":
 		return "Git"
+	case "debug", "debugger", "dap", "breakpoint", "breakpoints":
+		return "Debugging"
 	case "plugin", "plugins":
 		return "Plugins"
 	case "commands", "command":
@@ -252,6 +257,28 @@ Gutter signs show worktree changes against HEAD: + added, ~ modified,
 Git commands run in the session, never on the core goroutine. The same
 status, diff, stage and commit operations are available to agents through
 the Core API and MCP (` + "`git.status`" + `, ` + "`git.diff`" + `, ` + "`git.stage`" + `, ` + "`git.commit`" + `).
+
+## Debugging
+---------
+Go uses Delve out of the box: [debuggers.go] with command ["dlv", "dap"].
+Other languages are added with [debuggers.<name>] (extensions, command,
+transport stdio|tcp, request launch|attach and launch arguments).
+
+  F5                  start, or continue when paused
+  Shift-F5            stop the session and the debuggee
+  F9 / :break         toggle a breakpoint on the cursor line
+  F10 / F11           step over / step into
+  Shift-F11           step out
+  Space b             show, focus or hide the debug panel
+  :debug start [program]
+  :debug stop|continue|pause|over|into|out
+  :debug breakpoints|output|eval <expr>
+  :break [list|clear|add|delete] [line]
+
+Breakpoints appear as red dots in the gutter; the paused line is marked
+with ▶. The debug panel lists frames first, then the scopes of the current
+frame. j/k moves, Enter selects a frame or expands a value, h collapses it.
+The same operations are available to agents through debug.* and MCP.
 
 ## Plugins
 --------

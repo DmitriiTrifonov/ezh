@@ -83,6 +83,9 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 					g.Set(gw-1, y0+y, '●', c.diagnosticStyle(int(sev)))
 				}
 			}
+			if mark, style := c.debugMark(line); mark != 0 {
+				g.Set(gw-1, y0+y, mark, style)
+			}
 		}
 		start := c.loadLine(s, line)
 		spans := c.doc.lang.Line(line, c.line)
@@ -232,6 +235,10 @@ func (c *Core) renderStatus(g *ui.Grid, s edit.Text, prim edit.Range) {
 	}
 	if c.agentsText != "" {
 		x = g.Text(x, y, rx-1, c.agentsText, th.StatusDim)
+		x = g.Text(x, y, rx-1, "  ", th.Status)
+	}
+	if debugText := c.debugStatusText(); debugText != "" {
+		x = g.Text(x, y, rx-1, debugText, th.StatusDim)
 		x = g.Text(x, y, rx-1, "  ", th.Status)
 	}
 

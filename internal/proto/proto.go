@@ -68,6 +68,17 @@ const (
 	MethodGitStage  = "git.stage"
 	MethodGitCommit = "git.commit"
 
+	MethodDebugStatus      = "debug.status"
+	MethodDebugBreakpoints = "debug.breakpoints"
+	MethodDebugStart       = "debug.start"
+	MethodDebugStop        = "debug.stop"
+	MethodDebugContinue    = "debug.continue"
+	MethodDebugStep        = "debug.step"
+	MethodDebugStack       = "debug.stack"
+	MethodDebugVariables   = "debug.variables"
+	MethodDebugEvaluate    = "debug.evaluate"
+	MethodDebugChanged     = "debug.changed" // server -> client event
+
 	MethodEventsSubscribe = "events.subscribe"
 
 	MethodAgentRun   = "agent.run"
@@ -583,4 +594,106 @@ type GitCommitResult struct {
 type DiagnosticsChanged struct {
 	Path        string          `json:"path"`
 	Diagnostics []LSPDiagnostic `json:"diagnostics"`
+}
+
+// DebugBreakpoint is one line marked in a source file.
+type DebugBreakpoint struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+}
+
+// DebugFrame is one stack frame. Line and Column are 1-based, like DAP.
+type DebugFrame struct {
+	ID     int    `json:"id"`
+	Name   string `json:"name"`
+	Path   string `json:"path,omitempty"`
+	Line   int    `json:"line,omitempty"`
+	Column int    `json:"column,omitempty"`
+}
+
+// DebugScope is one variable scope of a frame.
+type DebugScope struct {
+	Name      string `json:"name"`
+	Reference int    `json:"reference"`
+	Expensive bool   `json:"expensive,omitempty"`
+}
+
+// DebugVariable is one value in a scope or a structured value's children.
+type DebugVariable struct {
+	Name      string `json:"name"`
+	Value     string `json:"value"`
+	Type      string `json:"type,omitempty"`
+	Reference int    `json:"reference,omitempty"`
+}
+
+// DebugStatusResult describes the debugger and the last pause.
+type DebugStatusResult struct {
+	State       string            `json:"state"` // idle, starting, running, paused, terminated
+	Reason      string            `json:"reason,omitempty"`
+	ThreadID    int               `json:"threadId,omitempty"`
+	FrameID     int               `json:"frameId,omitempty"`
+	Frames      []DebugFrame      `json:"frames,omitempty"`
+	Scopes      []DebugScope      `json:"scopes,omitempty"`
+	Breakpoints []DebugBreakpoint `json:"breakpoints,omitempty"`
+	Output      []string          `json:"output,omitempty"`
+}
+
+// DebugBreakpointsParams lists breakpoints, or replaces the lines of one file
+// when Path is set.
+type DebugBreakpointsParams struct {
+	Path  string `json:"path,omitempty"`
+	Lines []int  `json:"lines,omitempty"`
+}
+
+// DebugBreakpointsResult is the current set of breakpoints.
+type DebugBreakpointsResult struct {
+	Breakpoints []DebugBreakpoint `json:"breakpoints"`
+}
+
+// DebugStartParams starts a debug session. Program overrides the adapter's
+// configured launch program.
+type DebugStartParams struct {
+	Program string `json:"program,omitempty"`
+}
+
+// DebugStepParams is the kind of execution command: over, into, out or pause.
+type DebugStepParams struct {
+	Kind string `json:"kind"`
+}
+
+// DebugStackParams selects a frame; 0 means the current one.
+type DebugStackParams struct {
+	FrameID int `json:"frameId,omitempty"`
+}
+
+// DebugStackResult is a thread's call stack and the scopes of one frame.
+type DebugStackResult struct {
+	Frames []DebugFrame `json:"frames"`
+	Scopes []DebugScope `json:"scopes,omitempty"`
+}
+
+// DebugVariablesParams asks for the children of a scope or value reference.
+type DebugVariablesParams struct {
+	Reference int `json:"reference"`
+}
+
+// DebugVariablesResult is the children of one reference.
+type DebugVariablesResult struct {
+	Variables []DebugVariable `json:"variables"`
+}
+
+// DebugEvaluateParams evaluates an expression in the current frame.
+type DebugEvaluateParams struct {
+	Expression string `json:"expression"`
+}
+
+// DebugEvaluateResult is the value of an expression.
+type DebugEvaluateResult struct {
+	Value string `json:"value"`
+	Type  string `json:"type,omitempty"`
+}
+
+// DebugChanged is the debug.changed event.
+type DebugChanged struct {
+	Status DebugStatusResult `json:"status"`
 }

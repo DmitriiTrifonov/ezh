@@ -427,6 +427,7 @@ func (s *Session) register(cc *clientConn) {
 	s.registerSelection(m)
 	s.registerLSP(m)
 	s.registerGit(m)
+	s.registerDebug(m)
 }
 
 // input runs a key, mouse or paste event and handles the detach/quit flags it

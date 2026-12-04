@@ -369,6 +369,7 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 		Editor:    cfg.Editor,
 		Agents:    cfg.Agents,
 		Languages: cfg.Languages,
+		Debuggers: cfg.Debuggers,
 		Notify:    agent.NotifySystem,
 	})
 	if err != nil {

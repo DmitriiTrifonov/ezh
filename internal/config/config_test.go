@@ -43,15 +43,18 @@ func TestLoad(t *testing.T) {
 	}
 
 	for in, want := range map[string]string{
-		"[editor]\nkeyz = \"vim\"\n":              "keyz",
-		"[agents]\nclaude_id = true\n":            "claude_id",
-		"[agents]\ndefault = [\"\"]\n":            "agents.default",
-		"[editor]\nkeys = \"emacs\"\n":            "emacs",
-		"[editor]\ntab_width = 0\n":               "tab_width",
-		"[editor\n":                               "config.toml",
-		"[languages.go]\nextensions = [\"go\"]\n": "must start with a dot",
-		"[languages.go]\ncommand = [\"\"]\n":      "empty argument",
-		"[plugins]\ninstall = [\"\"]\n":           "empty source",
+		"[editor]\nkeyz = \"vim\"\n":                  "keyz",
+		"[agents]\nclaude_id = true\n":                "claude_id",
+		"[agents]\ndefault = [\"\"]\n":                "agents.default",
+		"[editor]\nkeys = \"emacs\"\n":                "emacs",
+		"[editor]\ntab_width = 0\n":                   "tab_width",
+		"[editor\n":                                   "config.toml",
+		"[languages.go]\nextensions = [\"go\"]\n":     "must start with a dot",
+		"[languages.go]\ncommand = [\"\"]\n":          "empty argument",
+		"[plugins]\ninstall = [\"\"]\n":               "empty source",
+		"[debuggers.go]\ntransport = \"carrier\"\n":   "transport",
+		"[debuggers.go]\nrequest = \"spawn\"\n":       "request",
+		"[debuggers.python]\nextensions = [\"py\"]\n": "must start with a dot",
 	} {
 		write(in)
 		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), want) {
@@ -95,6 +98,31 @@ func TestLoadLanguages(t *testing.T) {
 	}
 	if name, _, _ := c.LanguageForPath("view.ts"); name != "typescript" {
 		t.Fatalf(".ts selected %q", name)
+	}
+}
+
+func TestLoadDebuggers(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte("[debuggers.go]\nlaunch = { mode = \"test\", program = \"./cmd/app\" }\n[debuggers.python]\nextensions = [\".py\"]\ntransport = \"stdio\"\ncommand = [\"python3\", \"-m\", \"debugpy.adapter\"]\nlaunch = { program = \"${file}\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goDbg := c.Debuggers["go"]
+	if goDbg.Transport != "tcp" || strings.Join(goDbg.Command, " ") != "dlv dap" {
+		t.Fatalf("go debugger defaults were not inherited: %+v", goDbg)
+	}
+	if goDbg.Launch["mode"] != "test" || goDbg.Launch["program"] != "./cmd/app" {
+		t.Fatalf("go launch: %+v", goDbg.Launch)
+	}
+	if name, dbg, ok := c.DebuggerForPath("main.py"); !ok || name != "python" || dbg.Request != "launch" {
+		t.Fatalf("python debugger: %q %+v %v", name, dbg, ok)
+	}
+	if name, _, ok := c.DebuggerForPath("main.go"); !ok || name != "go" {
+		t.Fatalf("go debugger lookup: %q %v", name, ok)
 	}
 }
 

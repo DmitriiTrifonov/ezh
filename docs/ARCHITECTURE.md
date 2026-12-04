@@ -1,7 +1,7 @@
 # ezh — TUI IDE: описание проекта и архитектура
 
 > Название: **ezh** (ёж: тихо шуршит в фоне, как агенты в отключённой сессии). Бинарь `ezh`, папка `~/.ezh`. Лицензия Apache-2.0.
-> Статус: M0–M7 реализованы. Встроенного дефолтного агента нет, но пользователь может настроить свой; явная команда имеет приоритет. Claude IDE — opt-in. LSP-серверы и грамматики не вшиты в бинарь. Язык — Go (см. раздел 2).
+> Статус: M0–M8 реализованы. Встроенного дефолтного агента нет, но пользователь может настроить свой; явная команда имеет приоритет. Claude IDE — opt-in. LSP-серверы и грамматики не вшиты в бинарь. Язык — Go (см. раздел 2).
 
 ## 1. Цели
 
@@ -17,7 +17,7 @@
 | 8 | **Интеграция с ИИ-агентами** | IDE можно увести в фон (detach), а агенты продолжают работать с ней через API: читать и править буферы, спрашивать LSP, запускать задачи, работать с git |
 | 9 | **Компактная установка** | Конфиги, плагины, грамматики, LSP-серверы и состояние лежат в одной папке `~/.ezh` (или в `$EZH_HOME`), на систему ничего не разбрасывается (раздел 11) |
 
-Не цели (на первое время): GUI, отладчик (DAP — позже), собственный язык конфигурации, совместимость с vimscript и плагинами Neovim, **нативная Windows** (поддерживаем только macOS и Linux; на Windows — через WSL).
+Не цели (на первое время): GUI, собственный язык конфигурации, совместимость с vimscript и плагинами Neovim, **нативная Windows** (поддерживаем только macOS и Linux; на Windows — через WSL).
 
 ## 2. Язык и стек: Go
 
@@ -61,6 +61,7 @@ internal/
   ui/               # виджеты, раскладка, CellBuffer, дифф
   syntax/           # tree-sitter + regex-подсветка, text objects
   lsp/              # клиент LSP, менеджер серверов
+  dap/              # клиент Debug Adapter Protocol
   git/              # обёртки над CLI и go-git, модели ханков
   merge/            # разбор конфликтных маркеров и представления ours/result/theirs
   term/             # PTY, VT-эмулятор, терминальные панели
@@ -120,6 +121,7 @@ internal/
 | Поиск | `search.text(regex, glob)`, `search.files(fuzzy)`, `treesitter.query` |
 | Git | `git.status`, `git.diff`, `git.stage(hunk)`, `git.commit`, `git.worktree.create` |
 | Задачи | `task.run("test")`, `task.output`, подписка `task.finished` |
+| Отладка | `debug.status`, `debug.breakpoints`, `debug.start/stop/continue/step`, `debug.stack/variables/evaluate`, подписка `debug.changed` |
 | UI (мягко) | `ui.notify`, `ui.reveal(file, line)`, `ui.ask(question, options)` — спросить человека, когда он вернётся |
 | События | `events.subscribe([...])`: сохранение файла, смена ветки, новая диагностика |
 
@@ -232,7 +234,7 @@ deny  = ["git.push"]
 
 **Тайлинг редактора и агентов (M3, реализован).** `:agent tile left|right|top|bottom` размещает все видимые PTY-панели у выбранной стороны редактора; несколько панелей делят эту область. `:agent resize <cells>` меняет её ширину или высоту на указанное число ячеек, границу можно также тянуть мышью. `:agent hide` скрывает сфокусированную панель без остановки процесса, `:agent focus` возвращает фокус активному агенту. `:agent full` (или `Ctrl-q f` в панели) разворачивает сфокусированную PTY-панель на весь экран, повторная команда возвращает тайлинг; в развёрнутом виде панель получает полный размер PTY. Код и чат/терминал агента видны и обновляются одновременно. Колесо мыши над панелью прокручивает локальный scrollback, а если приложение включило mouse reporting (`1000`/`1002`/`1003`, SGR `1006`), событие уходит приложению: у полноэкранных TUI в alternate screen собственной истории нет, и прокрутка его транскрипта — единственная доступная. `F10` оставляет панели на экране, но передаёт клавиши редактору, а развёрнутую панель возвращает в тайлинг; `Space i` и `Ctrl-q i` переключают фокус между панелями, `Ctrl-q a` скрывает текущую панель. `:agent close <id>` останавливает процесс и убирает его панель независимо от того, где фокус: освободившееся место сразу возвращается редактору. Размеры всех видимых PTY синхронизируются вне core-горутины.
 
-## 8. LSP
+## 8. LSP и DAP
 
 - Секция `[languages]` в `config.toml`: язык → `extensions`, `root_markers`, `command`, `language_id`, `settings`. Пользователь может переопределить только команду — остальные поля наследуются из встроенных дефолтов. Встроенные языки: `go` (gopls), `rust` (rust-analyzer), `python` (pyright-langserver), `javascript`/`typescript`/`tsx` (typescript-language-server), `json` (vscode-json-language-server), `c`/`cpp` (clangd), `lua` (lua-language-server). Путь `$EZH_HOME/lsp/bin` проверяется раньше `PATH`.
 - Один процесс сервера на пару «язык × корень workspace», ленивый старт при открытии первого файла. Корень ищется по маркерам (`go.mod`, `Cargo.toml`, `package.json`, `.git`, …) вверх от файла.
@@ -242,6 +244,14 @@ deny  = ["git.push"]
 - Позиции LSP (UTF-16) переводятся в байтовые смещения и обратно; протокол — `Content-Length`-фрейминг JSON-RPC 2.0 поверх stdio. Изменения документа отправляются одним инкрементальным диапазоном.
 - `ezh lsp install <name>` ставит сервер в `$EZH_HOME/lsp`: `gopls` через `go install`, npm-серверы через `npm --prefix`, `rust-analyzer` скачивается с GitHub Releases. Кэш и `TMPDIR` тоже находятся внутри `EZH_HOME`; глобальные установки не используются. `ezh lsp status` печатает настроенные команды.
 - Следующие этапы: symbols/workspace symbols, signature help, inlay hints, semantic tokens, call hierarchy, background/incremental parsing of larger files.
+
+### 8.1 DAP-отладчик (M8, реализован)
+
+- Секция `[debuggers.<name>]`: `extensions`, `command`, `transport` (`stdio` или `tcp`), `request` (`launch` или `attach`), `launch` и `attach` — аргументы адаптера. Встроен только Go: `dlv dap`, TCP, `mode = "debug"`, `program = "${fileDir}"`. В аргументах раскрываются `${file}`, `${fileDir}` и `${workspace}`; `:debug start <program>` переопределяет `program`. Остальные языки добавляются в config.toml (например, `python3 -m debugpy.adapter` по stdio).
+- `internal/dap` — транспорт (Content-Length JSON), запросы, события и типизированные обёртки. Последовательность старта: `initialize` → `launch`/`attach` → ожидание `initialized` → `setBreakpoints` для каждого файла → `configurationDone` → ответ на launch. Адаптер может ответить на launch позже, поэтому запрос отправляется асинхронно. TCP-адаптер (`dlv dap`) печатает адрес в stdout, клиент подключается к нему; stdio-адаптеры работают через stdin/stdout процесса.
+- Ядро только записывает `core.DebugRequest` и хранит состояние для отрисовки; `internal/server/debug.go` владеет процессом адаптера и обрабатывает `stopped`, `continued`, `terminated` и `output` вне core-горутины. Стек, scopes и верхний уровень variables загружаются при остановке; дочерние значения — лениво при раскрытии. `stackTrace`/`scopes`/`variables`/`evaluate` никогда не выполняются в цикле ядра.
+- `F5` запускает или продолжает, `Shift-F5` останавливает, `F9`/`:break` ставит брейкпоинт, `F10`/`F11`/`Shift-F11` шагают, `Space b` открывает или скрывает панель Debug. Панель показывает кадры стека и переменные текущего кадра; `j`/`k` ходят, `Enter` выбирает кадр или раскрывает значение, `h` сворачивает. Брейкпоинты видны красной точкой в gutter, строка остановки — `▶`. `:debug output` открывает вывод программы, `:debug eval <expr>` вычисляет выражение.
+- `debug.*` доступен через Core API и MCP (`debug_status`, `debug_breakpoints`, `debug_start`, `debug_stop`, `debug_continue`, `debug_step`, `debug_stack`, `debug_variables`, `debug_evaluate`); событие `debug.changed` рассылается подписчикам при старте, остановке, продолжении и завершении. `EZH_DAP_REAL=1 go test ./internal/dap -run TestRealDelve` проверяет настоящий `dlv dap`, если он установлен.
 
 ## 9. Git
 
@@ -335,7 +345,7 @@ WASM (wazero, чистый Go без cgo) можно добавить позже
 ```
 ~/.ezh/                    # = $EZH_HOME
   config/                    # ← только это кладётся в dotfiles / git
-    config.toml              #   всё в одном файле: [editor] [keymap] [languages] [agents] [plugins]
+    config.toml              #   всё в одном файле: [editor] [keymap] [languages] [debuggers] [agents] [plugins]
     init.lua                 #   необязательный пользовательский скрипт
     plugins.lock             #   точные SHA плагинов
   plugins/<name>/            # клоны плагинов
@@ -348,7 +358,7 @@ WASM (wazero, чистый Go без cgo) можно добавить позже
   logs/
 ```
 
-Реализованы секции `[editor]`, `[agents]`, `[languages]` и `[plugins]` (неизвестные ключи — ошибка, чтобы опечатки не терялись). Настройки редактора:
+Реализованы секции `[editor]`, `[agents]`, `[languages]`, `[debuggers]` и `[plugins]` (неизвестные ключи — ошибка, чтобы опечатки не терялись). Настройки редактора:
 
 ```toml
 [editor]
@@ -382,6 +392,18 @@ language_id = "zig"
 ```
 
 `ezh lsp install gopls|rust-analyzer|pyright|typescript-language-server|vscode-json-language-server` кладёт сервер в `lsp/bin` и использует только `$EZH_HOME`: `GOBIN`, `GOPATH`, `GOMODCACHE`, npm-префикс и `TMPDIR` направлены внутрь дома. `clangd` и `lua-language-server` берутся из `PATH` или задаются явной командой. `ezh lsp status` показывает итоговые команды для каждого языка.
+
+Отладчики настраиваются в `[debuggers.<name>]`; Go работает без настройки через `dlv dap`:
+
+```toml
+[debuggers.python]
+extensions = [".py"]
+command = ["python3", "-m", "debugpy.adapter"]
+transport = "stdio"
+launch = { program = "${file}" }
+```
+
+`transport` — `stdio` или `tcp`, `request` — `launch` или `attach`. В `launch`/`attach` раскрываются `${file}`, `${fileDir}` и `${workspace}`; относительные пути считаются от папки сессии.
 
 Аварийное завершение: терминал восстанавливается, несохранённый текст пишется в `state/recover/`, журнал — в `logs/crash-*.log`. Сохранение файла — через временный файл рядом с ним и `rename` (права сохраняются, симлинк остаётся симлинком); это единственная запись вне `EZH_HOME`, и она касается только редактируемого файла.
 
@@ -426,7 +448,7 @@ ezh mcp config             # напечатать MCP-сниппет для аг
 - **Сессии:** имя сессии — имя папки проекта (санитизированное). Сокет лежит в `run/<name>.sock` (при длинном пути — в `$TMPDIR` с указателем в `run/`), pid — в `run/<name>.pid`. Если сессии ещё нет, `ezh [file]` запускает `ezh serve --headless` отдельным процессом в собственной сессии, поэтому закрытие терминала её не убивает; `ezh ls`, `attach` и `kill` ходят через Core API.
 - **Detach:** `Ctrl-q d` или `:detach` отключают только текущий TUI-клиент; сервер продолжает работать. `:q` останавливает сессию (с обычной проверкой несохранённых правок).
 - **Агенты и ревью:** `AgentHub` запускает PTY вне core-горутины, а в ядро отправляет только копии `term.Frame`. Claude bridge — отдельный Core API клиент. `internal/acp` запускает ACP-агента и держит его транскрипт в `server/acp.go`; ядро получает только готовые строки чата. Политики проверяются middleware на каждом MCP/ACP-соединении, а `ask` и `ui.ask` ждут в очередях сервера. `propose`-правки складываются в `core.changeset` с baseline на файл; `:agent review` применяет accept/revert к буферу. Операции над одним ревью сериализованы: принятие, отклонение, закрытие вкладки и disconnect не могут завершить `openDiff` дважды; disconnect закрывает только diff этого WebSocket-клиента.
-- **Подсистемы** (LSP, git, term, task, plugin, agent, ACP) работают в своих горутинах и общаются с ядром через каналы. Для фоновых операций используются **неизменяемые снимки** буфера.
+- **Подсистемы** (LSP, DAP, git, term, task, plugin, agent, ACP) работают в своих горутинах и общаются с ядром через каналы. Для фоновых операций используются **неизменяемые снимки** буфера.
 - **Плагины:** `internal/plugin` ставит плагины из git и ведёт `config/plugins.lock`. Lua-состояние живёт в отдельной горутине; `:plugin` из ядра приходит как `core.PluginRequest`, сервер передаёт его в очередь хоста, а API-вызовы плагина возвращаются в ядро через `Session.run/call`, поэтому callback никогда не блокирует core-loop. `buffer.changed`/`buffer.saved` рассылаются подписчикам по версиям буферов. Process-плагины стартуют с `EZH_SOCKET` и подключаются как обычные Core API клиенты; их stdout/stderr идут в `state/plugins/<name>.log`.
 - **LSP:** менеджер держит один процесс на язык × корень. Ядро после каждого изменения версии буфера отправляет только изменённый текст в очередь менеджера; запросы (`completion`, `hover`, `definition`, …) выполняются в отдельной горутине и возвращаются в ядро сообщением. Диагностики приходят нотификацией сервера, кэшируются и рассылаются подписчикам `diagnostics.changed`.
 - **Подсветка:** `syntax.Document` выбирает tree-sitter при наличии рабочей динамической грамматики и regex backend иначе. В M3 разбор полный и синхронный: он выполняется в core-горутине при смене версии буфера, а не в фоне, но и не в цикле отрисовки. Spans кешируются по строкам; `Document.Line` только читает готовый кеш и не выделяет память на повторном чтении. Фоновый или инкрементальный разбор — отдельная будущая оптимизация, а не текущее поведение.
@@ -450,7 +472,8 @@ ezh mcp config             # напечатать MCP-сниппет для аг
 | **M5** Git | ✅ gutter `+ ~ -`, `]c`/`[c`, stage/revert ханка, inline blame, окно Commit с amend, log с патчем коммита, ветки, stash, worktree, `git.*` в Core API и MCP; ✅ 3-way merge конфликтов (ours | result | theirs) с разрешением и авто-stage | Ежедневная работа с git без выхода |
 | **M6** Агенты II | ✅ политики прав в `config.toml` и `.ezh.toml`; ✅ changeset-ревью для любых MCP-агентов (`:agent review`); ✅ ACP-клиент с чат-окном и окном разрешений; ✅ worktree-изоляция (`ezh agent run/acp --worktree`); ✅ уведомления, очередь вопросов (`ui.ask`), ✅ TaskRunner и структурированный журнал действий; ✅ несколько агентов параллельно в разных worktree | Несколько агентов параллельно в разных worktree |
 | **M7** Плагины | ✅ установка из git с lock и подтверждением прав; ✅ `list/rm/update/sync` и `[plugins] install`; ✅ Lua API (`command`, `map`, `on`, буферы, панели, данные, задачи, события); ✅ process-плагины через тот же Core API и Unix-сокет | Сторонний плагин ставится одной командой |
-| позже | DAP-отладчик, merge-tool, удалённые сессии по SSH, WASM-плагины | |
+| **M8** Отладчик | ✅ DAP-клиент (stdio/TCP, launch/attach, брейкпоинты, стек, scopes, variables, evaluate); ✅ Go через `dlv dap` и настройка любых адаптеров в `[debuggers]`; ✅ панель Debug, gutter-брейкпоинты и строка остановки, F5/F9/F10/F11; ✅ `debug.*` в Core API и MCP, событие `debug.changed`; ✅ тесты с фейковым адаптером и опциональный тест с настоящим Delve | Ставить брейкпоинт, запускать и шагать программу, не выходя из редактора |
+| позже | merge-tool, удалённые сессии по SSH, WASM-плагины | |
 
 ## 15. Открытые вопросы
 

@@ -256,7 +256,8 @@ var named = map[tcell.Key]string{
 	tcell.KeyDelete: "<Del>", tcell.KeyInsert: "<Insert>",
 	tcell.KeyLeft: "<Left>", tcell.KeyRight: "<Right>", tcell.KeyUp: "<Up>", tcell.KeyDown: "<Down>",
 	tcell.KeyHome: "<Home>", tcell.KeyEnd: "<End>", tcell.KeyPgUp: "<PgUp>", tcell.KeyPgDn: "<PgDn>",
-	tcell.KeyF10: "<F10>", tcell.KeyCtrlSpace: "<C-Space>", tcell.KeyF1: "<F1>",
+	tcell.KeyF5: "<F5>", tcell.KeyF9: "<F9>", tcell.KeyF10: "<F10>", tcell.KeyF11: "<F11>",
+	tcell.KeyCtrlSpace: "<C-Space>", tcell.KeyF1: "<F1>",
 }
 
 // keyName converts a tcell key to the keymaps' notation, "" for keys ezh
@@ -269,6 +270,10 @@ func keyName(ev *tcell.EventKey) string {
 			return "<S-PgUp>"
 		case tcell.KeyPgDn:
 			return "<S-PgDn>"
+		case tcell.KeyF5:
+			return "<S-F5>"
+		case tcell.KeyF11:
+			return "<S-F11>"
 		}
 	}
 	if mod&tcell.ModAlt != 0 && k == tcell.KeyEnter {

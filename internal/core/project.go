@@ -55,6 +55,10 @@ func projectRoot(start string) string {
 }
 
 func (c *Core) toggleProject() {
+	if c.debug.visible {
+		c.debug.visible = false
+		c.debug.focused = false
+	}
 	if c.project.visible && c.project.focused {
 		c.project.visible = false
 		c.project.focused = false
@@ -200,8 +204,26 @@ func (c *Core) projectWidth() int {
 	return min(c.project.width, max(width-12, 0))
 }
 
+// debugWidth is the width of the debug sidebar while it is visible.
+func (c *Core) debugWidth() int {
+	if !c.debug.visible {
+		return 0
+	}
+	_, _, width, _ := c.editorArea()
+	return min(c.debug.width, max(width-12, 0))
+}
+
+// sidebarWidth is the single left column occupied by either the project tree
+// or the debugger. They never share the slot.
+func (c *Core) sidebarWidth() int {
+	if width := c.debugWidth(); width > 0 {
+		return width
+	}
+	return c.projectWidth()
+}
+
 func (c *Core) projectEditorX() int {
-	if width := c.projectWidth(); width > 0 {
+	if width := c.sidebarWidth(); width > 0 {
 		return width + 1
 	}
 	return 0
@@ -301,6 +323,8 @@ func (c *Core) leaderKey(key string) {
 		c.openActions()
 	case "e", "E", "у", "У":
 		c.toggleProject()
+	case "b", "B", "и", "И":
+		c.toggleDebugPanel()
 	case "i", "I", "ш", "Ш":
 		if !c.FocusNextTerminal() {
 			c.agentCommand("list")

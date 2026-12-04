@@ -76,6 +76,7 @@ type Core struct {
 	git                    gitState
 	merge                  mergeState
 	lsp                    lspState
+	debug                  debugState
 
 	w, h      int // screen size
 	top, left int // first visible line, first visible display column
@@ -115,6 +116,8 @@ type Core struct {
 // New opens path ("" for a scratch buffer) with the given settings.
 func New(cfg config.Editor, path string) (*Core, error) {
 	c := &Core{cfg: cfg, theme: ui.DefaultTheme(), terminalDirection: "right", now: time.Now, w: 80, h: 24}
+	c.debug.width = 36
+	c.debug.state = DebugIdle
 	if err := c.open(path); err != nil {
 		return nil, err
 	}
@@ -244,6 +247,38 @@ func (c *Core) Key(k string) {
 		c.gPrefix = false
 		c.windowPrefix = false
 		c.detachPrefix = false
+	}
+	switch k {
+	case "<F5>":
+		if c.debugPaused() {
+			c.debugContinue()
+		} else if !c.debugActive() {
+			c.startDebug("")
+		} else {
+			c.info("debug: already running")
+		}
+		return
+	case "<S-F5>":
+		c.debugStop()
+		return
+	case "<F9>":
+		c.ToggleBreakpoint()
+		return
+	case "<F11>":
+		c.debugStep(DebugStepInto)
+		return
+	case "<S-F11>":
+		c.debugStep(DebugStepOut)
+		return
+	case "<F10>":
+		if c.debugPaused() {
+			c.debugStep(DebugStepOver)
+			return
+		}
+	}
+	if c.debug.focused {
+		c.debugKey(k)
+		return
 	}
 	if c.detachPrefix {
 		c.detachPrefix = false
@@ -757,6 +792,10 @@ func (c *Core) exec(line string) {
 		}
 	case "git":
 		c.gitCommand(arg)
+	case "debug":
+		c.debugCommand(arg)
+	case "break", "breakpoint":
+		c.breakCommand(arg)
 	case "detach":
 		c.detach = true
 	case "plugins":

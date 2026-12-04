@@ -92,13 +92,15 @@ func (c *Core) renderBase(g *ui.Grid) ui.Cursor {
 }
 
 func (c *Core) renderWorkspace(g *ui.Grid) ui.Cursor {
-	if c.project.visible && c.projectWidth() > 0 {
+	if c.debug.visible && c.debugWidth() > 0 {
+		c.renderDebug(g)
+	} else if c.project.visible && c.projectWidth() > 0 {
 		c.renderProject(g)
 	}
 	if c.splitValid() {
 		return c.renderSplit(g)
 	}
-	if !c.project.visible || c.projectWidth() == 0 {
+	if c.sidebarWidth() == 0 {
 		return c.renderEditor(g)
 	}
 	x := c.editorX()

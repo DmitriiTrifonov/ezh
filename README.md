@@ -2,12 +2,13 @@
 
 A terminal IDE that combines vim keys with IntelliJ IDEA tooling and is built for AI agents.
 
-> Early stage: the multi-file IDE shell, detachable server sessions, tree-sitter highlighting, language servers, git integration, MCP, ACP, tiled agent terminals and git-installed plugins are implemented.
+> Early stage: the multi-file IDE shell, detachable server sessions, tree-sitter highlighting, language servers, a DAP debugger, git integration, MCP, ACP, tiled agent terminals and git-installed plugins are implemented.
 
 - **vim + select.** Modal editing on one selection-based core, with mouse support and external-file reloads for every open buffer.
 - **Project navigation.** Open files in tabs or vertical splits, browse the project tree, and use Search Everywhere, Find Action and right-click menus.
 - **Tree-sitter highlighting.** Dynamically loaded grammars support multiline constructs; a cached regex highlighter remains the fallback when a grammar is unavailable or CGO is disabled.
 - **Language servers.** Lazy LSP processes per language and workspace root provide diagnostics, completion, hover, definition, references, rename, code actions and formatting. Servers are configured in `[languages]`; `ezh lsp install` keeps them under `$EZH_HOME`.
+- **Debugging.** Breakpoints in the gutter, `F5`/`F9`/`F10`/`F11` stepping and a Debug panel with the call stack and variables. Go runs through `dlv dap`; any other Debug Adapter Protocol adapter is configured in `[debuggers]`. The same `debug.*` operations are available through the Core API and MCP.
 - **Git in the editor.** Gutter signs, `]c`/`[c` hunk navigation, stage/revert by hunk, inline blame, a commit window, log with commit patches, branches, stash, worktrees and a 3-way merge view for conflicts (ours | result | theirs). The same status/diff/stage/commit operations are exposed through the Core API and MCP.
 - **Detach and keep working.** The session runs as a server and the TUI is only a client. Agents and unsaved buffers survive detach.
 - **Any agent CLI.** `:agent run -- <command>` in the editor (or `ezh agent run -- <command>` from a shell) starts exactly the command supplied by the user. An optional default can be configured; an explicit command always overrides it. Kimi Code, OpenCode, Pi, Claude and other CLIs run in server-owned PTY panels.
@@ -101,6 +102,44 @@ In the commit window `Space` toggles a file, `a` toggles all, `Tab` moves to the
 
 `git.status`, `git.diff`, `git.stage` and `git.commit` are available to agents through the Core API; `ezh mcp` exposes them as `git_status`, `git_diff`, `git_stage` and `git_commit`.
 
+## Debugging
+
+Go debugging works out of the box when `dlv` is on `PATH`. Set a breakpoint with `F9` or `:break`, press `F5` to start, and use the Debug panel (`Space b`) to inspect frames and variables.
+
+```
+F5 / Shift-F5          start or continue / stop
+F9                     toggle a breakpoint on the cursor line
+F10 / F11 / Shift-F11  step over / into / out
+Space b                show, focus or hide the Debug panel
+:debug start [program] start with another program (default: the active file's directory)
+:debug over|into|out   step from the command line
+:debug continue|pause|stop
+:debug breakpoints     list breakpoints
+:debug output          open the program output in a scratch tab
+:debug eval <expr>     evaluate an expression in the current frame
+:break [list|clear|add|delete] [line]
+```
+
+The panel lists frames first and the scopes of the selected frame below. `j`/`k` move, `Enter` selects a frame or expands a value, `h` collapses it, and `q` hides the panel. Breakpoints are red dots in the gutter; the paused line is marked with `▶`.
+
+Configure another adapter in `~/.ezh/config/config.toml`:
+
+```toml
+[debuggers.go]
+command = ["dlv", "dap"]
+transport = "tcp"          # stdio or tcp
+request = "launch"         # launch or attach
+launch = { mode = "debug", program = "${fileDir}" }
+
+[debuggers.python]
+extensions = [".py"]
+command = ["python3", "-m", "debugpy.adapter"]
+transport = "stdio"
+launch = { program = "${file}" }
+```
+
+`${file}`, `${fileDir}` and `${workspace}` are expanded in launch and attach arguments. `debug.status`, `debug.breakpoints`, `debug.start/stop/continue/step`, `debug.stack/variables/evaluate` are exposed through the Core API and the `debug_*` MCP tools; `debug.changed` reports pauses and restarts. `EZH_DAP_REAL=1 go test ./internal/dap -run TestRealDelve` checks a real `dlv dap` when it is installed.
+
 ## Tree-sitter grammars
 
 Install a grammar with `git` and a C compiler available in `PATH`:
@@ -169,7 +208,7 @@ bin/ezh mcp config --session myproj
 
 Merge the printed `mcpServers` entry into `~/.kimi-code/mcp.json` (or `$KIMI_CODE_HOME/mcp.json`). ezh never modifies Kimi's configuration. Start a new Kimi session after changing this file.
 
-The bridge exposes `session_info`, `buffer_list`/`buffer_read`/`buffer_edit`/`buffer_save`, `ui_reveal`/`ui_notify`/`ui_ask`, `diagnostics_get`, `lsp_hover`/`lsp_definition`/`lsp_references`/`lsp_rename`, `lsp_code_actions`/`lsp_apply_code_action`, `git_status`/`git_diff`/`git_stage`/`git_commit`, and `task_list`/`task_run`/`task_output`. LSP tools work on buffers that are open in the session; `diagnostics_get` with an empty path returns problems for every open buffer. `ui_ask` blocks until a human answers and survives client detach; `ezh mcp --agent kimi` names the connection for policies and the action log.
+The bridge exposes `session_info`, `buffer_list`/`buffer_read`/`buffer_edit`/`buffer_save`, `ui_reveal`/`ui_notify`/`ui_ask`, `diagnostics_get`, `lsp_hover`/`lsp_definition`/`lsp_references`/`lsp_rename`, `lsp_code_actions`/`lsp_apply_code_action`, `git_status`/`git_diff`/`git_stage`/`git_commit`, `task_list`/`task_run`/`task_output`, and the `debug_*` tools. LSP tools work on buffers that are open in the session; `diagnostics_get` with an empty path returns problems for every open buffer. `ui_ask` blocks until a human answers and survives client detach; `ezh mcp --agent kimi` names the connection for policies and the action log.
 
 Start and manage an agent from inside ezh:
 

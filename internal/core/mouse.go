@@ -88,6 +88,9 @@ func (c *Core) editorMouse(m Mouse) {
 	if c.splitMouse(m) {
 		return
 	}
+	if c.debugMouse(m) {
+		return
+	}
 	if c.projectMouse(m) {
 		return
 	}

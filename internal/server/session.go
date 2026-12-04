@@ -37,6 +37,7 @@ type Options struct {
 	Editor    config.Editor
 	Agents    config.Agents
 	Languages map[string]config.Language
+	Debuggers map[string]config.Debugger // DAP adapters by name; defaults when nil
 	// Notify shows a desktop notification; nil disables it (tests).
 	Notify func(title, body string)
 }
@@ -88,6 +89,8 @@ type Session struct {
 	lspStatusText  string
 	lspStatusDiags int
 
+	debugReqs chan core.DebugRequest
+
 	plugins        *plugin.Host
 	pluginReqs     chan core.PluginRequest
 	pluginVersions map[string]uint64
@@ -119,6 +122,7 @@ type Session struct {
 	lspWg    sync.WaitGroup // the language-server worker
 	gitWg    sync.WaitGroup // the git worker
 	pluginWg sync.WaitGroup // the plugin worker
+	debugWg  sync.WaitGroup // the debugger worker
 	idePort  atomic.Int64
 }
 
@@ -136,6 +140,9 @@ func New(opt Options) (*Session, error) {
 	if len(opt.Languages) == 0 {
 		opt.Languages = config.DefaultLanguages()
 	}
+	if len(opt.Debuggers) == 0 {
+		opt.Debuggers = config.DefaultDebuggers()
+	}
 	syntax.SetGrammarDir(opt.Paths.Grammars)
 	c, err := core.New(opt.Editor, opt.Path)
 	if err != nil {
@@ -152,6 +159,7 @@ func New(opt Options) (*Session, error) {
 		lspQueue:       newLSPQueue(),
 		lspReqs:        make(chan core.LSPRequest, 16),
 		lspVersions:    make(map[string]uint64),
+		debugReqs:      make(chan core.DebugRequest, 16),
 		pluginReqs:     make(chan core.PluginRequest, 16),
 		reviews:        make(map[string]*reviewProposal),
 		pluginVersions: make(map[string]uint64),
@@ -245,6 +253,7 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 		s.ideWg.Wait()
 		s.lspWg.Wait()
 		s.gitWg.Wait()
+		s.debugWg.Wait()
 		s.CloseAllReviews()
 		s.agents.Close()
 		s.tasks.Close()
@@ -294,6 +303,11 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 	go func() {
 		defer s.pluginWg.Done()
 		s.servePlugins()
+	}()
+	s.debugWg.Add(1)
+	go func() {
+		defer s.debugWg.Done()
+		s.serveDebug()
 	}()
 	if s.git != nil {
 		s.gitWg.Add(1)
@@ -465,6 +479,13 @@ func (s *Session) loop() {
 				case s.lspReqs <- req:
 				default:
 					s.core.Warn("too many language-server requests; try again")
+				}
+			}
+			if req, ok := s.core.TakeDebugRequest(); ok {
+				select {
+				case s.debugReqs <- req:
+				default:
+					s.core.Warn("too many debugger requests; try again")
 				}
 			}
 			s.updateLSPStatus(s.core)
