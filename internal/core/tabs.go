@@ -170,6 +170,21 @@ func (c *Core) buffer(path string) (*tabState, error) {
 	return nil, fmt.Errorf("no buffer %q", path)
 }
 
+// BufferTexts returns the text of every document in Buffers order.
+func (c *Core) BufferTexts() []string {
+	c.syncTab()
+	out := make([]string, 0, len(c.tabs))
+	seen := make(map[*Doc]bool, len(c.tabs))
+	for _, t := range c.tabs {
+		if seen[t.doc] {
+			continue
+		}
+		seen[t.doc] = true
+		out = append(out, t.doc.ed.Text().String())
+	}
+	return out
+}
+
 // BufferTextPath returns a document without changing the active tab.
 func (c *Core) BufferTextPath(path string) (BufferInfo, string, error) {
 	t, err := c.buffer(path)

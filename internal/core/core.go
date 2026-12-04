@@ -57,6 +57,9 @@ type Core struct {
 	changesetResolvedPath  string
 	agentReq               *AgentRequest
 	taskReq                *TaskRequest
+	pluginReq              *PluginRequest
+	pluginCmds             map[string]pluginCommand
+	pluginKeys             map[string]map[string]pluginKey
 	approval               approvalState
 	approvalDecision       approvalDecision
 	question               questionState
@@ -274,6 +277,11 @@ func (c *Core) Key(k string) {
 	if k == "<C-q>" {
 		c.detachPrefix = true
 		c.info("detach: Ctrl-q d (the session keeps running)")
+		return
+	}
+	if command, ok := c.pluginKey(k); ok && !c.km.Pending() {
+		c.exec(command)
+		c.follow()
 		return
 	}
 	if c.leader {
@@ -751,7 +759,13 @@ func (c *Core) exec(line string) {
 		c.gitCommand(arg)
 	case "detach":
 		c.detach = true
+	case "plugins":
+		c.info(c.pluginSummary())
 	default:
+		if cmd, ok := c.pluginCmds[name]; ok {
+			c.pluginReq = &PluginRequest{Plugin: cmd.plugin, Command: name, Arg: arg}
+			return
+		}
 		if n, err := strconv.Atoi(name); err == nil {
 			s := c.text()
 			d.ed.SetSels([]edit.Range{edit.Cursor(edit.GotoLine(s, n-1))})

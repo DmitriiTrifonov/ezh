@@ -41,6 +41,7 @@ var quickHelp = []paletteItem{
 	{label: "Space g m", detail: "3-way merge of conflict markers"},
 	{label: "Space i / :agent", detail: "agent panels / run an agent"},
 	{label: "Ctrl-q d / :detach", detail: "detach the client; session keeps running"},
+	{label: ":plugins", detail: "list loaded plugin commands"},
 	{label: ":w / :q", detail: "save / quit"},
 }
 
@@ -131,6 +132,8 @@ func helpSection(topic string) string {
 		return "Mouse"
 	case "git", "diff", "commit", "blame", "log":
 		return "Git"
+	case "plugin", "plugins":
+		return "Plugins"
 	case "commands", "command":
 		return "Commands"
 	case "mcp":
@@ -250,6 +253,35 @@ Git commands run in the session, never on the core goroutine. The same
 status, diff, stage and commit operations are available to agents through
 the Core API and MCP (` + "`git.status`" + `, ` + "`git.diff`" + `, ` + "`git.stage`" + `, ` + "`git.commit`" + `).
 
+## Plugins
+--------
+Plugins are installed from git into $EZH_HOME/plugins and pinned by commit
+in $EZH_HOME/config/plugins.lock. A Lua plugin registers commands and keys;
+a process plugin connects to the same Core API as agents.
+
+  ezh plugin add github.com/user/repo@v1.2.0
+  ezh plugin add --yes ./local-plugin
+  ezh plugin list
+  ezh plugin update [name]
+  ezh plugin rm name
+  ezh plugin sync           match [plugins] install in config.toml
+
+  :plugins                  list loaded plugin commands
+
+Lua API (capabilities in plugin.toml are enforced):
+
+  ezh.command(name, fn [, detail])
+  ezh.map("n"|"i"|"v"|"V", key, command)
+  ezh.on("buffer.changed"|"buffer.saved", fn)
+  ezh.buffer([path])        { path, name, text, dirty, version }
+  ezh.edit(version, start, end, text [, path])
+  ezh.save([path]), ezh.open(path), ezh.reveal(path, line, col)
+  ezh.panel(title, text), ezh.notify(text), ezh.task(name)
+  ezh.read_data(name), ezh.write_data(name, text), ezh.data_path()
+
+Process plugins receive EZH_SESSION, EZH_SOCKET, EZH_PLUGIN and
+EZH_PLUGIN_DATA in their environment and talk JSON-RPC to the session.
+
 ## Mouse
 -------
 Click puts the cursor, drag selects, double/triple click selects a word or
@@ -275,6 +307,7 @@ resize by dragging. Shift+drag gives the mouse to the terminal.
   :e [file]                reload from disk, or edit another file
   :buffers                 list open tabs
   :help [topic]            this screen
+  :plugins                 list loaded plugin commands
   :detach                  detach the TUI; the session keeps running
 `)
 	return b.String()

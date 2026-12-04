@@ -18,6 +18,7 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/core"
 	"github.com/DmitriiTrifonov/ezh/internal/git"
 	"github.com/DmitriiTrifonov/ezh/internal/lsp"
+	"github.com/DmitriiTrifonov/ezh/internal/plugin"
 	"github.com/DmitriiTrifonov/ezh/internal/proto"
 	"github.com/DmitriiTrifonov/ezh/internal/syntax"
 	"github.com/DmitriiTrifonov/ezh/internal/task"
@@ -87,6 +88,10 @@ type Session struct {
 	lspStatusText  string
 	lspStatusDiags int
 
+	plugins        *plugin.Host
+	pluginReqs     chan core.PluginRequest
+	pluginVersions map[string]uint64
+
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -113,6 +118,7 @@ type Session struct {
 	acpWg    sync.WaitGroup // the :agent acp chat worker
 	lspWg    sync.WaitGroup // the language-server worker
 	gitWg    sync.WaitGroup // the git worker
+	pluginWg sync.WaitGroup // the plugin worker
 	idePort  atomic.Int64
 }
 
@@ -137,20 +143,22 @@ func New(opt Options) (*Session, error) {
 	}
 	w, _ := newWatcher()
 	s := &Session{
-		opts:        opt,
-		core:        c,
-		w:           w,
-		agents:      agent.NewHub(filepath.Join(opt.Paths.State, "agents")),
-		agentReqs:   make(chan core.AgentRequest, 8),
-		gitReqs:     make(chan core.GitRequest, 16),
-		lspQueue:    newLSPQueue(),
-		lspReqs:     make(chan core.LSPRequest, 16),
-		lspVersions: make(map[string]uint64),
-		reviews:     make(map[string]*reviewProposal),
-		calls:       make(chan call),
-		quit:        make(chan struct{}),
-		acceptErr:   make(chan error, 1),
-		clients:     make(map[*clientConn]struct{}),
+		opts:           opt,
+		core:           c,
+		w:              w,
+		agents:         agent.NewHub(filepath.Join(opt.Paths.State, "agents")),
+		agentReqs:      make(chan core.AgentRequest, 8),
+		gitReqs:        make(chan core.GitRequest, 16),
+		lspQueue:       newLSPQueue(),
+		lspReqs:        make(chan core.LSPRequest, 16),
+		lspVersions:    make(map[string]uint64),
+		pluginReqs:     make(chan core.PluginRequest, 16),
+		reviews:        make(map[string]*reviewProposal),
+		pluginVersions: make(map[string]uint64),
+		calls:          make(chan call),
+		quit:           make(chan struct{}),
+		acceptErr:      make(chan error, 1),
+		clients:        make(map[*clientConn]struct{}),
 	}
 	s.dir = opt.Dir
 	if s.dir == "" {
@@ -206,6 +214,10 @@ func New(opt Options) (*Session, error) {
 		return nil, err
 	}
 	s.ln = s.sock.ln
+	s.plugins = plugin.NewHost(plugin.HostOptions{
+		Paths: opt.Paths, Session: opt.Name, Socket: s.sock.actual, ProjectDir: s.dir,
+		API: pluginAPI{s}, OnError: s.pluginError,
+	})
 	s.w.setAll(c.WatchPaths())
 	return s, nil
 }
@@ -222,6 +234,10 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 	defer func() {
 		s.cancel()
 		s.stop(nil)
+		if s.plugins != nil {
+			s.plugins.Close()
+		}
+		s.pluginWg.Wait()
 		s.agentWg.Wait()
 		s.acpWg.Wait()
 		s.closeAllACP()
@@ -273,6 +289,11 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 	go func() {
 		defer s.lspWg.Done()
 		s.serveLSP()
+	}()
+	s.pluginWg.Add(1)
+	go func() {
+		defer s.pluginWg.Done()
+		s.servePlugins()
 	}()
 	if s.git != nil {
 		s.gitWg.Add(1)
@@ -417,6 +438,7 @@ func (s *Session) loop() {
 			s.collectLSP(s.core)
 			s.collectSavedLSP(s.core)
 			s.collectGit(s.core)
+			s.collectPluginRequest(s.core)
 			if req, ok := s.core.TakeAgentRequest(); ok {
 				select {
 				case s.agentReqs <- req:

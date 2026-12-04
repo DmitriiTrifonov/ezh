@@ -109,12 +109,21 @@ func (s *Session) collectLSP(c *core.Core) {
 			continue
 		}
 		s.lspVersions[b.Path] = b.Version
+		if previous, ok := s.pluginVersions[b.Path]; !ok || previous != b.Version {
+			s.pluginVersions[b.Path] = b.Version
+			s.pluginChanged(b.Path, b.Version)
+		}
 		s.lspQueue.put(lsp.Document{Path: b.Path, Text: text, Version: b.Version})
 	}
 	for path := range s.lspVersions {
 		if !seen[path] {
 			delete(s.lspVersions, path)
 			s.lspQueue.close(path)
+		}
+	}
+	for path := range s.pluginVersions {
+		if !seen[path] {
+			delete(s.pluginVersions, path)
 		}
 	}
 }
@@ -127,6 +136,7 @@ func (s *Session) collectSavedLSP(c *core.Core) {
 			continue
 		}
 		s.lspQueue.save(lsp.Document{Path: path, Text: text, Version: info.Version})
+		s.pluginSaved(path, info.Version)
 	}
 }
 

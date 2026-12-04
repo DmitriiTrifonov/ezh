@@ -34,9 +34,7 @@ var version = "dev"
 
 // planned maps not-yet-implemented subcommands to the roadmap milestone
 // (docs/ARCHITECTURE.md, section 14) that delivers them.
-var planned = map[string]string{
-	"plugin": "M7",
-}
+var planned = map[string]string{}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -72,6 +70,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return grammarCmd(args[1:], stdout, stderr)
 	case "lsp":
 		return lspCmd(args[1:], stdout, stderr)
+	case "plugin":
+		return pluginCmd(args[1:], stdout, stderr)
 	case "doctor":
 		return doctorCmd(stdout, stderr)
 	case "clean":

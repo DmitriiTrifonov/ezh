@@ -12,6 +12,9 @@ import (
 // process plugin) rather than the keyboard or the disk.
 const AuthorAgent buffer.Author = 3
 
+// AuthorPlugin marks edits made by a Lua plugin through ezh.edit.
+const AuthorPlugin buffer.Author = 4
+
 // BufferInfo describes an open document for the Core API.
 type BufferInfo struct {
 	Path    string

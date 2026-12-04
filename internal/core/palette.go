@@ -89,6 +89,7 @@ var editorActions = []paletteItem{
 	{label: "Git Merge Conflicts", command: "git merge", detail: "Space g m"},
 	{label: "Run Agent", command: "agent run", detail: "agents.default"},
 	{label: "List Agents", command: "agent list", detail: "Space i"},
+	{label: "List Plugin Commands", command: "plugins", detail: ":plugins"},
 	{label: "Detach Client", command: "detach", detail: "Ctrl-q d"},
 }
 
@@ -120,12 +121,14 @@ func (c *Core) openSearch() {
 		return nil
 	})
 	c.palette.all = append(c.palette.all, editorActions...)
+	c.palette.all = append(c.palette.all, c.pluginActions()...)
 	c.filterPalette()
 }
 
 func (c *Core) openActions() {
 	c.palette = paletteState{kind: paletteActions, width: 64}
 	c.palette.all = append(c.palette.all, editorActions...)
+	c.palette.all = append(c.palette.all, c.pluginActions()...)
 	c.filterPalette()
 }
 

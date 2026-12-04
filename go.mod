@@ -13,6 +13,7 @@ require (
 	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/tree-sitter/go-tree-sitter v0.24.0
 	github.com/tree-sitter/tree-sitter-go v0.21.3-0.20240818010209-8c0f0e7a6012
+	github.com/yuin/gopher-lua v1.1.1
 )
 
 require (

@@ -18,6 +18,14 @@ type Config struct {
 	Editor    Editor              `toml:"editor"`
 	Agents    Agents              `toml:"agents"`
 	Languages map[string]Language `toml:"languages"`
+	Plugins   Plugins             `toml:"plugins"`
+}
+
+// Plugins is the declarative [plugins] section. Install lists plugin sources
+// in the same form as `ezh plugin add`; `ezh plugin sync` makes the installed
+// set match it (docs/ARCHITECTURE.md, section 10.1).
+type Plugins struct {
+	Install []string `toml:"install"`
 }
 
 // Language configures one LSP language: which files it owns, where its
@@ -238,6 +246,11 @@ func (c Config) validate(path string) error {
 		}
 		if len(lang.Command) > 0 && lang.Command[0] == "" {
 			return fmt.Errorf("%s: languages.%s.command must not start with an empty argument", path, name)
+		}
+	}
+	for _, source := range c.Plugins.Install {
+		if strings.TrimSpace(source) == "" {
+			return fmt.Errorf("%s: plugins.install: empty source", path)
 		}
 	}
 	return nil

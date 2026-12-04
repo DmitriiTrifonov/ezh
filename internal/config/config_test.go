@@ -30,10 +30,13 @@ func TestLoad(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("[editor]\nkeys = \"select\"\ntab_width = 8\n[agents]\ndefault = [\"kimi\", \"--continue\"]\nclaude_ide = false\n")
+	write("[editor]\nkeys = \"select\"\ntab_width = 8\n[agents]\ndefault = [\"kimi\", \"--continue\"]\nclaude_ide = false\n[plugins]\ninstall = [\"github.com/user/repo@v1\"]\n")
 	c, err = Load(path)
 	if err != nil || c.Editor.Keys != "select" || c.Editor.TabWidth != 8 || !c.Editor.Mouse || c.Agents.ClaudeIDE {
 		t.Fatalf("got %+v, %v", c, err)
+	}
+	if len(c.Plugins.Install) != 1 || c.Plugins.Install[0] != "github.com/user/repo@v1" {
+		t.Fatalf("plugins: %+v", c.Plugins)
 	}
 	if got := strings.Join(c.Agents.Default, " "); got != "kimi --continue" {
 		t.Fatalf("default agent %q", got)
@@ -48,6 +51,7 @@ func TestLoad(t *testing.T) {
 		"[editor\n":                               "config.toml",
 		"[languages.go]\nextensions = [\"go\"]\n": "must start with a dot",
 		"[languages.go]\ncommand = [\"\"]\n":      "empty argument",
+		"[plugins]\ninstall = [\"\"]\n":           "empty source",
 	} {
 		write(in)
 		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), want) {

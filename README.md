@@ -2,7 +2,7 @@
 
 A terminal IDE that combines vim keys with IntelliJ IDEA tooling and is built for AI agents.
 
-> Early stage: the multi-file IDE shell, detachable server sessions, tree-sitter highlighting, language servers, git integration, MCP, ACP and tiled agent terminals are implemented.
+> Early stage: the multi-file IDE shell, detachable server sessions, tree-sitter highlighting, language servers, git integration, MCP, ACP, tiled agent terminals and git-installed plugins are implemented.
 
 - **vim + select.** Modal editing on one selection-based core, with mouse support and external-file reloads for every open buffer.
 - **Project navigation.** Open files in tabs or vertical splits, browse the project tree, and use Search Everywhere, Find Action and right-click menus.
@@ -14,6 +14,7 @@ A terminal IDE that combines vim keys with IntelliJ IDEA tooling and is built fo
 - **ACP chat.** `:agent acp -- kimi acp` (or `ezh agent acp -- kimi acp`) drives an Agent Client Protocol agent in a chat window: streamed answers, reasoning, tool calls, plans, cancellation and permission requests. The agent keeps running after detach.
 - **Editor access for agents.** `ezh mcp` exposes versioned buffer reads, edits and saves, diagnostics and LSP queries to MCP-compatible agents over stdio. An optional Claude IDE WebSocket bridge provides selections and blocking diff review: `y` accepts and saves, `n` rejects.
 - **Policies, review and worktrees.** `config.toml`/`.ezh.toml` allow, ask or deny Core API methods per agent; `ask` requests wait in a queue across detach. MCP edits in `propose` mode collect into `:agent review` changesets with per-hunk accept/revert. `--worktree feature-x` gives an agent an isolated git worktree and leaves the branch for review. `:task run <name>` runs project tasks from `.ezh.toml` and streams their status to agents.
+- **Plugins from git.** `ezh plugin add github.com/user/repo@v1.2.0` clones into `$EZH_HOME/plugins`, asks before granting capabilities and pins the exact commit in `plugins.lock`. Lua plugins add commands, keys, scratch panels, event handlers and buffer edits through `ezh.*`; process plugins connect to the same Core API as agents. `update`, `rm` and `sync` keep the installation reproducible.
 - **Small and tidy.** One Go binary for macOS and Linux. State lives in `~/.ezh` (or `$EZH_HOME`). Claude's temporary IDE discovery lock is created only when its bridge is explicitly enabled.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (in Russian) for the design and roadmap.
@@ -109,6 +110,54 @@ bin/ezh grammar fetch go
 ```
 
 Supported names are `go`, `rust`, `python`, `javascript`, `typescript`, `tsx`, `json`, `c`, `cpp` and `lua`. Sources go to `$EZH_HOME/cache/grammars`, temporary compiler files to `$EZH_HOME/cache/tmp`, and the dynamic library and highlight query to `$EZH_HOME/grammars`. Nothing is installed globally.
+
+## Plugins
+
+Install a plugin from git into `$EZH_HOME/plugins`; its exact commit goes into `$EZH_HOME/config/plugins.lock`:
+
+```sh
+bin/ezh plugin add github.com/user/ezh-harpoon@v1.2.0
+bin/ezh plugin add --yes ./local-plugin
+bin/ezh plugin list
+bin/ezh plugin update [name]   # prints git log and diff --stat first
+bin/ezh plugin rm name         # also removes data/<name>
+bin/ezh plugin sync            # match [plugins] install in config.toml
+```
+
+Without a ref the latest tag is used and `update` follows tags; with a ref the plugin stays on that tag or commit. Before installing, ezh prints the requested capabilities and asks; `--yes` skips the prompt. New capabilities on update are confirmed again, while dropping permissions needs no prompt.
+
+A plugin is a folder with `plugin.toml` and an entry script:
+
+```toml
+name = "harpoon"
+version = "0.3.0"
+api = "1"
+kind = "lua"
+entry = "init.lua"
+capabilities = ["command", "keymap", "buffer.read", "ui.notify", "data"]
+```
+
+```lua
+ezh.command("harpoon-mark", function()
+  local b = ezh.buffer()
+  ezh.write_data("marks", b.path)
+  ezh.notify("marked " .. b.name)
+end)
+
+ezh.map("n", "<F2>", "harpoon-mark")
+ezh.on("buffer.saved", function(ev) ezh.notify("saved " .. ev.path) end)
+```
+
+Commands appear in Find Action and `:plugins`; `ezh.map` binds one key in normal, insert, visual or visual-line mode. The Lua API also has `ezh.buffers`, `ezh.edit`, `ezh.save`, `ezh.open`, `ezh.reveal`, `ezh.panel` for scratch panels, `ezh.task` and `ezh.read_data`/`ezh.write_data`. Every Lua call is checked against the manifest's capabilities, and Lua plugins can only write under `$EZH_HOME/data/<name>/`.
+
+Set `kind = "process"` with an executable entry for a plugin in any language. ezh starts it with `EZH_SESSION`, `EZH_SOCKET`, `EZH_PLUGIN` and `EZH_PLUGIN_DATA`, and the process talks JSON-RPC to the same Core API as agents and the TUI; its output goes to `$EZH_HOME/state/plugins/<name>.log`. A process plugin is a trusted client, not a sandbox: its capabilities are declarative, so install process plugins only from sources you trust.
+
+Keep the list declarative and let sync enforce it:
+
+```toml
+[plugins]
+install = ["github.com/user/ezh-harpoon@v1.2.0", "gitlab.com/x/y"]
+```
 
 ## Agents and MCP
 
