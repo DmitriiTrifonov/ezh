@@ -57,6 +57,124 @@ func TestF10ReturnsToEditor(t *testing.T) {
 	}
 }
 
+func TestTerminalFullScreenToggle(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "one", markedTerminalFrame('A'))
+	c.ShowTerminal("agent-2", "two", markedTerminalFrame('B'))
+	c.TerminalKey("<F10>") // both panels stay tiled, the editor has focus
+
+	keys(c, ":agent full<CR>")
+	if id, active := c.ActiveTerminal(); !active || id != "agent-2" {
+		t.Fatalf("full screen did not focus the last panel: %q %v", id, active)
+	}
+	if !c.TakeTerminalLayoutChange() {
+		t.Fatal("entering full screen did not request a PTY resize")
+	}
+	if sizes := c.TerminalSizes(); len(sizes) != 1 || sizes[0].ID != "agent-2" || sizes[0].Width != 40 || sizes[0].Height != 9 {
+		t.Fatalf("full-screen sizes = %#v", sizes)
+	}
+	var g ui.Grid
+	c.Render(&g)
+	if got := g.At(0, 0).Ch; got != 'B' {
+		t.Fatalf("full-screen panel = %q, want B", got)
+	}
+	if got := g.At(4, 0).Ch; got == 'h' {
+		t.Fatal("editor is still visible under the full-screen panel")
+	}
+	if got := g.At(30, 0).Ch; got != ' ' {
+		t.Fatalf("full-screen panel does not cover the window: %q", got)
+	}
+
+	if !c.TerminalKey("<F10>") || c.terminalFull {
+		t.Fatal("F10 did not return to the tiled layout")
+	}
+	if !c.TakeTerminalLayoutChange() {
+		t.Fatal("leaving full screen did not request a PTY resize")
+	}
+	if sizes := c.TerminalSizes(); len(sizes) != 2 {
+		t.Fatalf("tiled sizes after F10 = %#v", sizes)
+	}
+	c.Render(&g)
+	if got := g.At(4, 0).Ch; got != 'h' {
+		t.Fatalf("editor did not return beside the panels: %q", got)
+	}
+	if got := g.At(20, 5).Ch; got != 'B' {
+		t.Fatalf("second panel disappeared from the tiled layout: %q", got)
+	}
+}
+
+func TestTerminalFullCyclesAndWorksInCyrillicLayout(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "one", markedTerminalFrame('A'))
+	c.ShowTerminal("agent-2", "two", markedTerminalFrame('B'))
+
+	if !c.TerminalKey("<C-q>") || !c.TerminalKey("а") {
+		t.Fatal("Ctrl-q followed by the F key in a Cyrillic layout was not handled")
+	}
+	if id, _ := c.ActiveTerminal(); id != "agent-2" || !c.terminalFull {
+		t.Fatalf("full screen did not expand agent-2: %q %v", id, c.terminalFull)
+	}
+	if !c.TerminalKey("<C-q>") || !c.TerminalKey("i") {
+		t.Fatal("Ctrl-q i was not handled in full screen")
+	}
+	if id, _ := c.ActiveTerminal(); id != "agent-1" {
+		t.Fatalf("focus did not cycle in full screen: %q", id)
+	}
+	sizes := c.TerminalSizes()
+	if len(sizes) != 1 || sizes[0].ID != "agent-1" || sizes[0].Width != 40 {
+		t.Fatalf("cycled full-screen sizes = %#v", sizes)
+	}
+	var g ui.Grid
+	c.Render(&g)
+	if got := g.At(0, 0).Ch; got != 'A' {
+		t.Fatalf("cycled full-screen panel = %q, want A", got)
+	}
+
+	if !c.TerminalKey("<C-q>") || !c.TerminalKey("f") {
+		t.Fatal("Ctrl-q f was not handled")
+	}
+	if c.terminalFull || len(c.TerminalSizes()) != 2 {
+		t.Fatal("Ctrl-q f did not restore the tiled layout")
+	}
+}
+
+func TestTerminalWheelGoesToAppWithMouseMode(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	frame := markedTerminalFrame('A')
+	frame.Mouse = true
+	frame.MouseSGR = true
+	c.ShowTerminal("agent-1", "kimi", frame)
+
+	c.Mouse(Mouse{X: 20, Y: 2, Action: WheelUp})
+	if top, _ := c.TerminalViewport("agent-1"); top != -1 {
+		t.Fatalf("wheel scrolled ezh history while the app handles the mouse: %d", top)
+	}
+	ev, ok := c.TakeTerminalMouse()
+	if !ok || ev.ID != "agent-1" || !ev.Up || !ev.SGR || ev.X != 0 || ev.Y != 2 {
+		t.Fatalf("forwarded wheel = %+v, ok=%v", ev, ok)
+	}
+
+	// Full screen starts at the top-left corner, so app cells are screen cells.
+	c.ToggleTerminalFull()
+	c.Mouse(Mouse{X: 11, Y: 2, Action: WheelDown})
+	ev, ok = c.TakeTerminalMouse()
+	if !ok || ev.Up || ev.X != 11 || ev.Y != 2 {
+		t.Fatalf("forwarded full-screen wheel = %+v, ok=%v", ev, ok)
+	}
+}
+
+func TestTerminalFullWithoutPanels(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	keys(c, ":agent full<CR>")
+	if msg, isErr := c.Message(); !isErr || !strings.Contains(msg, "no visible agent panels") {
+		t.Fatalf("message %q, error=%v", msg, isErr)
+	}
+	keys(c, ":agent full extra<CR>")
+	if msg, isErr := c.Message(); !isErr || !strings.Contains(msg, "usage: :agent full") {
+		t.Fatalf("message %q, error=%v", msg, isErr)
+	}
+}
+
 func TestEditorDetachWorksInCyrillicLayout(t *testing.T) {
 	c, _ := newCore(t, "hello\n")
 	c.Key("<C-q>")
@@ -235,5 +353,10 @@ func TestTerminalLayoutRenderDoesNotAllocate(t *testing.T) {
 	c.Render(&g)
 	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
 		t.Fatalf("Render allocated %.2f times per frame", n)
+	}
+	c.ToggleTerminalFull()
+	c.Render(&g)
+	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
+		t.Fatalf("full-screen Render allocated %.2f times per frame", n)
 	}
 }

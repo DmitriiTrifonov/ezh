@@ -43,6 +43,8 @@ The command line accepts one initial file; open more inside the session:
 :help [topic]        # full manual; F1 / Space ? open a quick reference
 ```
 
+`gt` and `gT` switch to the next and previous tab from Normal mode.
+
 `Space e` toggles the project tree, `Space Space` opens Search Everywhere, and `Space a` opens Find Action. `Ctrl-w h/l/w/c` switches or closes editor splits. Tabs, the tree, palettes and split borders also work with the mouse; right-click opens a context menu. `F1` or `Space ?` opens a filterable quick reference, and `:help [topic]` opens the full manual in a scratch tab (`:q` closes it).
 
 ## Language servers
@@ -104,6 +106,7 @@ Start and manage an agent from inside ezh:
 :agent close kimi-1
 :agent tile left|right|top|bottom
 :agent resize <cells>
+:agent full            # expand the focused panel to the whole screen
 :agent hide
 :agent focus
 ```
@@ -119,7 +122,7 @@ default = ["kimi", "--continue"]
 
 Then `ezh agent run` and `:agent run` use that command. There is no built-in default, and an explicit command after `--` overrides the setting. The CLI must be installed and available in `PATH`.
 
-`F10` returns keyboard focus to the editor without hiding agent panels. `Space i` focuses or cycles visible panels, or opens the agent list when none are visible. In a focused panel, `Ctrl-q i` cycles panels, `Ctrl-q a` hides the panel without stopping its process, and `Ctrl-q d` detaches the TUI. When an agent exits, focus returns to the editor but its final screen remains visible; `ezh agent show <id>` can reopen it from a shell.
+`F10` returns keyboard focus to the editor without hiding agent panels; from a full-screen panel it restores the tiled layout. `:agent full` (or `Ctrl-q f` in a panel) expands the focused panel to the whole screen, and repeating the command tiles it back. The wheel and `Shift-PgUp`/`Shift-PgDn` scroll the panel history; when the agent app enables mouse reporting, wheel events are forwarded to it so full-screen TUIs scroll their own transcript. `Space i` focuses or cycles visible panels, or opens the agent list when none are visible. In a focused panel, `Ctrl-q i` cycles panels, `Ctrl-q a` hides the panel without stopping its process, and `Ctrl-q d` detaches the TUI. When an agent exits, focus returns to the editor but its final screen remains visible; `ezh agent show <id>` can reopen it from a shell.
 
 ## License
 

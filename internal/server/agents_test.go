@@ -115,6 +115,53 @@ func TestAgentCommandFromEditor(t *testing.T) {
 	agentStopped(t, cli, id)
 }
 
+func TestAgentFullScreenResizesPTY(t *testing.T) {
+	opt, sess, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 100, 20, "")
+
+	started := callT[proto.AgentRunResult](t, cli, proto.MethodAgentRun, proto.AgentRunParams{Command: []string{
+		"/bin/sh", "-c", `printf 'agent-ready\n'; while :; do sleep 1; done`,
+	}})
+	waitForFrame(t, frames, "agent-ready")
+	id := started.Agent.ID
+
+	// Tiled at the right edge: a third of the width and one row for the status.
+	waitForAgentSize(t, sess, id, 33, 19)
+
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<F10>"})
+	waitForFrame(t, frames, "NORMAL")
+	typeCommand(t, cli, ":agent full")
+	waitForAgentSize(t, sess, id, 100, 19)
+
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<C-q>"})
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "f"})
+	waitForAgentSize(t, sess, id, 33, 19)
+
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: id})
+}
+
+func waitForAgentSize(t *testing.T, sess *Session, id string, width, height int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	var gotW, gotH int
+	for {
+		if p, _, ok := sess.agents.Get(id); ok {
+			gotW, gotH = p.Size()
+			if gotW == width && gotH == height {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("agent %s size = %dx%d, want %dx%d", id, gotW, gotH, width, height)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestAgentListFromEditor(t *testing.T) {
 	opt, _, _, cleanup := newTestSession(t, "package main\n")
 	defer cleanup()

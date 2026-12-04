@@ -270,7 +270,9 @@ func (s *Session) register(cc *clientConn) {
 			var decision core.ReviewDecision
 			var terminalHandled bool
 			var terminalID string
+			var layoutChanged bool
 			s.input(cc, func(c *core.Core) {
+				defer func() { layoutChanged = c.TakeTerminalLayoutChange() }()
 				if activeReview, ok := c.ActiveReview(); ok {
 					reviewID, decision = activeReview, c.ReviewKey(in.Key)
 					return
@@ -300,7 +302,7 @@ func (s *Session) register(cc *clientConn) {
 			if terminalHandled && terminalID != "" {
 				s.refreshAgentView(terminalID)
 			}
-			if in.Key == "<CR>" || terminalHandled && (in.Key == "a" || in.Key == "A" || in.Key == "ф" || in.Key == "Ф") {
+			if layoutChanged || in.Key == "<CR>" || terminalHandled && (in.Key == "a" || in.Key == "A" || in.Key == "ф" || in.Key == "Ф") {
 				s.resizeAgents()
 			}
 		}
@@ -317,14 +319,24 @@ func (s *Session) register(cc *clientConn) {
 			return nil, nil
 		}
 		var terminalID string
+		var forward *core.TerminalMouse
 		s.input(cc, func(c *core.Core) {
 			if _, review := c.ActiveReview(); !review {
 				c.Mouse(core.Mouse{X: in.X, Y: in.Y, Action: action})
 				if action == core.WheelUp || action == core.WheelDown {
-					terminalID, _ = c.ActiveTerminal()
+					if ev, ok := c.TakeTerminalMouse(); ok {
+						forward = &ev
+					} else {
+						terminalID, _ = c.ActiveTerminal()
+					}
 				}
 			}
 		})
+		if forward != nil {
+			if p, _, ok := s.agents.Get(forward.ID); ok {
+				_ = p.Write(term.MouseBytes(forward.X, forward.Y, forward.Up, forward.SGR))
+			}
+		}
 		if terminalID != "" {
 			s.refreshAgentView(terminalID)
 		}

@@ -25,6 +25,9 @@ func (c *Core) renderBase(g *ui.Grid) ui.Cursor {
 	if c.review.id != "" {
 		return c.renderReview(g)
 	}
+	if index := c.fullTerminalIndex(); index >= 0 {
+		return c.renderTerminalPanel(g, &c.terminals[index], 0, 0, c.w, c.h, true)
+	}
 	if len(c.terminals) == 0 {
 		return c.renderWorkspace(g)
 	}

@@ -1,6 +1,9 @@
 package term
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // KeyBytes translates the client's key notation to terminal input.
 func KeyBytes(key string) []byte {
@@ -46,4 +49,18 @@ func KeyBytes(key string) []byte {
 		return nil
 	}
 	return []byte(key)
+}
+
+// MouseBytes is the xterm mouse report for a wheel event at zero-based cells
+// inside the panel. Applications enable tracking with DECSET 1000/1002/1003
+// and SGR encoding (1006); older modes use three offset bytes.
+func MouseBytes(x, y int, up, sgr bool) []byte {
+	button := 64
+	if !up {
+		button = 65
+	}
+	if sgr {
+		return []byte(fmt.Sprintf("\x1b[<%d;%d;%dM", button, x+1, y+1))
+	}
+	return []byte{0x1b, '[', 'M', byte(32 + button), byte(33 + x), byte(33 + y)}
 }

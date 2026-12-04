@@ -209,7 +209,15 @@ func (p *Process) SnapshotAt(top int) Frame {
 
 	w, h := p.vt.Size()
 	history := p.historyRowsLocked()
-	f := Frame{Width: w, Height: h, HistoryRows: history, Cells: make([]ui.Cell, w*h)}
+	mode := p.vt.Mode()
+	f := Frame{
+		Width:       w,
+		Height:      h,
+		HistoryRows: history,
+		Cells:       make([]ui.Cell, w*h),
+		Mouse:       mode&vt10x.ModeMouseMask != 0,
+		MouseSGR:    mode&vt10x.ModeMouseSgr != 0,
+	}
 	if top < 0 || top >= history {
 		copy(f.Cells, p.copyScreenLocked(w, h))
 		cur := p.vt.Cursor()

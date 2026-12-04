@@ -49,6 +49,44 @@ func TestProcessScrollback(t *testing.T) {
 	}
 }
 
+func TestProcessReportsMouseMode(t *testing.T) {
+	output := make(chan struct{}, 16)
+	p, err := Start(Options{
+		Command: []string{"/bin/sh", "-c", `printf '\033[?1000h\033[?1006hready'; sleep 30`},
+		Width:   20,
+		Height:  4,
+		OnOutput: func() {
+			select {
+			case output <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	waitForText(t, p, output, "ready")
+
+	frame := p.Snapshot()
+	if !frame.Mouse || !frame.MouseSGR {
+		t.Fatalf("mouse mode = %v, SGR = %v; want both enabled", frame.Mouse, frame.MouseSGR)
+	}
+}
+
+func TestMouseBytes(t *testing.T) {
+	if got := string(MouseBytes(4, 2, true, true)); got != "\x1b[<64;5;3M" {
+		t.Fatalf("SGR wheel up = %q", got)
+	}
+	if got := string(MouseBytes(4, 2, false, true)); got != "\x1b[<65;5;3M" {
+		t.Fatalf("SGR wheel down = %q", got)
+	}
+	want := []byte{0x1b, '[', 'M', 32 + 65, 33 + 4, 33 + 2}
+	if got := MouseBytes(4, 2, false, false); string(got) != string(want) {
+		t.Fatalf("legacy wheel down = %q, want %q", got, want)
+	}
+}
+
 func TestScrollbackViewportStaysPutOnOutput(t *testing.T) {
 	output := make(chan struct{}, 128)
 	p, err := Start(Options{

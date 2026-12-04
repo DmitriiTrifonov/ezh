@@ -73,6 +73,71 @@ func TestBackgroundBufferAPIAndReload(t *testing.T) {
 	}
 }
 
+func TestTabKeys(t *testing.T) {
+	for _, km := range []string{"vim", "select"} {
+		t.Run(km, func(t *testing.T) {
+			c, first := newCore(t, "one\ntwo\nthree\n")
+			if err := c.SetKeys(km); err != nil {
+				t.Fatal(err)
+			}
+			second := filepath.Join(filepath.Dir(first), "second.txt")
+			if err := os.WriteFile(second, []byte("two\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Open(second); err != nil {
+				t.Fatal(err)
+			}
+			keys(c, "gT")
+			if c.doc.Path != first {
+				t.Fatalf("gT selected %q, want %q", c.doc.Path, first)
+			}
+			keys(c, "gt")
+			if c.doc.Path != second {
+				t.Fatalf("gt selected %q, want %q", c.doc.Path, second)
+			}
+			// The Russian layout types the same physical keys.
+			keys(c, "пе")
+			if c.doc.Path != first {
+				t.Fatalf("пе selected %q, want %q", c.doc.Path, first)
+			}
+			keys(c, "пЕ")
+			if c.doc.Path != second {
+				t.Fatalf("пЕ selected %q, want %q", c.doc.Path, second)
+			}
+			if km == "vim" {
+				// g with any other key is still a normal prefix: gg is a motion.
+				keys(c, "G")
+				keys(c, "gg")
+				if head(c) != 0 {
+					t.Fatalf("gg moved to %d, want the first line", head(c))
+				}
+			}
+		})
+	}
+}
+
+func TestClickCancelsTabPrefix(t *testing.T) {
+	c, first := newCore(t, "one\n")
+	second := filepath.Join(filepath.Dir(first), "second.txt")
+	if err := os.WriteFile(second, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Open(second); err != nil {
+		t.Fatal(err)
+	}
+	rows(c)
+	hit := c.tabHits[0]
+	keys(c, "g")
+	c.Mouse(Mouse{X: hit.start, Y: 0, Action: Press})
+	if c.doc.Path != first {
+		t.Fatalf("click selected %q", c.doc.Path)
+	}
+	keys(c, "t")
+	if !c.km.Pending() || c.doc.Path != first {
+		t.Fatalf("t after a click: pending %v, tab %q", c.km.Pending(), c.doc.Path)
+	}
+}
+
 func TestTabMouseAndDirtyClose(t *testing.T) {
 	c, first := newCore(t, "one\n")
 	second := filepath.Join(filepath.Dir(first), "second.txt")

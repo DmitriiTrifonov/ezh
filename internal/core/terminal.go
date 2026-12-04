@@ -39,6 +39,7 @@ func (c *Core) ShowTerminal(id, title string, frame term.Frame) {
 		c.terminals = append(c.terminals, state)
 	}
 	c.terminal = state
+	c.lastTerminalID = id
 	c.detachPrefix = false
 }
 
@@ -79,6 +80,10 @@ func (c *Core) TerminalExited(id string, code int) bool {
 	}
 	c.terminal.id = ""
 	c.detachPrefix = false
+	if c.terminalFull {
+		c.terminalFull = false
+		c.terminalLayoutDirty = true
+	}
 	switch {
 	case code == 0:
 		c.info(fmt.Sprintf("agent %s exited; ezh agent show %s opens its final screen", id, id))
@@ -103,12 +108,20 @@ func (c *Core) HideTerminal() {
 		}
 	}
 	c.terminal.id = ""
+	c.terminalFull = false
+	c.terminalLayoutDirty = true
+	c.lastTerminalID = ""
 	c.detachPrefix = false
 }
 
 // FocusEditor leaves all terminal panels visible but sends keys to the editor.
+// A full-screen panel shrinks back into the tiled layout.
 func (c *Core) FocusEditor() {
 	c.terminal.id = ""
+	if c.terminalFull {
+		c.terminalFull = false
+		c.terminalLayoutDirty = true
+	}
 	c.detachPrefix = false
 }
 
@@ -117,6 +130,10 @@ func (c *Core) FocusTerminal(id string) {
 	for _, panel := range c.terminals {
 		if panel.id == id {
 			c.terminal = panel
+			c.lastTerminalID = id
+			if c.terminalFull {
+				c.terminalLayoutDirty = true
+			}
 			return
 		}
 	}
@@ -135,7 +152,62 @@ func (c *Core) FocusNextTerminal() bool {
 		}
 	}
 	c.terminal = c.terminals[index]
+	c.lastTerminalID = c.terminal.id
+	c.terminalLayoutDirty = true
 	return true
+}
+
+// ToggleTerminalFull expands the focused panel to the whole screen and back.
+// It reports whether a panel was available to expand.
+func (c *Core) ToggleTerminalFull() bool {
+	if c.terminalFull {
+		c.terminalFull = false
+		c.terminalLayoutDirty = true
+		return true
+	}
+	if len(c.terminals) == 0 {
+		return false
+	}
+	index := -1
+	if c.terminal.id != "" {
+		index = c.terminalIndex(c.terminal.id)
+	} else if c.lastTerminalID != "" {
+		index = c.terminalIndex(c.lastTerminalID)
+	}
+	if index < 0 {
+		index = 0
+	}
+	c.terminal = c.terminals[index]
+	c.lastTerminalID = c.terminal.id
+	c.terminalFull = true
+	c.terminalLayoutDirty = true
+	c.detachPrefix = false
+	return true
+}
+
+// TakeTerminalLayoutChange reports whether the tiled area changed since the
+// last call, so the server can resize the PTYs.
+func (c *Core) TakeTerminalLayoutChange() bool {
+	changed := c.terminalLayoutDirty
+	c.terminalLayoutDirty = false
+	return changed
+}
+
+func (c *Core) terminalIndex(id string) int {
+	for i := range c.terminals {
+		if c.terminals[i].id == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// fullTerminalIndex is the panel shown full screen, or -1 in the tiled layout.
+func (c *Core) fullTerminalIndex() int {
+	if !c.terminalFull || c.terminal.id == "" {
+		return -1
+	}
+	return c.terminalIndex(c.terminal.id)
 }
 
 // ActiveTerminal returns the agent whose terminal has keyboard focus.
@@ -155,6 +227,43 @@ func (c *Core) TerminalViewport(id string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// TerminalMouse is a wheel event the agent's application asked to handle
+// itself by enabling mouse reporting.
+type TerminalMouse struct {
+	ID   string
+	X, Y int // zero-based cells inside the PTY
+	Up   bool
+	SGR  bool
+}
+
+// TakeTerminalMouse returns the wheel event to forward to an agent app, if any.
+func (c *Core) TakeTerminalMouse() (TerminalMouse, bool) {
+	if c.terminalMouseReq == nil {
+		return TerminalMouse{}, false
+	}
+	ev := *c.terminalMouseReq
+	c.terminalMouseReq = nil
+	return ev, true
+}
+
+// forwardTerminalWheel queues a wheel event for the app instead of scrolling
+// ezh's own history. Apps in the alternate screen have no history to scroll,
+// so their own transcript is the only scrollback there is.
+func (c *Core) forwardTerminalWheel(panel *terminalState, x, y int, action MouseAction) bool {
+	f := panel.frame
+	if !f.Mouse || f.Width <= 0 || f.Height <= 0 {
+		return false
+	}
+	c.terminalMouseReq = &TerminalMouse{
+		ID:  panel.id,
+		X:   min(max(x, 0), f.Width-1),
+		Y:   min(max(y, 0), f.Height-1),
+		Up:  action == WheelUp,
+		SGR: f.MouseSGR,
+	}
+	return true
 }
 
 func (c *Core) scrollTerminal(id string, delta int) {
@@ -238,8 +347,12 @@ func (c *Core) terminalRect(index int) (int, int, int, int) {
 	}
 }
 
-// TerminalSizes returns the current size of every visible PTY.
+// TerminalSizes returns the current size of every visible PTY. A full-screen
+// panel is the only visible one while it is expanded.
 func (c *Core) TerminalSizes() []TerminalPanelSize {
+	if index := c.fullTerminalIndex(); index >= 0 {
+		return []TerminalPanelSize{{ID: c.terminals[index].id, Width: max(c.w, 1), Height: max(c.h-1, 1)}}
+	}
 	out := make([]TerminalPanelSize, len(c.terminals))
 	for i, panel := range c.terminals {
 		_, _, w, h := c.terminalRect(i)
@@ -250,6 +363,9 @@ func (c *Core) TerminalSizes() []TerminalPanelSize {
 
 // TerminalSize is the PTY size of the focused panel.
 func (c *Core) TerminalSize() (int, int) {
+	if c.fullTerminalIndex() >= 0 {
+		return max(c.w, 1), max(c.h-1, 1)
+	}
 	for i, panel := range c.terminals {
 		if panel.id == c.terminal.id {
 			_, _, w, h := c.terminalRect(i)
@@ -263,7 +379,10 @@ func (c *Core) TerminalSize() (int, int) {
 func (c *Core) SetTerminalDirection(direction string) error {
 	switch direction {
 	case "left", "right", "top", "bottom":
-		c.terminalDirection = direction
+		if c.terminalDirection != direction {
+			c.terminalDirection = direction
+			c.terminalLayoutDirty = true
+		}
 		return nil
 	}
 	return fmt.Errorf("agent tile must be left, right, top or bottom")
@@ -279,6 +398,7 @@ func (c *Core) ResizeTerminal(delta int) {
 		c.terminalExtent = c.terminalHeight()
 	}
 	c.terminalExtent = max(c.terminalExtent+delta, 3)
+	c.terminalLayoutDirty = true
 }
 
 // TerminalKey handles session-wide keys while an agent terminal is focused.
@@ -306,6 +426,10 @@ func (c *Core) TerminalKey(key string) bool {
 			c.HideTerminal()
 		case "i", "I", "ш", "Ш":
 			c.FocusNextTerminal()
+		case "f", "F", "а", "А":
+			if !c.ToggleTerminalFull() {
+				c.fail("no visible agent panels")
+			}
 		default:
 			return false
 		}
@@ -339,7 +463,10 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 		statusEnd = g.Text(statusEnd, y+rows, x+w, panel.title, statusStyle)
 	}
 	if focused {
-		hint := "F10 editor · Ctrl-q a hide "
+		hint := "F10 editor · Ctrl-q a hide · Ctrl-q f full "
+		if c.terminalFull {
+			hint = "F10 editor · Ctrl-q f tile "
+		}
 		if panel.scrolled {
 			hint = "Shift-PgDn live · F10 editor "
 		}
@@ -358,6 +485,23 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 func (c *Core) terminalMouse(m Mouse) bool {
 	if len(c.terminals) == 0 {
 		return false
+	}
+	if c.terminalFull {
+		if index := c.fullTerminalIndex(); index < 0 {
+			c.terminalFull = false
+		} else {
+			panel := &c.terminals[index]
+			if m.Action == WheelUp || m.Action == WheelDown {
+				if !c.forwardTerminalWheel(panel, m.X, m.Y, m.Action) {
+					delta := wheelStep
+					if m.Action == WheelUp {
+						delta = -delta
+					}
+					c.scrollTerminal(panel.id, delta)
+				}
+			}
+			return true
+		}
 	}
 	if c.resizingTerminal {
 		if m.Action == Release {
@@ -393,7 +537,8 @@ func (c *Core) terminalMouse(m Mouse) bool {
 		c.resizingTerminal = true
 		return true
 	}
-	for i, panel := range c.terminals {
+	for i := range c.terminals {
+		panel := &c.terminals[i]
 		x, y, w, h := c.terminalRect(i)
 		if m.X >= x && m.X < x+w && m.Y >= y && m.Y < y+h {
 			if m.Action == Press || m.Action == Context {
@@ -401,6 +546,9 @@ func (c *Core) terminalMouse(m Mouse) bool {
 			}
 			if m.Action == WheelUp || m.Action == WheelDown {
 				c.FocusTerminal(panel.id)
+				if c.forwardTerminalWheel(panel, m.X-x, m.Y-y, m.Action) {
+					return true
+				}
 				delta := wheelStep
 				if m.Action == WheelUp {
 					delta = -delta

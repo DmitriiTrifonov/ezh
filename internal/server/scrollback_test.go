@@ -36,6 +36,30 @@ func TestAgentScrollbackMouseAndKeys(t *testing.T) {
 	}
 }
 
+func TestAgentWheelForwardedWhenAppTracksMouse(t *testing.T) {
+	opt, sess, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 100, 12, "")
+
+	started := callT[proto.AgentRunResult](t, cli, proto.MethodAgentRun, proto.AgentRunParams{Command: []string{
+		"/bin/sh", "-c", `stty -icanon -echo; printf '\033[?1000h\033[?1006hready\n'; dd bs=1 count=1 2>/dev/null | od -An -tx1`,
+	}})
+	id := started.Agent.ID
+	waitForFrame(t, frames, "ready")
+	drainAgentFrames(frames)
+
+	// The app asked for SGR mouse reports: the wheel becomes one, and ezh does
+	// not enter its own (necessarily empty, alternate-screen) scrollback.
+	notify(t, cli, proto.MethodInputMouse, proto.InputMouse{X: 99, Y: 0, Action: "wheel_up"})
+	waitForFrame(t, frames, "1b")
+	if top := agentViewport(t, sess, id); top != -1 {
+		t.Fatalf("wheel also scrolled ezh history: %d", top)
+	}
+}
+
 func drainAgentFrames(frames <-chan proto.Frame) {
 	for len(frames) > 0 {
 		<-frames

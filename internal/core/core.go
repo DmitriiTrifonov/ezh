@@ -27,30 +27,35 @@ import (
 
 // Core is the editor state.
 type Core struct {
-	cfg               config.Editor
-	theme             ui.Theme
-	doc               *Doc
-	km                vim.Keymap
-	tabs              []*tabState
-	activeTab         int
-	tabHits           []tabHit
-	split             bool
-	splitLeft         int
-	splitRight        int
-	splitWidth        int
-	resizingSplit     bool
-	windowPrefix      bool
-	project           projectState
-	palette           paletteState
-	terminals         []terminalState
-	terminal          terminalState
-	terminalDirection string
-	terminalExtent    int
-	resizingTerminal  bool
-	review            reviewState
-	agentReq          *AgentRequest
-	leader            bool
-	lsp               lspState
+	cfg                 config.Editor
+	theme               ui.Theme
+	doc                 *Doc
+	km                  vim.Keymap
+	tabs                []*tabState
+	activeTab           int
+	tabHits             []tabHit
+	split               bool
+	splitLeft           int
+	splitRight          int
+	splitWidth          int
+	resizingSplit       bool
+	windowPrefix        bool
+	gPrefix             bool // g was pressed, waiting for t/T (tabs)
+	project             projectState
+	palette             paletteState
+	terminals           []terminalState
+	terminal            terminalState
+	lastTerminalID      string
+	terminalFull        bool
+	terminalLayoutDirty bool
+	terminalDirection   string
+	terminalExtent      int
+	resizingTerminal    bool
+	review              reviewState
+	agentReq            *AgentRequest
+	terminalMouseReq    *TerminalMouse
+	leader              bool
+	lsp                 lspState
 
 	w, h      int // screen size
 	top, left int // first visible line, first visible display column
@@ -226,8 +231,30 @@ func (c *Core) Key(k string) {
 		c.splitKey(k)
 		return
 	}
+	if c.gPrefix {
+		c.gPrefix = false
+		if c.km.Mode() == vim.Normal {
+			switch k {
+			case "t", "е":
+				c.nextTab(1)
+				return
+			case "T", "Е":
+				c.nextTab(-1)
+				return
+			}
+		}
+		// Not gt/gT: replay g so the keymap sees the whole prefix (gg, ge…).
+		c.km.Feed("g")
+		c.km.Feed(k)
+		c.follow()
+		return
+	}
 	if k == "<C-w>" && c.splitValid() && c.km.Mode() == vim.Normal {
 		c.windowPrefix = true
+		return
+	}
+	if (k == "g" || k == "п") && !c.project.focused && c.km.Mode() == vim.Normal && !c.km.Pending() {
+		c.gPrefix = true
 		return
 	}
 	if (k == " " || k == "<Space>") && c.km.Mode() == vim.Normal && !c.km.Pending() {

@@ -41,6 +41,13 @@ func (c *Core) Mouse(m Mouse) {
 	if c.pasting {
 		return
 	}
+	if m.Action == Press {
+		// A click ends a half-typed key prefix (g, Ctrl-w, Space, Ctrl-q).
+		c.gPrefix = false
+		c.windowPrefix = false
+		c.leader = false
+		c.detachPrefix = false
+	}
 	if c.lsp.hover.active {
 		c.lsp.hover.active = false
 		if m.Action == Press {

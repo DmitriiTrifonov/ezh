@@ -28,7 +28,7 @@ var quickHelp = []paletteItem{
 	{label: "/ n N", detail: "search and repeat"},
 	{label: "gg / G", detail: "file start / end"},
 	{label: "Ctrl-w h l / c", detail: "switch / close vertical split"},
-	{label: ":tabnew :tabnext :tabclose", detail: "tabs"},
+	{label: "gt gT / :tabnew :tabclose", detail: "next / previous, open / close tab"},
 	{label: "Space e", detail: "project tree"},
 	{label: "Space Space / Space a", detail: "Search Everywhere / Find Action"},
 	{label: "Ctrl-Space / Tab", detail: "complete / accept"},
@@ -169,6 +169,7 @@ selection-based core; the select keymap uses the same motions and operators.
 ## Project and tabs
 ------------------
   :tabnew [file]     open a file in a new tab
+  gt / gT            next / previous tab
   :tabnext/:tabprev  cycle tabs
   :tabclose          close the active tab
   :vsplit [file]     open a vertical split
@@ -201,16 +202,19 @@ Diagnostics appear as gutter markers, underlines and an E/W counter.
   :agent list/show/close <id>
   :agent tile left|right|top|bottom
   :agent resize <cells>, :agent hide, :agent focus
+  :agent full           expand the focused panel to the whole screen
   Space i               focus/cycle agent panels or open the list
   F10                   return to the editor, panel stays visible
-  Ctrl-q i/a/d          cycle / hide panel / detach client
+  Ctrl-q i/a/f/d        cycle / hide / full screen / detach client
 
 ` + agentHelpText() + `
 ## Mouse
 -------
 Click puts the cursor, drag selects, double/triple click selects a word or
-line, the wheel scrolls under the pointer. Right-click opens the context menu,
-split borders resize by dragging. Shift+drag gives the mouse to the terminal.
+line, the wheel scrolls under the pointer. In an agent panel that enables
+mouse reporting the wheel goes to the agent app instead, so full-screen TUIs
+scroll their own transcript. Right-click opens the context menu, split borders
+resize by dragging. Shift+drag gives the mouse to the terminal.
 
 ## Commands
 ----------
