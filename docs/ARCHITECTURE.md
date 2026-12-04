@@ -1,7 +1,7 @@
 # ezh — TUI IDE: описание проекта и архитектура
 
 > Название: **ezh** (ёж: тихо шуршит в фоне, как агенты в отключённой сессии). Бинарь `ezh`, папка `~/.ezh`. Лицензия Apache-2.0.
-> Статус: M0–M3 реализованы. Встроенного дефолтного агента нет, но пользователь может настроить свой; явная команда имеет приоритет. Claude IDE — opt-in. Язык — Go (см. раздел 2).
+> Статус: M0–M4 реализованы. Встроенного дефолтного агента нет, но пользователь может настроить свой; явная команда имеет приоритет. Claude IDE — opt-in. LSP-серверы запускаются по требованию и не вшиты в бинарь. Язык — Go (см. раздел 2).
 
 ## 1. Цели
 
@@ -103,9 +103,9 @@ internal/
 
 ### 4.1 Способы подключения
 
-0. **IDE-протокол Claude Code (M2, opt-in).** `internal/agent/ide.go` поднимает WebSocket MCP-сервер (subprotocol `mcp`) только на `127.0.0.1` со случайным 128-битным токеном в заголовке `x-claude-code-ide-authorization`. Lock-файл пишется атомарно в `$CLAUDE_CONFIG_DIR/ide/` или `~/.claude/ide/`. Реализованы `openFile`, `openDiff`, текущее/последнее выделение и `selection_changed`, открытые редакторы, workspace, dirty/save, `close_tab` и `closeAllDiffTabs`. `getDiagnostics` пока возвращает пустой список до M4. Позиции выделения 0-based, колонка — UTF-8 byte offset, конец exclusive. Агенту передаются `ENABLE_IDE_INTEGRATION=true` и `CLAUDE_CODE_SSE_PORT`. Этот bridge нужен только для Claude и по умолчанию выключен.
+0. **IDE-протокол Claude Code (M2, opt-in).** `internal/agent/ide.go` поднимает WebSocket MCP-сервер (subprotocol `mcp`) только на `127.0.0.1` со случайным 128-битным токеном в заголовке `x-claude-code-ide-authorization`. Lock-файл пишется атомарно в `$CLAUDE_CONFIG_DIR/ide/` или `~/.claude/ide/`. Реализованы `openFile`, `openDiff`, текущее/последнее выделение и `selection_changed`, открытые редакторы, workspace, dirty/save, `close_tab`, `closeAllDiffTabs` и `getDiagnostics` (диагностики текущего LSP, сгруппированные по URI). Позиции выделения 0-based, колонка — UTF-8 byte offset, конец exclusive. Агенту передаются `ENABLE_IDE_INTEGRATION=true` и `CLAUDE_CODE_SSE_PORT`. Этот bridge нужен только для Claude и по умолчанию выключен.
 
-1. **IDE как MCP-сервер.** `ezh mcp --session myproj` — stdio-мост к сокету сессии на официальном Go SDK для любого MCP-совместимого агента. В M2 доступны инструменты `session_info`, `buffer_list`, `buffer_read`, `buffer_edit`, `buffer_save`, `ui_reveal`. `ezh mcp config --session myproj` печатает сниппет, но не меняет конфиг агента. Например, его можно добавить в `~/.kimi-code/mcp.json` или `$KIMI_CODE_HOME/mcp.json`; Kimi подключает новые серверы при создании сессии.
+1. **IDE как MCP-сервер.** `ezh mcp --session myproj` — stdio-мост к сокету сессии на официальном Go SDK для любого MCP-совместимого агента. Доступны инструменты `session_info`, `buffer_list`, `buffer_read`, `buffer_edit`, `buffer_save`, `ui_reveal`, `diagnostics_get`, `lsp_hover`, `lsp_definition`, `lsp_references`, `lsp_rename`, `lsp_code_actions` и `lsp_apply_code_action`. `ezh mcp config --session myproj` печатает сниппет, но не меняет конфиг агента. Например, его можно добавить в `~/.kimi-code/mcp.json` или `$KIMI_CODE_HOME/mcp.json`; Kimi подключает новые серверы при создании сессии.
 2. **IDE как ACP-клиент** (M6): IDE сама запускает агента, показывает чат в tool window, стримит его план и диффы и спрашивает разрешения на действия. Например, Kimi Code CLI предоставляет для этого `kimi acp`.
 3. **Любой агент в PTY-панели (M2, тайлинг в M3).** `ezh agent run [--session s] [--no-attach] -- <command> [args...]` запускает явно указанную команду, будь то `kimi`, `opencode`, `pi`, `claude`, `codex` или другой CLI; из самого редактора то же делают `:agent [run] [--] <command>`, `:agent list`, `:agent show <id>` и `:agent close <id>`. Встроенного дефолта нет, но `[agents] default = ["command", "args..."]` задаёт команду для `ezh agent run` и `:agent run` без аргументов; явная команда всегда имеет приоритет. `internal/term` использует `creack/pty` и `vt10x`; ядро получает только неизменяемые снимки экрана. Панель принадлежит серверу и продолжает работать после detach, лог пишется в `state/agents/`, окружение содержит `EZH_SESSION`. `F10` возвращает фокус редактору, оставляя панели видимыми; `Ctrl-q a` скрывает сфокусированную панель, `Ctrl-q i` переключает видимые панели, `Ctrl-q d` отключает клиента. `Space i` из редактора фокусирует или циклит видимые панели, а при их отсутствии открывает список агентов. Клиент нормализует Ctrl+буквы и команды `a`/`d`/`i`, набранные в русской раскладке. Когда процесс завершается, фокус возвращается редактору, код выхода пишется в строку сообщений, а финальный экран остаётся в видимой панели; клиент `ezh agent run` отключается обратно в shell, а `ezh agent show` может снова показать финальный экран. `ezh agent list/show/close` управляют процессами, а `ezh ls` показывает число работающих агентов.
 
@@ -174,11 +174,12 @@ deny  = ["git.push", "git.commit"]
   Motions, text objects, операторы, регистры и undo общие, а раскладки — это только таблицы клавиш и немного логики режима ожидания. Тесты прогоняются для обеих раскладок на одном наборе сценариев («начальный текст + клавиши → ожидаемый текст»). IDE-слой (`Space`-лидер) и мышь в обеих раскладках одинаковые.
 - **Vim-слой:** режимы Normal / Insert / Visual / Visual-Line / Visual-Block / Command / Replace, операторы и motions, `.`, макросы, регистры, марки, `:s`, `:g`, мультикурсоры (`Ctrl-n` как в vim-visual-multi).
 - **IDEA-слой** (лидер — `Space`):
-  - `Space Space` — Search Everywhere: в M3 нечёткий поиск по файлам проекта и действиям; символы и настройки добавятся вместе с LSP и расширением палитры. Двойной Shift в терминале надёжно не ловится, поэтому вместо него `Space Space`;
+  - `Space Space` — Search Everywhere: в M3 нечёткий поиск по файлам проекта и действиям; символы и настройки добавятся вместе с расширением палитры (M4 использует LSP для definition/references, а не для индекса символов). Двойной Shift в терминале надёжно не ловится, поэтому вместо него `Space Space`;
   - `Space a` — Find Action (палитра доступных команд);
-  - `Space r` — меню рефакторингов (rename, extract, inline через LSP code actions, M4);
+  - `Space d` — Go to Definition, `Space r` — Find References, `K` — hover, `Space n` — rename, `Space c` — code actions (`Alt-Enter`), `Space f` — format, `Space p` — problems;
   - `Space g` — git-меню (M5), `Space e` — дерево проекта (M3), `Space t` — терминал, `Space i` — фокус на агентах или их список (M3);
-  - `Alt-Enter` — quick fix (code actions под курсором, M4), как в IDEA.
+  - `F1` или `Space ?` — компактная quick reference поверх редактора (фильтр по описанию, `Enter`/`Esc` закрывает); `:help [topic]` открывает полный help-буфер в scratch-вкладке, закрывается `:q`;
+  - `Alt-Enter` — quick fix (code actions под курсором), как в IDEA.
 - **Клавиатура:** kitty keyboard protocol, где он доступен (различает `Ctrl-i` и `Tab`, ловит `Ctrl-Shift-…`), с откатом на legacy-режим.
 
 ## 6. Мышь
@@ -200,7 +201,7 @@ deny  = ["git.push", "git.commit"]
 
 `:set mouse=off` или `Shift`+drag — отдать мышь терминалу для нативного выделения текста.
 
-В M3 реализованы клик, drag, двойной и тройной клик, колесо, вкладки, дерево проекта, палитры, контекстное меню с текущими действиями редактора и изменение размеров сплитов мышью. Команды LSP и git в контекстном меню появятся в M4/M5. Колесо, как в IDE, не двигает курсор: следующая клавиша возвращает экран к нему. Клик в режиме вставки только переносит точку вставки и не выходит из режима. Отключить захват мыши: `[editor] mouse = false`.
+В M3 реализованы клик, drag, двойной и тройной клик, колесо, вкладки, дерево проекта, палитры, контекстное меню и изменение размеров сплитов мышью. В M4 контекстное меню получило definition, references, code actions, rename, format и problems. Команды git появятся в M5. Колесо, как в IDE, не двигает курсор: следующая клавиша возвращает экран к нему. Клик в режиме вставки только переносит точку вставки и не выходит из режима. Отключить захват мыши: `[editor] mouse = false`.
 
 ## 7. Раскладка UI (в духе IDEA)
 
@@ -224,11 +225,14 @@ deny  = ["git.push", "git.commit"]
 
 ## 8. LSP
 
-- Секция `[languages]` в `config.toml`: язык → расширения, корневые маркеры (`Cargo.toml`, `go.mod`), команда сервера, настройки. Встроенные дефолты для популярных языков.
-- Один процесс сервера на пару «язык × корень workspace», ленивый старт при открытии первого файла.
-- Возможности по приоритету: diagnostics → completion → hover/signature → goto/references → rename/code actions → formatting → inlay hints → semantic tokens → call hierarchy.
-- Необязательная команда `ezh lsp install <name>`: скачивает сервер в `~/.ezh/lsp/` и не ставит ничего глобально.
-- Ответы LSP доступны агентам через тот же API (раздел 4.2).
+- Секция `[languages]` в `config.toml`: язык → `extensions`, `root_markers`, `command`, `language_id`, `settings`. Пользователь может переопределить только команду — остальные поля наследуются из встроенных дефолтов. Встроенные языки: `go` (gopls), `rust` (rust-analyzer), `python` (pyright-langserver), `javascript`/`typescript`/`tsx` (typescript-language-server), `json` (vscode-json-language-server), `c`/`cpp` (clangd), `lua` (lua-language-server). Путь `$EZH_HOME/lsp/bin` проверяется раньше `PATH`.
+- Один процесс сервера на пару «язык × корень workspace», ленивый старт при открытии первого файла. Корень ищется по маркерам (`go.mod`, `Cargo.toml`, `package.json`, `.git`, …) вверх от файла.
+- В M4 реализованы диагностика (gutter-маркеры, подчёркивание, счётчик `E/W` в статусе, палитра `:problems`), completion (`Ctrl-Space`/`Ctrl-X` в insert, `Tab` принимает), hover (`K`/`:hover`), definition (`Space d`/`:definition`), references (`Space r`/`:references`), rename (`Space n`/`:rename <new>`), code actions (`Space c`/`Alt-Enter`/`:codeaction`) и форматирование (`Space f`/`:format`). `Space p` открывает список проблем.
+- Диагностика отдаётся агентам через `lsp.diagnostics` и событие `diagnostics.changed`; definition/references/hover/rename/code actions доступны через `lsp.*` Core API и MCP-инструменты `diagnostics_get`, `lsp_hover`, `lsp_definition`, `lsp_references`, `lsp_rename`, `lsp_code_actions`, `lsp_apply_code_action`.
+- Правки форматирования, rename и code actions применяются к открытым буферам одной undo-группой; закрытые файлы обновляются атомарной заменой на диске. Если версия буфера изменилась за время запроса, правка отклоняется.
+- Позиции LSP (UTF-16) переводятся в байтовые смещения и обратно; протокол — `Content-Length`-фрейминг JSON-RPC 2.0 поверх stdio. Изменения документа отправляются одним инкрементальным диапазоном.
+- `ezh lsp install <name>` ставит сервер в `$EZH_HOME/lsp`: `gopls` через `go install`, npm-серверы через `npm --prefix`, `rust-analyzer` скачивается с GitHub Releases. Кэш и `TMPDIR` тоже находятся внутри `EZH_HOME`; глобальные установки не используются. `ezh lsp status` печатает настроенные команды.
+- Следующие этапы: symbols/workspace symbols, signature help, inlay hints, semantic tokens, call hierarchy, background/incremental parsing of larger files.
 
 ## 9. Git
 
@@ -317,6 +321,21 @@ scroll_off = 3
 
 `ezh grammar fetch <lang>` поддерживает `go`, `rust`, `python`, `javascript`, `typescript`, `tsx`, `json`, `c`, `cpp` и `lua`. Для команды нужны `git` и C-компилятор `cc`: исходники клонируются в `cache/grammars/<lang>`, временные файлы компилятора направляются в `cache/tmp`, а `<lang>.dylib` (macOS) или `<lang>.so` (Linux) и `<lang>.scm` атомарно устанавливаются в `grammars/`. Грамматика загружается при создании `syntax.Document`; при её отсутствии или ошибке загрузки используется regex fallback. Динамическая загрузка доступна в CGO-сборке, а `-tags notreesitter` или `CGO_ENABLED=0` оставляет только чистый Go backend.
 
+Языковые серверы настраиваются в `[languages.<name>]`. Переопределять можно любое поле; недостающие берутся из встроенного дефолта:
+
+```toml
+[languages.go]
+command = ["gopls"]
+
+[languages.zig]
+extensions = [".zig"]
+root_markers = ["build.zig"]
+command = ["zls"]
+language_id = "zig"
+```
+
+`ezh lsp install gopls|rust-analyzer|pyright|typescript-language-server|vscode-json-language-server` кладёт сервер в `lsp/bin` и использует только `$EZH_HOME`: `GOBIN`, `GOPATH`, `GOMODCACHE`, npm-префикс и `TMPDIR` направлены внутрь дома. `clangd` и `lua-language-server` берутся из `PATH` или задаются явной командой. `ezh lsp status` показывает итоговые команды для каждого языка.
+
 Аварийное завершение: терминал восстанавливается, несохранённый текст пишется в `state/recover/`, журнал — в `logs/crash-*.log`. Сохранение файла — через временный файл рядом с ним и `rename` (права сохраняются, симлинк остаётся симлинком); это единственная запись вне `EZH_HOME`, и она касается только редактируемого файла.
 
 Правила:
@@ -343,6 +362,7 @@ ezh agent run [--session s] [--no-attach] -- <command> [args...]
 ezh agent list|show|close [--session s] [id]
 ezh plugin add|rm|update|sync|list
 ezh grammar fetch <lang>
+ezh lsp status
 ezh lsp install <name>
 ezh where                  # все пути, которые использует редактор
 ezh doctor                 # проверка окружения и посторонних файлов
@@ -358,6 +378,7 @@ ezh mcp config             # напечатать MCP-сниппет для аг
 - **Detach:** `Ctrl-q d` или `:detach` отключают только текущий TUI-клиент; сервер продолжает работать. `:q` останавливает сессию (с обычной проверкой несохранённых правок).
 - **Агенты и ревью:** `AgentHub` запускает PTY вне core-горутины, а в ядро отправляет только копии `term.Frame`. Claude bridge — отдельный Core API клиент. Операции над одним ревью сериализованы: принятие, отклонение, закрытие вкладки и disconnect не могут завершить `openDiff` дважды; disconnect закрывает только diff этого WebSocket-клиента.
 - **Подсистемы** (LSP, git, term, task, plugin, agent) работают в своих горутинах и общаются с ядром через каналы. Для фоновых операций используются **неизменяемые снимки** буфера.
+- **LSP:** менеджер держит один процесс на язык × корень. Ядро после каждого изменения версии буфера отправляет только изменённый текст в очередь менеджера; запросы (`completion`, `hover`, `definition`, …) выполняются в отдельной горутине и возвращаются в ядро сообщением. Диагностики приходят нотификацией сервера, кэшируются и рассылаются подписчикам `diagnostics.changed`.
 - **Подсветка:** `syntax.Document` выбирает tree-sitter при наличии рабочей динамической грамматики и regex backend иначе. В M3 разбор полный и синхронный: он выполняется в core-горутине при смене версии буфера, а не в фоне, но и не в цикле отрисовки. Spans кешируются по строкам; `Document.Line` только читает готовый кеш и не выделяет память на повторном чтении. Фоновый или инкрементальный разбор — отдельная будущая оптимизация, а не текущее поведение.
 - **Отмена:** у каждого запроса есть `context.Context`. Новый ввод отменяет устаревшие запросы completion и hover, а отключение агента отменяет всё, что он запустил.
 - **Сборщик мусора:** в цикле отрисовки буферы ячеек переиспользуются (без аллокаций на кадр); `GOMEMLIMIT` задаётся из конфига; цель — паузы не больше 1 мс.
@@ -375,7 +396,7 @@ ezh mcp config             # напечатать MCP-сниппет для аг
 | **M1** Клиент–сервер | ✅ Unix-сокет и JSON-RPC 2.0 с версией протокола; ✅ attach/detach (`Ctrl-q d`, `:detach`), несколько клиентов; ✅ `ezh ls`, `attach`, `kill`, `serve --headless`, `doctor`, `clean`; ✅ базовый Core API (`buffer.list/read/edit/save`, `ui.reveal`, `events.subscribe`, события `buffer.changed`/`buffer.saved`); ✅ файл на диске сторожит сервер | Закрыл терминал, открыл — всё на месте |
 | **M2** Агенты | ✅ stdio `ezh mcp` для MCP-совместимых агентов; ✅ серверные PTY-панели для любой команды, с необязательным `agents.default` и приоритетом явно указанной команды; ✅ opt-in Claude IDE WebSocket с авторизацией, lock-файлом, выделением, dirty/save и блокирующим `openDiff` с `y`/`n` и отдельной agent undo-группой. Unix/WebSocket/PTY покрыты интеграционными и race-тестами | **Бутстрап:** ezh разрабатывается в ezh вместе с агентом, которого выбрал пользователь |
 | **M3** IDE-оболочка | ✅ дерево проекта, вкладки и вертикальные сплиты с мышью; ✅ Search Everywhere, Find Action, контекстное меню и настройка номеров строк; ✅ tree-sitter highlighting с динамическими грамматиками, `grammar fetch` и regex fallback; ✅ тайлинг нескольких PTY-агентов с четырёх сторон редактора, изменением размеров и независимым переключением фокуса | Навигация по проекту и работа с агентом без переключения всего экрана |
-| **M4** LSP | Diagnostics (сразу отдаются агентам), completion, goto, rename, code actions | Комфортная работа на Go/TS/Rust |
+| **M4** LSP | ✅ клиент LSP поверх stdio с `Content-Length`; ✅ `[languages]` с дефолтами и переопределением, ленивый процесс на язык × корень, инкрементальная синхронизация; ✅ diagnostics в gutter/статусе/`:problems` и события `diagnostics.changed`; ✅ completion, hover, definition, references, rename, code actions и formatting в редакторе; ✅ `lsp.*` в Core API и MCP, `ezh lsp install` и `ezh lsp status`; ✅ интеграционные тесты с фейковым сервером и опциональный тест с настоящим gopls | Комфортная работа на Go/TS/Rust |
 | **M5** Git | Gutter, hunks, commit-окно, blame, log | Ежедневная работа с git без выхода |
 | **M6** Агенты II | Политики прав, changeset-ревью для любых MCP-агентов, ACP-клиент с чат-окном, worktree-изоляция, уведомления, очередь вопросов, TaskRunner и структурированный журнал действий (PTY, `EZH_SESSION` и статусы уже есть в M2) | Несколько агентов параллельно в разных worktree |
 | **M7** Плагины | Установка из git, lock, Lua API, process-плагины | Сторонний плагин ставится одной командой |

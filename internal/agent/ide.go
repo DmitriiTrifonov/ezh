@@ -334,7 +334,35 @@ func (c *ideClient) invoke(name string, args json.RawMessage) (any, *ideError) {
 			"folders": []map[string]any{{"name": filepath.Base(c.server.dir), "path": c.server.dir, "uri": (&url.URL{Scheme: "file", Path: c.server.dir}).String()}},
 		})
 	case "getDiagnostics":
-		return text([]any{})
+		var in struct {
+			URI string `json:"uri"`
+		}
+		_ = json.Unmarshal(args, &in)
+		path := ""
+		if in.URI != "" {
+			if u, err := url.Parse(in.URI); err == nil && u.Scheme == "file" {
+				path = filepath.FromSlash(u.Path)
+			}
+		}
+		var result proto.LSPDiagnosticsResult
+		if err := coreCall(proto.MethodLSPDiagnostics, proto.LSPDiagnosticsParams{Path: path}, &result); err != nil {
+			return nil, err
+		}
+		byURI := make(map[string][]map[string]any)
+		for _, d := range result.Diagnostics {
+			uri := (&url.URL{Scheme: "file", Path: d.Path}).String()
+			byURI[uri] = append(byURI[uri], map[string]any{
+				"range": map[string]any{
+					"start": map[string]int{"line": d.Line - 1, "character": d.Col - 1},
+					"end":   map[string]int{"line": d.EndLine - 1, "character": d.EndCol - 1},
+				},
+				"severity": d.Severity,
+				"message":  d.Message,
+				"source":   d.Source,
+				"code":     d.Code,
+			})
+		}
+		return text(byURI)
 	case "checkDocumentDirty":
 		var in proto.BufferReadParams
 		if err := json.Unmarshal(args, &in); err != nil || in.Path == "" {

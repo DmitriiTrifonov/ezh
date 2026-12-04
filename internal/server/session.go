@@ -16,6 +16,7 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/agent"
 	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
+	"github.com/DmitriiTrifonov/ezh/internal/lsp"
 	"github.com/DmitriiTrifonov/ezh/internal/proto"
 	"github.com/DmitriiTrifonov/ezh/internal/syntax"
 )
@@ -26,11 +27,12 @@ const debounce = 40 * time.Millisecond
 
 // Options configure a session.
 type Options struct {
-	Paths  config.Paths
-	Name   string // session name, see NameForDir
-	Path   string // file to open, "" for a scratch buffer
-	Editor config.Editor
-	Agents config.Agents
+	Paths     config.Paths
+	Name      string // session name, see NameForDir
+	Path      string // file to open, "" for a scratch buffer
+	Editor    config.Editor
+	Agents    config.Agents
+	Languages map[string]config.Language
 }
 
 // Session owns one editor state and serves it to clients.
@@ -44,6 +46,17 @@ type Session struct {
 	w         *fileWatcher
 	agents    *agent.Hub
 	agentReqs chan core.AgentRequest
+
+	lsp            *lsp.Manager
+	lspQueue       *lspQueue
+	lspReqs        chan core.LSPRequest
+	lspVersions    map[string]uint64
+	lspActionsMu   sync.Mutex
+	lspActions     []lsp.CodeAction
+	lspActionPath  string
+	lspStatusLang  string
+	lspStatusText  string
+	lspStatusDiags int
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -67,6 +80,7 @@ type Session struct {
 	clientsW sync.WaitGroup // per-connection goroutines
 	ideWg    sync.WaitGroup
 	agentWg  sync.WaitGroup // the :agent worker
+	lspWg    sync.WaitGroup // the language-server worker
 	idePort  atomic.Int64
 }
 
@@ -81,6 +95,9 @@ func New(opt Options) (*Session, error) {
 	if err := ValidName(opt.Name); err != nil {
 		return nil, err
 	}
+	if len(opt.Languages) == 0 {
+		opt.Languages = config.DefaultLanguages()
+	}
 	syntax.SetGrammarDir(opt.Paths.Grammars)
 	c, err := core.New(opt.Editor, opt.Path)
 	if err != nil {
@@ -88,22 +105,31 @@ func New(opt Options) (*Session, error) {
 	}
 	w, _ := newWatcher()
 	s := &Session{
-		opts:      opt,
-		core:      c,
-		w:         w,
-		agents:    agent.NewHub(filepath.Join(opt.Paths.State, "agents")),
-		agentReqs: make(chan core.AgentRequest, 8),
-		reviews:   make(map[string]*reviewProposal),
-		calls:     make(chan call),
-		quit:      make(chan struct{}),
-		acceptErr: make(chan error, 1),
-		clients:   make(map[*clientConn]struct{}),
+		opts:        opt,
+		core:        c,
+		w:           w,
+		agents:      agent.NewHub(filepath.Join(opt.Paths.State, "agents")),
+		agentReqs:   make(chan core.AgentRequest, 8),
+		lspQueue:    newLSPQueue(),
+		lspReqs:     make(chan core.LSPRequest, 16),
+		lspVersions: make(map[string]uint64),
+		reviews:     make(map[string]*reviewProposal),
+		calls:       make(chan call),
+		quit:        make(chan struct{}),
+		acceptErr:   make(chan error, 1),
+		clients:     make(map[*clientConn]struct{}),
 	}
 	if dir, err := os.Getwd(); err == nil {
 		s.dir = dir
 	} else {
 		s.dir = filepath.Dir(opt.Path)
 	}
+	s.lsp = lsp.NewManager(lsp.ManagerOptions{
+		Languages: opt.Languages, InstallDir: opt.Paths.LSP, Dir: s.dir,
+		OnDiagnostics: s.lspDiagnostics,
+		OnStatus:      s.lspStatus,
+		OnLog:         s.lspLog,
+	})
 	s.sock, err = listen(opt.Paths, opt.Name)
 	if err != nil {
 		w.close()
@@ -119,13 +145,20 @@ func New(opt Options) (*Session, error) {
 // out; a panic keeps the unsaved buffer under state/recover.
 func (s *Session) Serve(ctx context.Context) (err error) {
 	s.ctx, s.cancel = context.WithCancel(ctx)
+	if s.lsp != nil {
+		s.lsp.SetContext(s.ctx)
+	}
 	defer func() {
 		s.cancel()
 		s.stop(nil)
 		s.agentWg.Wait()
 		s.ideWg.Wait()
+		s.lspWg.Wait()
 		s.CloseAllReviews()
 		s.agents.Close()
+		if s.lsp != nil {
+			s.lsp.CloseAll()
+		}
 		_ = s.ln.Close()
 		s.wg.Wait()
 		s.closeClients()
@@ -150,6 +183,13 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 		defer s.agentWg.Done()
 		s.serveAgentRequests()
 	}()
+	s.lspWg.Add(1)
+	go func() {
+		defer s.lspWg.Done()
+		s.serveLSP()
+	}()
+	s.collectLSP(s.core)
+	s.updateLSPStatus(s.core)
 	s.loop()
 	return s.err
 }
@@ -280,6 +320,8 @@ func (s *Session) loop() {
 			return
 		case c := <-s.calls:
 			c.fn(s.core)
+			s.collectLSP(s.core)
+			s.collectSavedLSP(s.core)
 			if req, ok := s.core.TakeAgentRequest(); ok {
 				select {
 				case s.agentReqs <- req:
@@ -287,6 +329,14 @@ func (s *Session) loop() {
 					s.core.Warn("too many :agent commands; try again")
 				}
 			}
+			if req, ok := s.core.TakeLSPRequest(); ok {
+				select {
+				case s.lspReqs <- req:
+				default:
+					s.core.Warn("too many language-server requests; try again")
+				}
+			}
+			s.updateLSPStatus(s.core)
 			s.broadcastSelection(s.core)
 			s.syncWatch()
 			if s.core.Quit() {
@@ -320,6 +370,8 @@ func (s *Session) loop() {
 				s.core.DiskChangedPath(path)
 				delete(pending, path)
 			}
+			s.collectLSP(s.core)
+			s.updateLSPStatus(s.core)
 			s.renderClients()
 		case err := <-s.acceptErr:
 			s.stop(err)

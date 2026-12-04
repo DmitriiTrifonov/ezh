@@ -95,6 +95,10 @@ func run(scr tcell.Screen, c *core.Core, opt Options) error {
 		if _, ok := c.TakeAgentRequest(); ok {
 			c.Warn(":agent works only in a server session")
 		}
+		if _, ok := c.TakeLSPRequest(); ok {
+			c.Warn("language servers work only in a server session")
+		}
+		_ = c.TakeSavedPaths()
 		w.setAll(c.WatchPaths())
 	}
 	if c.Detach() {
@@ -252,7 +256,7 @@ var named = map[tcell.Key]string{
 	tcell.KeyDelete: "<Del>", tcell.KeyInsert: "<Insert>",
 	tcell.KeyLeft: "<Left>", tcell.KeyRight: "<Right>", tcell.KeyUp: "<Up>", tcell.KeyDown: "<Down>",
 	tcell.KeyHome: "<Home>", tcell.KeyEnd: "<End>", tcell.KeyPgUp: "<PgUp>", tcell.KeyPgDn: "<PgDn>",
-	tcell.KeyF10: "<F10>",
+	tcell.KeyF10: "<F10>", tcell.KeyCtrlSpace: "<C-Space>", tcell.KeyF1: "<F1>",
 }
 
 // keyName converts a tcell key to the keymaps' notation, "" for keys ezh
@@ -266,6 +270,9 @@ func keyName(ev *tcell.EventKey) string {
 		case tcell.KeyPgDn:
 			return "<S-PgDn>"
 		}
+	}
+	if mod&tcell.ModAlt != 0 && k == tcell.KeyEnter {
+		return "<A-CR>"
 	}
 	if n, ok := named[k]; ok {
 		return n

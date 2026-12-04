@@ -20,6 +20,9 @@ type BufferInfo struct {
 	Version uint64
 }
 
+// TabWidth is the configured display width of a tab.
+func (c *Core) TabWidth() int { return c.cfg.TabWidth }
+
 // BufferInfo returns the active document's identity and version.
 func (c *Core) BufferInfo() BufferInfo { return bufferInfo(c.doc) }
 

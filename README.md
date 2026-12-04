@@ -2,14 +2,15 @@
 
 A terminal IDE that combines vim keys with IntelliJ IDEA tooling and is built for AI agents.
 
-> Early stage: the multi-file IDE shell, detachable server sessions, tree-sitter highlighting, MCP and tiled agent terminals are implemented. LSP and git integration are still ahead.
+> Early stage: the multi-file IDE shell, detachable server sessions, tree-sitter highlighting, language servers, MCP and tiled agent terminals are implemented. Git integration is still ahead.
 
 - **vim + select.** Modal editing on one selection-based core, with mouse support and external-file reloads for every open buffer.
 - **Project navigation.** Open files in tabs or vertical splits, browse the project tree, and use Search Everywhere, Find Action and right-click menus.
 - **Tree-sitter highlighting.** Dynamically loaded grammars support multiline constructs; a cached regex highlighter remains the fallback when a grammar is unavailable or CGO is disabled.
+- **Language servers.** Lazy LSP processes per language and workspace root provide diagnostics, completion, hover, definition, references, rename, code actions and formatting. Servers are configured in `[languages]`; `ezh lsp install` keeps them under `$EZH_HOME`.
 - **Detach and keep working.** The session runs as a server and the TUI is only a client. Agents and unsaved buffers survive detach.
 - **Any agent CLI.** `:agent run -- <command>` in the editor (or `ezh agent run -- <command>` from a shell) starts exactly the command supplied by the user. An optional default can be configured; an explicit command always overrides it. Kimi Code, OpenCode, Pi, Claude and other CLIs run in server-owned PTY panels.
-- **Editor access for agents.** `ezh mcp` exposes versioned buffer reads, edits and saves to MCP-compatible agents over stdio. An optional Claude IDE WebSocket bridge provides selections and blocking diff review: `y` accepts and saves, `n` rejects.
+- **Editor access for agents.** `ezh mcp` exposes versioned buffer reads, edits and saves, diagnostics and LSP queries to MCP-compatible agents over stdio. An optional Claude IDE WebSocket bridge provides selections and blocking diff review: `y` accepts and saves, `n` rejects.
 - **Small and tidy.** One Go binary for macOS and Linux. State lives in `~/.ezh` (or `$EZH_HOME`). Claude's temporary IDE discovery lock is created only when its bridge is explicitly enabled.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (in Russian) for the design and roadmap.
@@ -39,9 +40,37 @@ The command line accepts one initial file; open more inside the session:
 :vsplit [file]       :only          :wincmd h|l|w|c
 :project             :search        :actions
 :set number          :set nonumber
+:help [topic]        # full manual; F1 / Space ? open a quick reference
 ```
 
-`Space e` toggles the project tree, `Space Space` opens Search Everywhere, and `Space a` opens Find Action. `Ctrl-w h/l/w/c` switches or closes editor splits. Tabs, the tree, palettes and split borders also work with the mouse; right-click opens a context menu.
+`Space e` toggles the project tree, `Space Space` opens Search Everywhere, and `Space a` opens Find Action. `Ctrl-w h/l/w/c` switches or closes editor splits. Tabs, the tree, palettes and split borders also work with the mouse; right-click opens a context menu. `F1` or `Space ?` opens a filterable quick reference, and `:help [topic]` opens the full manual in a scratch tab (`:q` closes it).
+
+## Language servers
+
+LSP starts lazily when a buffer of a known language opens; nothing runs until then. Built-in defaults cover Go, Rust, Python, JavaScript/TypeScript/TSX, JSON, C/C++ and Lua. Override a command or add a language in `~/.ezh/config/config.toml`:
+
+```toml
+[languages.go]
+command = ["gopls"]
+
+[languages.zig]
+extensions = [".zig"]
+root_markers = ["build.zig"]
+command = ["zls"]
+language_id = "zig"
+```
+
+Install a server under `$EZH_HOME/lsp` (nothing is installed globally):
+
+```sh
+bin/ezh lsp install gopls
+bin/ezh lsp install rust-analyzer
+bin/ezh lsp status
+```
+
+Supported install names include `gopls`, `rust-analyzer`, `pyright`, `typescript-language-server` and `vscode-json-language-server`; each installs into `$EZH_HOME/lsp/bin` (npm packages are symlinked there). `clangd` and `lua-language-server` are used from `PATH` or configured with an explicit command.
+
+In the editor: `Ctrl-Space` completes in insert mode (`Tab` accepts), `K` shows hover, `Space d` goes to definition, `Space r` lists references, `Space n` renames, `Space c` (or `Alt-Enter`) opens code actions, `Space f` formats, and `Space p` lists problems. Each is also a `:` command (`:hover`, `:definition`, `:references`, `:rename <new>`, `:codeaction`, `:format`, `:problems`).
 
 ## Tree-sitter grammars
 
@@ -62,6 +91,8 @@ bin/ezh mcp config --session myproj
 ```
 
 Merge the printed `mcpServers` entry into `~/.kimi-code/mcp.json` (or `$KIMI_CODE_HOME/mcp.json`). ezh never modifies Kimi's configuration. Start a new Kimi session after changing this file.
+
+The bridge exposes `session_info`, `buffer_list`/`buffer_read`/`buffer_edit`/`buffer_save`, `ui_reveal`, `diagnostics_get`, `lsp_hover`/`lsp_definition`/`lsp_references`/`lsp_rename` and `lsp_code_actions`/`lsp_apply_code_action`. LSP tools work on buffers that are open in the session; `diagnostics_get` with an empty path returns problems for every open buffer.
 
 Start and manage an agent from inside ezh:
 

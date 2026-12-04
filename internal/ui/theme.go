@@ -24,6 +24,8 @@ type Theme struct {
 	Status, StatusDim               Style
 	ModeNormal, ModeInsert, ModeSel Style
 	Message, Error                  Style
+	DiagnosticError, DiagnosticWarn Style
+	DiagnosticInfo, DiagnosticHint  Style
 	// Syntax is indexed by syntax.Kind.
 	Syntax [8]Style
 }
@@ -31,17 +33,21 @@ type Theme struct {
 // DefaultTheme returns the built-in theme.
 func DefaultTheme() Theme {
 	t := Theme{
-		Gutter:     Style{Fg: Palette(240)},
-		GutterCur:  Style{Fg: Palette(250), Attr: Bold},
-		Tilde:      Style{Fg: Palette(238)},
-		Selection:  Style{Bg: Palette(238)},
-		Cursor:     Style{Attr: Reverse},
-		Status:     Style{Fg: Palette(252), Bg: Palette(236)},
-		StatusDim:  Style{Fg: Palette(245), Bg: Palette(236)},
-		ModeNormal: Style{Fg: Palette(235), Bg: Palette(110), Attr: Bold},
-		ModeInsert: Style{Fg: Palette(235), Bg: Palette(107), Attr: Bold},
-		ModeSel:    Style{Fg: Palette(235), Bg: Palette(173), Attr: Bold},
-		Error:      Style{Fg: Palette(167), Attr: Bold},
+		Gutter:          Style{Fg: Palette(240)},
+		GutterCur:       Style{Fg: Palette(250), Attr: Bold},
+		Tilde:           Style{Fg: Palette(238)},
+		Selection:       Style{Bg: Palette(238)},
+		Cursor:          Style{Attr: Reverse},
+		Status:          Style{Fg: Palette(252), Bg: Palette(236)},
+		StatusDim:       Style{Fg: Palette(245), Bg: Palette(236)},
+		ModeNormal:      Style{Fg: Palette(235), Bg: Palette(110), Attr: Bold},
+		ModeInsert:      Style{Fg: Palette(235), Bg: Palette(107), Attr: Bold},
+		ModeSel:         Style{Fg: Palette(235), Bg: Palette(173), Attr: Bold},
+		Error:           Style{Fg: Palette(167), Attr: Bold},
+		DiagnosticError: Style{Fg: Palette(167), Attr: Underline},
+		DiagnosticWarn:  Style{Fg: Palette(173), Attr: Underline},
+		DiagnosticInfo:  Style{Fg: Palette(110), Attr: Underline},
+		DiagnosticHint:  Style{Fg: Palette(245), Attr: Underline},
 	}
 	t.Syntax = [8]Style{
 		{},                               // plain

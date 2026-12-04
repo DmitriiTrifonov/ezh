@@ -34,13 +34,17 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 	c.sels = c.doc.ed.AppendSels(c.sels[:0])
 	prim := c.sels[len(c.sels)-1]
 	cur := ui.Cursor{Shape: ui.CursorHidden}
+	showDiags := len(c.tabs) == 0 || c.doc == c.tabs[c.activeTab].doc
+	if showDiags {
+		c.ensureDiagnosticSpans()
+	}
 
 	rows := c.textRows()
 	gw := c.gutterWidth(s)
 	tab := c.cfg.TabWidth
 	lines := edit.LastLine(s) + 1
 	primLine := edit.LineOf(s, prim.Head)
-	si := 0
+	si, di := 0, 0
 	for y := 0; y < rows; y++ {
 		line := c.top + y
 		if line >= lines {
@@ -60,6 +64,11 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 				g.Set(x, y0+y, rune(b), st)
 				x++
 			}
+			if showDiags && line < len(c.lsp.lineSeverity) {
+				if sev := c.lsp.lineSeverity[line]; sev != 0 {
+					g.Set(gw-1, y0+y, '●', c.diagnosticStyle(int(sev)))
+				}
+			}
 		}
 		start := c.loadLine(s, line)
 		spans := c.doc.lang.Line(line, c.line)
@@ -71,6 +80,11 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 				si++
 			}
 			st := base
+			if showDiags {
+				if sev := c.diagnosticSeverityAt(abs, &di); sev != 0 {
+					st = c.diagnosticStyle(sev)
+				}
+			}
 			if si < len(c.sels) && c.sels[si].Lo() <= abs {
 				r := c.sels[si]
 				switch {
@@ -157,11 +171,15 @@ func (c *Core) renderStatus(g *ui.Grid, s edit.Text, prim edit.Range) {
 	x = g.Text(x, y, g.W, " ", mst)
 	x++
 
-	// Right side: [keys] sels line:col.
+	// Right side: [diagnostics] [keys] sels line:col.
 	c.num = c.num[:0]
 	if n := len(c.sels); n > 1 {
 		c.num = strconv.AppendInt(c.num, int64(n), 10)
 		c.num = append(c.num, " sels  "...)
+	}
+	if diag := c.lspDiagnosticsText(); diag != "" {
+		c.num = append(c.num, diag...)
+		c.num = append(c.num, ' ')
 	}
 	line := edit.LineOf(s, prim.Head)
 	c.num = strconv.AppendInt(c.num, int64(line+1), 10)
@@ -179,6 +197,10 @@ func (c *Core) renderStatus(g *ui.Grid, s edit.Text, prim edit.Range) {
 		}
 	} else {
 		rx = g.W
+	}
+	if c.lsp.text != "" {
+		x = g.Text(x, y, rx-1, c.lsp.text, th.StatusDim)
+		x = g.Text(x, y, rx-1, "  ", th.Status)
 	}
 
 	d := c.doc

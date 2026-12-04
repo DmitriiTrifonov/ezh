@@ -50,6 +50,7 @@ type Core struct {
 	review            reviewState
 	agentReq          *AgentRequest
 	leader            bool
+	lsp               lspState
 
 	w, h      int // screen size
 	top, left int // first visible line, first visible display column
@@ -62,6 +63,8 @@ type Core struct {
 
 	detach       bool // a client asked to detach from the session
 	detachPrefix bool // Ctrl-q was pressed, waiting for d
+
+	savedPaths []string // buffers written since the last server loop turn
 
 	pasting bool
 	paste   []rune
@@ -189,6 +192,16 @@ func (c *Core) Key(k string) {
 		}
 		// Any other key cancels the prefix and is handled normally.
 	}
+	if c.lsp.hover.active && c.hoverKey(k) {
+		return
+	}
+	if c.lsp.completion.active && c.completionKey(k) {
+		return
+	}
+	if k == "<F1>" {
+		c.openQuickHelp()
+		return
+	}
 	c.msg = ""
 	if c.inCmd {
 		c.cmdKey(k)
@@ -219,7 +232,17 @@ func (c *Core) Key(k string) {
 	}
 	if (k == " " || k == "<Space>") && c.km.Mode() == vim.Normal && !c.km.Pending() {
 		c.leader = true
-		c.info("leader: Space search · a actions · e project · i agents")
+		c.info("leader: Space search · a actions · e project · i agents · d definition · h hover · p problems")
+		return
+	}
+	if k == "<C-Space>" || k == "<C-@>" || k == "<C-x>" {
+		if c.km.Mode() == vim.Insert && !c.km.Pending() {
+			c.complete()
+			return
+		}
+	}
+	if k == "<A-CR>" && c.km.Mode() == vim.Normal && !c.km.Pending() {
+		c.codeAction()
 		return
 	}
 	if c.project.focused {
@@ -252,6 +275,10 @@ func (c *Core) Key(k string) {
 	}
 	if k == ":" && c.km.Mode() == vim.Normal && !c.km.Pending() {
 		c.inCmd, c.cmd = true, c.cmd[:0]
+		return
+	}
+	if k == "K" && c.km.Mode() == vim.Normal && !c.km.Pending() {
+		c.hover()
 		return
 	}
 	c.km.Feed(k)
@@ -480,6 +507,10 @@ func (c *Core) exec(line string) {
 	case "w", "write":
 		c.write(arg, bang)
 	case "q", "quit", "qa", "qall":
+		if c.doc != nil && c.tabs[c.activeTab].help && len(c.tabs) > 1 {
+			c.closeTab(bang)
+			return
+		}
 		if c.anyDirty() && !bang {
 			c.fail("unsaved changes: :w saves, :q! discards them")
 			return
@@ -534,8 +565,34 @@ func (c *Core) exec(line string) {
 		c.info(c.BufferSummary())
 	case "search", "everywhere":
 		c.openSearch()
+	case "help", "h":
+		if arg == "quick" || arg == "shortcuts" {
+			c.openQuickHelp()
+			return
+		}
+		c.openHelp(arg)
+	case "shortcuts", "quickhelp":
+		c.openQuickHelp()
 	case "actions", "action":
 		c.openActions()
+	case "problems":
+		c.openProblems()
+	case "hover":
+		c.hover()
+	case "definition", "goto":
+		c.definition()
+	case "references", "refs":
+		c.references()
+	case "rename":
+		c.rename(arg)
+	case "codeaction", "fix":
+		c.codeAction()
+	case "format", "fmt":
+		c.formatBuffer()
+	case "complete", "completion":
+		c.complete()
+	case "lsp":
+		c.lspCommand(arg)
 	case "project", "tree":
 		c.toggleProject()
 	case "set":
@@ -613,6 +670,7 @@ func (c *Core) write(arg string, bang bool) bool {
 		c.fail("write: " + err.Error())
 		return false
 	}
+	c.savedPaths = append(c.savedPaths, d.Path)
 	c.info(fmt.Sprintf("%q %dL, %dB written", d.short(), d.buf.Snapshot().LineCount(), n))
 	return true
 }

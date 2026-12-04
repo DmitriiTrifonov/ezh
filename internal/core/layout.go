@@ -5,8 +5,14 @@ import "github.com/DmitriiTrifonov/ezh/internal/ui"
 // Render draws a frame and any active overlay into g.
 func (c *Core) Render(g *ui.Grid) ui.Cursor {
 	cur := c.renderBase(g)
+	if c.lsp.completion.active {
+		cur = c.renderCompletion(g)
+	}
 	if c.palette.kind != 0 {
-		return c.renderPalette(g, cur)
+		cur = c.renderPalette(g, cur)
+	}
+	if c.lsp.hover.active {
+		cur = c.renderHover(g)
 	}
 	return cur
 }

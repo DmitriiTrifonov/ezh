@@ -34,7 +34,6 @@ var version = "dev"
 // planned maps not-yet-implemented subcommands to the roadmap milestone
 // (docs/ARCHITECTURE.md, section 14) that delivers them.
 var planned = map[string]string{
-	"lsp":    "M4",
 	"plugin": "M7",
 }
 
@@ -70,6 +69,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return agentCmd(args[1:], stdout, stderr)
 	case "grammar":
 		return grammarCmd(args[1:], stdout, stderr)
+	case "lsp":
+		return lspCmd(args[1:], stdout, stderr)
 	case "doctor":
 		return doctorCmd(stdout, stderr)
 	case "clean":
@@ -360,11 +361,12 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 		name = server.NameForDir(dir)
 	}
 	s, err := server.New(server.Options{
-		Paths:  p,
-		Name:   name,
-		Path:   abs,
-		Editor: cfg.Editor,
-		Agents: cfg.Agents,
+		Paths:     p,
+		Name:      name,
+		Path:      abs,
+		Editor:    cfg.Editor,
+		Agents:    cfg.Agents,
+		Languages: cfg.Languages,
 	})
 	if err != nil {
 		if errors.Is(err, server.ErrRunning) {
@@ -626,6 +628,7 @@ Usage:
   ezh agent run [...] -- cmd  run an agent inside a session
   ezh plugin add|rm|update|sync|list
   ezh grammar fetch <lang>
+  ezh lsp status              print configured language servers
   ezh lsp install <name>
   ezh where                   print every path ezh uses
   ezh doctor                  check the environment

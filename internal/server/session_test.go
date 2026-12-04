@@ -33,7 +33,8 @@ func newTestSessionWith(t *testing.T, content string, mutate func(*Options)) (Op
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	opt := Options{Paths: paths, Name: "test", Path: path, Editor: config.Default().Editor}
+	opt := Options{Paths: paths, Name: "test", Path: path, Editor: config.Default().Editor,
+		Languages: map[string]config.Language{"go": {Extensions: []string{".go"}}}}
 	if mutate != nil {
 		mutate(&opt)
 	}

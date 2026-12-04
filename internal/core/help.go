@@ -1,0 +1,266 @@
+package core
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/DmitriiTrifonov/ezh/internal/edit"
+	"github.com/DmitriiTrifonov/ezh/internal/vim"
+)
+
+// openQuickHelp shows a compact shortcut reference over the editor. F1 and
+// Space ? use it; :help opens the full help buffer.
+func (c *Core) openQuickHelp() {
+	c.palette = paletteState{kind: paletteHelp, width: 76}
+	c.palette.all = append(c.palette.all, quickHelp...)
+	c.palette.items = append(c.palette.items, c.palette.all...)
+	c.info("quick help: type to filter, Enter/Esc closes, :help for the manual")
+}
+
+var quickHelp = []paletteItem{
+	{label: "F1 / Space ?", detail: "this quick reference"},
+	{label: ":help", detail: "full manual in a scratch tab"},
+	{label: "i a o O / Esc", detail: "insert before/after/new line / back to normal"},
+	{label: "h j k l w b e", detail: "move; next/previous word"},
+	{label: "d c y p", detail: "delete / change / yank / put"},
+	{label: "v V Ctrl-v", detail: "visual, linewise and block selection"},
+	{label: "u / Ctrl-r", detail: "undo / redo"},
+	{label: "/ n N", detail: "search and repeat"},
+	{label: "gg / G", detail: "file start / end"},
+	{label: "Ctrl-w h l / c", detail: "switch / close vertical split"},
+	{label: ":tabnew :tabnext :tabclose", detail: "tabs"},
+	{label: "Space e", detail: "project tree"},
+	{label: "Space Space / Space a", detail: "Search Everywhere / Find Action"},
+	{label: "Ctrl-Space / Tab", detail: "complete / accept"},
+	{label: "K / Space d / Space r", detail: "hover / definition / references"},
+	{label: "Space n / Space c / Space f", detail: "rename / code actions / format"},
+	{label: "Space p", detail: "problems"},
+	{label: "Space i / :agent", detail: "agent panels / run an agent"},
+	{label: "Ctrl-q d / :detach", detail: "detach the client; session keeps running"},
+	{label: ":w / :q", detail: "save / quit"},
+}
+
+// openHelp opens the built-in help buffer, or jumps to a section when it is
+// already open. The buffer is an ordinary scratch tab: vim motions, search
+// and :q work, but there is no file to save.
+func (c *Core) openHelp(topic string) {
+	c.syncTab()
+	for i, t := range c.tabs {
+		if t.help {
+			c.switchTab(i)
+			c.showHelp(t, topic)
+			return
+		}
+	}
+	d, _, err := openDoc("")
+	if err != nil {
+		c.fail(err.Error())
+		return
+	}
+	d.Name = "[help]"
+	km, err := vim.New(c.cfg.Keys, d.ed)
+	if err != nil {
+		c.fail(err.Error())
+		return
+	}
+	c.syncTab()
+	previous := c.activeTab
+	c.tabs = append(c.tabs, &tabState{doc: d, km: km, help: true})
+	index := len(c.tabs) - 1
+	if c.splitValid() {
+		if previous == c.splitLeft {
+			c.splitLeft = index
+		} else if previous == c.splitRight {
+			c.splitRight = index
+		}
+	}
+	c.loadTab(index)
+	c.showHelp(c.tabs[index], topic)
+	if topic == "" {
+		c.info("help: j/k scrolls, :q closes")
+	}
+}
+
+func (c *Core) showHelp(t *tabState, topic string) {
+	if t.helpKey != c.km.Name() || t.doc.buf.Len() == 0 {
+		_ = t.doc.reload([]byte(helpText(c.km.Name())))
+		t.doc.syncSyntax()
+		t.helpKey = c.km.Name()
+	}
+	t.top, t.left = 0, 0
+	t.doc.ed.SetSels([]edit.Range{edit.Cursor(0)})
+	if topic != "" {
+		c.jumpHelp(t, topic)
+	}
+	c.follow()
+}
+
+// jumpHelp puts the cursor on the section heading for topic. Unknown topics
+// show the first lines and a message.
+func (c *Core) jumpHelp(t *tabState, topic string) {
+	section := helpSection(topic)
+	s := t.doc.ed.Text()
+	for line := 0; line <= edit.LastLine(s); line++ {
+		start, _ := s.LineStart(line)
+		end, _ := s.LineEnd(line)
+		text := strings.ToLower(string(s.Slice(start, end)))
+		if strings.HasPrefix(text, "## ") && strings.Contains(text, strings.ToLower(section)) {
+			t.doc.ed.SetSels([]edit.Range{edit.Cursor(start)})
+			t.top = max(line-1, 0)
+			return
+		}
+	}
+	c.info("no help topic " + topic + "; use :help for the contents")
+}
+
+func helpSection(topic string) string {
+	switch strings.ToLower(strings.TrimSpace(topic)) {
+	case "lsp", "language", "languages", "servers":
+		return "Language servers"
+	case "agent", "agents":
+		return "Agents"
+	case "key", "keys", "edit", "editing", "vim":
+		return "Editing"
+	case "project", "tabs", "split", "splits", "files":
+		return "Project and tabs"
+	case "mouse":
+		return "Mouse"
+	case "commands", "command":
+		return "Commands"
+	case "mcp":
+		return "Agents"
+	default:
+		return topic
+	}
+}
+
+func helpText(keymap string) string {
+	var b strings.Builder
+	b.WriteString(`ezh help
+========
+
+This is a scratch buffer: j/k scroll, Ctrl-d/Ctrl-u page, :q closes it.
+:help <topic> jumps to a section. F1 or Space ? opens a compact quick
+reference; :shortcuts does the same.
+
+## Quick reference
+----------------
+  F1 / Space ?          compact shortcut list
+  :help                 this manual
+  :help lsp|agents|keys jump to a section
+  :q                    close this buffer (or quit when it is the only one)
+
+## Editing
+---------
+Keymap: ` + keymap + ` ([editor] keys = "vim" | "select", or :keys vim|select).
+Normal, Insert, Visual, Visual-Line, Visual-Block, Replace and Command modes.
+Vim operators, motions, text objects, registers, . and :s work on one
+selection-based core; the select keymap uses the same motions and operators.
+
+  i a o O       insert before / after / new line
+  v V Ctrl-v    visual, linewise and block selection
+  d c y p       delete, change, yank, put
+  / n N         search (normal mode)
+  u Ctrl-r      undo and redo
+  gg G 0 $      file and line boundaries
+  Ctrl-w h/l    switch vertical splits
+  Ctrl-w c      close the split
+
+## Project and tabs
+------------------
+  :tabnew [file]     open a file in a new tab
+  :tabnext/:tabprev  cycle tabs
+  :tabclose          close the active tab
+  :vsplit [file]     open a vertical split
+  :only              close the split
+  Space e            toggle the project tree
+  Space Space        Search Everywhere (files and actions)
+  Space a            Find Action
+
+Tabs, the project tree, palettes and split borders work with the mouse too.
+
+## Language servers
+------------------
+Servers start lazily for the languages in [languages] and one workspace root.
+Diagnostics appear as gutter markers, underlines and an E/W counter.
+
+  Ctrl-Space / Ctrl-x   complete in insert mode, Tab accepts
+  K                     hover
+  Space d               go to definition
+  Space r               find references
+  Space n               rename (:rename <new name>)
+  Space c / Alt-Enter   code actions
+  Space f               format the document
+  Space p               list problems
+  :lsp status           show running servers
+
+` + lspConfigHelp() + `
+## Agents
+--------
+  :agent run -- <cmd>   start an agent CLI in a PTY panel
+  :agent list/show/close <id>
+  :agent tile left|right|top|bottom
+  :agent resize <cells>, :agent hide, :agent focus
+  Space i               focus/cycle agent panels or open the list
+  F10                   return to the editor, panel stays visible
+  Ctrl-q i/a/d          cycle / hide panel / detach client
+
+` + agentHelpText() + `
+## Mouse
+-------
+Click puts the cursor, drag selects, double/triple click selects a word or
+line, the wheel scrolls under the pointer. Right-click opens the context menu,
+split borders resize by dragging. Shift+drag gives the mouse to the terminal.
+
+## Commands
+----------
+`)
+	seen := make(map[string]bool, len(editorActions))
+	for _, action := range editorActions {
+		command := ":" + strings.TrimSpace(action.command)
+		if action.command == "" || seen[command] {
+			continue
+		}
+		seen[command] = true
+		fmt.Fprintf(&b, "  %-24s %s\n", command, action.detail)
+	}
+	b.WriteString(`  :w [file]                write the buffer
+  :q / :q!                 quit / discard changes
+  :e [file]                reload from disk, or edit another file
+  :buffers                 list open tabs
+  :help [topic]            this screen
+  :detach                  detach the TUI; the session keeps running
+`)
+	return b.String()
+}
+
+func lspConfigHelp() string {
+	return `Override a command or add a language in config.toml:
+
+  [languages.go]
+  command = ["gopls"]
+
+  [languages.zig]
+  extensions = [".zig"]
+  root_markers = ["build.zig"]
+  command = ["zls"]
+  language_id = "zig"
+
+Install a server under $EZH_HOME from a shell, then restart the session:
+  ezh lsp install gopls
+  ezh lsp install rust-analyzer
+  ezh lsp status
+
+`
+}
+
+func agentHelpText() string {
+	return `Configure a default command in config.toml:
+
+  [agents]
+  default = ["kimi", "--continue"]
+
+There is no built-in agent: an explicit command always wins.
+
+`
+}

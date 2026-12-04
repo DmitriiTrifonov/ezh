@@ -40,10 +40,19 @@ const (
 	MethodInputMouse = "input.mouse"
 	MethodInputPaste = "input.paste"
 
-	MethodBufferChanged    = "buffer.changed"    // server -> client event
-	MethodBufferSaved      = "buffer.saved"      // server -> client event
-	MethodSelectionChanged = "selection.changed" // server -> client event
-	MethodEditorSelection  = "editor.selection"
+	MethodBufferChanged      = "buffer.changed"    // server -> client event
+	MethodBufferSaved        = "buffer.saved"      // server -> client event
+	MethodSelectionChanged   = "selection.changed" // server -> client event
+	MethodEditorSelection    = "editor.selection"
+	MethodDiagnosticsChanged = "diagnostics.changed" // server -> client event
+
+	MethodLSPDiagnostics     = "lsp.diagnostics"
+	MethodLSPHover           = "lsp.hover"
+	MethodLSPDefinition      = "lsp.definition"
+	MethodLSPReferences      = "lsp.references"
+	MethodLSPRename          = "lsp.rename"
+	MethodLSPCodeActions     = "lsp.codeActions"
+	MethodLSPApplyCodeAction = "lsp.applyCodeAction"
 
 	MethodEventsSubscribe = "events.subscribe"
 
@@ -234,8 +243,8 @@ type KeysParams struct {
 }
 
 // SubscribeParams selects the events a connection wants. An empty list
-// leaves the subscription unchanged; known event names are buffer.changed and
-// buffer.saved.
+// leaves the subscription unchanged; known event names are buffer.changed,
+// buffer.saved and diagnostics.changed.
 type SubscribeParams struct {
 	Events []string `json:"events"`
 }
@@ -290,4 +299,107 @@ type SelectionResult struct {
 	FilePath  string        `json:"filePath"`
 	FileURL   string        `json:"fileUrl"`
 	Selection TextSelection `json:"selection"`
+}
+
+// LSPPositionParams selects a position by 1-based line and character column,
+// the same convention as ui.reveal. An empty path means the active buffer.
+type LSPPositionParams struct {
+	Path string `json:"path,omitempty"`
+	Line int    `json:"line"`
+	Col  int    `json:"col"`
+}
+
+// LSPDiagnosticsParams selects diagnostics; an empty path returns them for
+// every open buffer.
+type LSPDiagnosticsParams struct {
+	Path string `json:"path,omitempty"`
+}
+
+// LSPDiagnostic is one language-server problem with 1-based positions.
+type LSPDiagnostic struct {
+	Path     string `json:"path"`
+	Line     int    `json:"line"`
+	Col      int    `json:"col"`
+	EndLine  int    `json:"endLine"`
+	EndCol   int    `json:"endCol"`
+	Severity int    `json:"severity"` // 1 error, 2 warning, 3 information, 4 hint
+	Source   string `json:"source,omitempty"`
+	Code     string `json:"code,omitempty"`
+	Message  string `json:"message"`
+}
+
+// LSPServerInfo reports one configured language server.
+type LSPServerInfo struct {
+	Language string `json:"language"`
+	Status   string `json:"status"`
+}
+
+// LSPDiagnosticsResult is the diagnostics of one or all buffers.
+type LSPDiagnosticsResult struct {
+	Diagnostics []LSPDiagnostic `json:"diagnostics"`
+	Servers     []LSPServerInfo `json:"servers"`
+}
+
+// LSPLocation is a location in a file with 1-based positions.
+type LSPLocation struct {
+	Path    string `json:"path"`
+	Line    int    `json:"line"`
+	Col     int    `json:"col"`
+	EndLine int    `json:"endLine"`
+	EndCol  int    `json:"endCol"`
+}
+
+// LSPLocationsResult lists definitions or references.
+type LSPLocationsResult struct {
+	Locations []LSPLocation `json:"locations"`
+}
+
+// LSPHoverResult is plain-text documentation under the cursor.
+type LSPHoverResult struct {
+	Text string `json:"text"`
+}
+
+// LSPRenameParams renames the symbol at a position.
+type LSPRenameParams struct {
+	Path    string `json:"path,omitempty"`
+	Line    int    `json:"line"`
+	Col     int    `json:"col"`
+	NewName string `json:"newName"`
+}
+
+// LSPRenameResult reports what a rename changed.
+type LSPRenameResult struct {
+	Files int `json:"files"`
+	Edits int `json:"edits"`
+}
+
+// LSPCodeActionsParams asks for fixes at a position.
+type LSPCodeActionsParams struct {
+	Path string `json:"path,omitempty"`
+	Line int    `json:"line"`
+	Col  int    `json:"col"`
+}
+
+// LSPCodeAction is one fix offered by a server.
+type LSPCodeAction struct {
+	ID    int    `json:"id"`
+	Title string `json:"title"`
+	Kind  string `json:"kind,omitempty"`
+}
+
+// LSPCodeActionsResult lists fixes at a position.
+type LSPCodeActionsResult struct {
+	Actions []LSPCodeAction `json:"actions"`
+}
+
+// LSPApplyCodeActionParams applies an action returned by lsp.codeActions.
+type LSPApplyCodeActionParams struct {
+	Path string `json:"path,omitempty"`
+	ID   int    `json:"id"`
+}
+
+// DiagnosticsChanged is the diagnostics.changed event.
+type DiagnosticsChanged struct {
+	Path        string          `json:"path"`
+	Diagnostics []LSPDiagnostic `json:"diagnostics"`
 }

@@ -41,6 +41,9 @@ type Doc struct {
 // short is the file name for messages.
 func (d *Doc) short() string {
 	if d.Path == "" {
+		if d.Name != "" {
+			return d.Name
+		}
 		return "[scratch]"
 	}
 	return filepath.Base(d.Path)

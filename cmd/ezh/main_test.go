@@ -114,3 +114,28 @@ printf 'dynamic library' > "$out"
 		}
 	}
 }
+
+func TestLSPStatusListsLanguages(t *testing.T) {
+	t.Setenv("EZH_HOME", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"lsp", "status"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{"go", "gopls", "rust", "rust-analyzer", "typescript"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("lsp status does not mention %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestLSPInstallUsage(t *testing.T) {
+	t.Setenv("EZH_HOME", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"lsp", "install"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "supported:") || !strings.Contains(stderr.String(), "gopls") {
+		t.Fatalf("install usage %q", stderr.String())
+	}
+}

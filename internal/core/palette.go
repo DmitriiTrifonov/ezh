@@ -15,6 +15,10 @@ const (
 	paletteSearch paletteKind = iota + 1
 	paletteActions
 	paletteContext
+	paletteLocations
+	paletteProblems
+	paletteCodeActions
+	paletteHelp
 )
 
 type paletteItem struct {
@@ -22,6 +26,9 @@ type paletteItem struct {
 	path    string
 	command string
 	detail  string
+	line    int
+	col     int
+	action  int
 }
 
 type scoredPaletteItem struct {
@@ -43,6 +50,8 @@ type paletteState struct {
 var editorActions = []paletteItem{
 	{label: "Search Everywhere", command: "search", detail: "Space Space"},
 	{label: "Find Action", command: "actions", detail: "Space a"},
+	{label: "Help", command: "help", detail: ":help"},
+	{label: "Quick Reference", command: "shortcuts", detail: "F1 · Space ?"},
 	{label: "Save File", command: "write", detail: "Ctrl-s"},
 	{label: "Toggle Project", command: "project", detail: "Space e"},
 	{label: "Split Editor Right", command: "vsplit", detail: ":vsplit [file]"},
@@ -51,6 +60,14 @@ var editorActions = []paletteItem{
 	{label: "Close Tab", command: "tabclose", detail: ":tabclose"},
 	{label: "Close Other Editors", command: "only", detail: ":only"},
 	{label: "List Buffers", command: "buffers", detail: ":buffers"},
+	{label: "Go to Definition", command: "definition", detail: "Space d"},
+	{label: "Find References", command: "references", detail: "Space r"},
+	{label: "Show Hover", command: "hover", detail: "K"},
+	{label: "Rename Symbol", command: "rename ", detail: "Space n"},
+	{label: "Code Actions", command: "codeaction", detail: "Space c"},
+	{label: "Format Document", command: "format", detail: "Space f"},
+	{label: "Problems", command: "problems", detail: "Space p"},
+	{label: "Complete Symbol", command: "complete", detail: "Ctrl-Space"},
 	{label: "Settings: Line Numbers On", command: "set number", detail: "editor.line_numbers"},
 	{label: "Settings: Line Numbers Off", command: "set nonumber", detail: "editor.line_numbers"},
 	{label: "Settings: Use Vim Keys", command: "keys vim", detail: "editor.keys"},
@@ -99,7 +116,7 @@ func (c *Core) openActions() {
 
 func (c *Core) openContext(x, y int) {
 	c.palette = paletteState{kind: paletteContext, x: x, y: y, width: 30}
-	commands := []string{"write", "vsplit", "tabclose", "search", "actions", "project"}
+	commands := []string{"write", "vsplit", "tabclose", "search", "actions", "project", "definition", "references", "codeaction", "rename ", "format", "problems"}
 	for _, command := range commands {
 		for _, action := range editorActions {
 			if action.command == command {
@@ -122,7 +139,11 @@ func (c *Core) filterPalette() {
 	}
 	scored := make([]scoredPaletteItem, 0, len(c.palette.all))
 	for _, item := range c.palette.all {
-		if score, ok := fuzzyScore(query, item.label); ok {
+		candidate := item.label
+		if c.palette.kind == paletteHelp {
+			candidate += " " + item.detail
+		}
+		if score, ok := fuzzyScore(query, candidate); ok {
 			scored = append(scored, scoredPaletteItem{item: item, score: score})
 		}
 	}
@@ -201,12 +222,21 @@ func (c *Core) paletteMove(delta int) {
 		return
 	}
 	c.palette.selected = min(max(c.palette.selected+delta, 0), len(c.palette.items)-1)
+	rows := c.paletteRows()
 	if c.palette.selected < c.palette.top {
 		c.palette.top = c.palette.selected
 	}
-	if c.palette.selected >= c.palette.top+8 {
-		c.palette.top = c.palette.selected - 7
+	if c.palette.selected >= c.palette.top+rows {
+		c.palette.top = c.palette.selected - rows + 1
 	}
+}
+
+func (c *Core) paletteRows() int {
+	_, _, _, height := c.paletteRect()
+	if c.palette.kind == paletteHelp {
+		return max(height-3, 1)
+	}
+	return max(height-2, 1)
 }
 
 func (c *Core) paletteActivate() {
@@ -214,11 +244,39 @@ func (c *Core) paletteActivate() {
 		return
 	}
 	item := c.palette.items[c.palette.selected]
+	kind := c.palette.kind
 	c.palette.kind = 0
+	switch kind {
+	case paletteLocations, paletteProblems:
+		if item.path == "" {
+			return
+		}
+		if err := c.RevealPath(item.path, item.line, max(item.col, 1)); err != nil {
+			c.fail(err.Error())
+		}
+		return
+	case paletteCodeActions:
+		if item.action >= 0 && item.action < len(c.lsp.actions) {
+			c.lsp.generation++
+			c.lsp.req = &LSPRequest{
+				Kind: LSPApplyAction, Path: c.doc.Path, Text: c.text().String(),
+				Version: c.doc.buf.Version(), Offset: c.primary().Head,
+				ActionIndex: item.action, Generation: c.lsp.generation,
+			}
+			c.info("applying " + c.lsp.actions[item.action].Title)
+		}
+		return
+	case paletteHelp:
+		return
+	}
 	if item.path != "" {
 		if err := c.Open(item.path); err != nil {
 			c.fail(err.Error())
 		}
+		return
+	}
+	if strings.TrimSpace(item.command) == "rename" {
+		c.inCmd, c.cmd = true, append(c.cmd[:0], []rune("rename ")...)
 		return
 	}
 	c.exec(item.command)
@@ -252,10 +310,14 @@ func (c *Core) paletteRect() (int, int, int, int) {
 	width := min(c.palette.width, max(c.w-4, 1))
 	height := min(11, c.h)
 	x, y := (c.w-width)/2, 1
-	if c.palette.kind == paletteContext {
+	switch c.palette.kind {
+	case paletteContext:
 		height = min(len(c.palette.items)+2, c.h)
 		x = min(c.palette.x, max(c.w-width, 0))
 		y = min(c.palette.y, max(c.h-height, 0))
+	case paletteHelp:
+		height = min(len(c.palette.all)+2, max(c.h-2, 3))
+		y = 1
 	}
 	return x, y, width, height
 }
@@ -266,11 +328,20 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 	g.Fill(x, y, width, height, ' ', th.Status)
 	title := " Search Everywhere "
 	prompt := "> "
-	if c.palette.kind == paletteActions {
+	switch c.palette.kind {
+	case paletteActions:
 		title = " Find Action "
-	} else if c.palette.kind == paletteContext {
+	case paletteContext:
 		title = " Actions "
 		prompt = ""
+	case paletteLocations:
+		title = " Locations "
+	case paletteProblems:
+		title = " Problems "
+	case paletteCodeActions:
+		title = " Code Actions "
+	case paletteHelp:
+		title = " Quick Reference "
 	}
 	g.Fill(x, y, width, 1, ' ', th.ModeNormal)
 	g.Text(x, y, x+width, title, th.ModeNormal)
@@ -278,7 +349,7 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 	for _, r := range c.palette.query {
 		qx = g.SetRune(qx, y+1, x+width, r, th.Text)
 	}
-	rows := height - 2
+	rows := c.paletteRows()
 	for row := 0; row < rows; row++ {
 		index := c.palette.top + row
 		if index >= len(c.palette.items) {
@@ -295,6 +366,9 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 		if item.detail != "" && width-end+x > len(item.detail)+2 {
 			g.Text(x+width-len(item.detail)-1, y+2+row, x+width-1, item.detail, th.StatusDim)
 		}
+	}
+	if c.palette.kind == paletteHelp {
+		g.Text(x+1, y+height-1, x+width-1, "Enter/Esc close · type to filter · :help opens the manual", th.StatusDim)
 	}
 	if c.palette.kind == paletteContext {
 		return ui.Cursor{Shape: ui.CursorHidden}

@@ -64,6 +64,55 @@ func NewServer(client *rpc.Client, version string) *sdk.Server {
 		}
 		return nil, revealResult{Revealed: true}, nil
 	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "diagnostics_get",
+		Description: "Read language-server diagnostics for one buffer, or for every open buffer when path is empty. Positions are 1-based.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.LSPDiagnosticsParams) (*sdk.CallToolResult, proto.LSPDiagnosticsResult, error) {
+		return call[proto.LSPDiagnosticsResult](ctx, client, proto.MethodLSPDiagnostics, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "lsp_hover",
+		Description: "Ask the language server for documentation at a 1-based line and character column.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.LSPPositionParams) (*sdk.CallToolResult, proto.LSPHoverResult, error) {
+		return call[proto.LSPHoverResult](ctx, client, proto.MethodLSPHover, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "lsp_definition",
+		Description: "Find the definition of the symbol at a 1-based line and character column.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.LSPPositionParams) (*sdk.CallToolResult, proto.LSPLocationsResult, error) {
+		return call[proto.LSPLocationsResult](ctx, client, proto.MethodLSPDefinition, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "lsp_references",
+		Description: "Find references to the symbol at a 1-based line and character column.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.LSPPositionParams) (*sdk.CallToolResult, proto.LSPLocationsResult, error) {
+		return call[proto.LSPLocationsResult](ctx, client, proto.MethodLSPReferences, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "lsp_rename",
+		Description: "Rename the symbol at a 1-based line and character column across every file the language server reports.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.LSPRenameParams) (*sdk.CallToolResult, proto.LSPRenameResult, error) {
+		return call[proto.LSPRenameResult](ctx, client, proto.MethodLSPRename, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "lsp_code_actions",
+		Description: "List code actions (quick fixes and refactors) at a 1-based line and character column.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.LSPCodeActionsParams) (*sdk.CallToolResult, proto.LSPCodeActionsResult, error) {
+		return call[proto.LSPCodeActionsResult](ctx, client, proto.MethodLSPCodeActions, in)
+	})
+
+	sdk.AddTool(s, &sdk.Tool{
+		Name:        "lsp_apply_code_action",
+		Description: "Apply one action returned by lsp_code_actions.",
+	}, func(ctx context.Context, _ *sdk.CallToolRequest, in proto.LSPApplyCodeActionParams) (*sdk.CallToolResult, proto.LSPRenameResult, error) {
+		return call[proto.LSPRenameResult](ctx, client, proto.MethodLSPApplyCodeAction, in)
+	})
 	return s
 }
 

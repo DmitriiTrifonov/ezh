@@ -49,7 +49,18 @@ func TestContextMenuKeyboardAndMouse(t *testing.T) {
 	if !strings.Contains(strings.Join(lines, "\n"), "Actions") {
 		t.Fatalf("context menu frame %q", lines)
 	}
-	c.Mouse(Mouse{X: 11, Y: 5, Action: Press})
+	index := -1
+	for i, item := range c.palette.items {
+		if item.label == "Split Editor Right" {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		t.Fatal("the context menu has no Split Editor Right action")
+	}
+	x, y, _, _ := c.paletteRect()
+	c.Mouse(Mouse{X: x + 1, Y: y + 2 + index, Action: Press})
 	if !c.splitValid() {
 		msg, _ := c.Message()
 		t.Fatalf("Split Editor Right was not activated: palette=%v tabs=%d split=%v left=%d right=%d msg=%q", c.palette.kind, len(c.tabs), c.split, c.splitLeft, c.splitRight, msg)

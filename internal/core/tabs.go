@@ -20,6 +20,8 @@ type tabState struct {
 	doc       *Doc
 	km        vim.Keymap
 	top, left int
+	help      bool
+	helpKey   string
 }
 
 func (c *Core) syncTab() {
@@ -34,6 +36,7 @@ func (c *Core) loadTab(index int) {
 	c.activeTab = index
 	t := c.tabs[index]
 	c.doc, c.km, c.top, c.left = t.doc, t.km, t.top, t.left
+	c.refreshDiagnosticText()
 }
 
 func (c *Core) openTab(path string) error {
@@ -217,6 +220,7 @@ func (c *Core) SaveBufferPath(path string) (BufferInfo, int64, error) {
 	if err != nil {
 		return bufferInfo(d), 0, err
 	}
+	c.savedPaths = append(c.savedPaths, d.Path)
 	c.info(fmt.Sprintf("%q %dL, %dB written", d.short(), d.buf.Snapshot().LineCount(), n))
 	return bufferInfo(d), n, nil
 }
@@ -243,6 +247,41 @@ func (c *Core) anyDirty() bool {
 		}
 	}
 	return false
+}
+
+// BufferVersion identifies one open document at one version.
+type BufferVersion struct {
+	Path    string
+	Version uint64
+}
+
+// BufferVersions lists every open document's path and version. The server
+// uses it to find buffers that changed since the language servers last saw
+// them; it copies no text.
+func (c *Core) BufferVersions() []BufferVersion {
+	c.syncTab()
+	out := make([]BufferVersion, 0, len(c.tabs))
+	seen := make(map[string]bool, len(c.tabs))
+	for _, t := range c.tabs {
+		p := t.doc.Path
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, BufferVersion{Path: p, Version: t.doc.buf.Version()})
+	}
+	return out
+}
+
+// TakeSavedPaths returns buffers written since the last call and clears the
+// list. The server forwards them to language servers as didSave.
+func (c *Core) TakeSavedPaths() []string {
+	if len(c.savedPaths) == 0 {
+		return nil
+	}
+	out := c.savedPaths
+	c.savedPaths = nil
+	return out
 }
 
 // BufferSummary is the :buffers message.

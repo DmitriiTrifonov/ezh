@@ -41,6 +41,15 @@ func (c *Core) Mouse(m Mouse) {
 	if c.pasting {
 		return
 	}
+	if c.lsp.hover.active {
+		c.lsp.hover.active = false
+		if m.Action == Press {
+			return
+		}
+	}
+	if c.lsp.completion.active && c.completionMouse(m) {
+		return
+	}
 	if c.paletteMouse(m) {
 		return
 	}

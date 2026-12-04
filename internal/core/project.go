@@ -305,6 +305,22 @@ func (c *Core) leaderKey(key string) {
 		if !c.FocusNextTerminal() {
 			c.agentCommand("list")
 		}
+	case "d", "D", "в", "В":
+		c.definition()
+	case "h", "H", "р", "Р":
+		c.hover()
+	case "r", "R", "к", "К":
+		c.references()
+	case "n", "N", "т", "Т":
+		c.inCmd, c.cmd = true, append(c.cmd[:0], []rune("rename ")...)
+	case "c", "C", "с", "С":
+		c.codeAction()
+	case "f", "F", "а", "А":
+		c.formatBuffer()
+	case "p", "P", "з", "З":
+		c.openProblems()
+	case "?", "/":
+		c.openQuickHelp()
 	default:
 		c.fail("unknown leader key " + key)
 	}
