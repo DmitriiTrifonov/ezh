@@ -17,6 +17,7 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
 	"github.com/DmitriiTrifonov/ezh/internal/proto"
+	"github.com/DmitriiTrifonov/ezh/internal/syntax"
 )
 
 // debounce coalesces the bursts of events one save produces (write, chmod,
@@ -80,6 +81,7 @@ func New(opt Options) (*Session, error) {
 	if err := ValidName(opt.Name); err != nil {
 		return nil, err
 	}
+	syntax.SetGrammarDir(opt.Paths.Grammars)
 	c, err := core.New(opt.Editor, opt.Path)
 	if err != nil {
 		return nil, err
@@ -108,7 +110,7 @@ func New(opt Options) (*Session, error) {
 		return nil, err
 	}
 	s.ln = s.sock.ln
-	s.w.set(c.WatchPath())
+	s.w.setAll(c.WatchPaths())
 	return s, nil
 }
 
@@ -259,6 +261,7 @@ func (s *Session) detachWatching(id string) {
 func (s *Session) loop() {
 	var reload <-chan time.Time
 	var timer *time.Timer
+	pending := make(map[string]bool)
 	reset := func() {
 		if timer == nil {
 			timer = time.NewTimer(debounce)
@@ -298,7 +301,8 @@ func (s *Session) loop() {
 				events = nil
 				continue
 			}
-			if s.w.matches(ev.Name) {
+			if path, ok := s.w.match(ev.Name); ok {
+				pending[path] = true
 				reset()
 			}
 		case err, ok := <-errs:
@@ -312,7 +316,10 @@ func (s *Session) loop() {
 			}
 		case <-reload:
 			reload = nil
-			s.core.DiskChanged()
+			for path := range pending {
+				s.core.DiskChangedPath(path)
+				delete(pending, path)
+			}
 			s.renderClients()
 		case err := <-s.acceptErr:
 			s.stop(err)
@@ -320,9 +327,9 @@ func (s *Session) loop() {
 	}
 }
 
-// syncWatch follows :e to another file.
+// syncWatch follows opened, closed and replaced editor buffers.
 func (s *Session) syncWatch() {
-	s.w.set(s.core.WatchPath())
+	s.w.setAll(s.core.WatchPaths())
 }
 
 // run executes fn on the core goroutine and waits for it.
@@ -363,6 +370,14 @@ func (s *Session) renderClients() {
 	s.mu.Unlock()
 	for _, cc := range list {
 		cc.render(s.core)
+	}
+}
+
+func (s *Session) invalidateClients() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for cc := range s.clients {
+		cc.invalidate()
 	}
 }
 

@@ -1,10 +1,9 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-# CGO is off until tree-sitter arrives (milestone M3).
-export CGO_ENABLED ?= 0
+export CGO_ENABLED ?= 1
 
-.PHONY: build test vet fmt check size clean
+.PHONY: build test test-pure vet fmt check size clean
 
 build:
 	go build -trimpath -ldflags '$(LDFLAGS)' -o bin/ezh ./cmd/ezh
@@ -12,13 +11,16 @@ build:
 test:
 	go test ./...
 
+test-pure:
+	CGO_ENABLED=0 go test -tags notreesitter ./...
+
 vet:
 	go vet ./...
 
 fmt:
 	gofmt -l -w .
 
-check: vet test
+check: vet test test-pure
 
 # Size budget: binary <= 15 MB (docs/ARCHITECTURE.md, section 1).
 size: build

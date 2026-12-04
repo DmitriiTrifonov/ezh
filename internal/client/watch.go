@@ -6,71 +6,95 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
-// watcher reports changes to one file. It watches the file's directory, not
-// the file: Claude Code and most editors save by writing a new file and
-// renaming it over the old one, which ends a watch on the file itself.
-type watcher struct {
-	w         *fsnotify.Watcher
-	dir, file string // resolved through symlinks
-	want      string // the path as the core gave it
+// fileWatcher watches the directories of all open files so atomic renames do
+// not end the watch. Event paths are resolved back to core buffer paths.
+type fileWatcher struct {
+	w     *fsnotify.Watcher
+	dirs  map[string]struct{}
+	files map[string]string
 }
 
-func newWatcher() (*watcher, error) {
+func newWatcher() (*fileWatcher, error) {
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
-		return &watcher{}, err
+		return &fileWatcher{}, err
 	}
-	return &watcher{w: w}, nil
+	return &fileWatcher{w: w}, nil
 }
 
-// set watches path ("" for nothing); repeated calls with the same path are
-// cheap.
-func (w *watcher) set(path string) {
-	if w.w == nil || path == w.want {
+func (w *fileWatcher) setAll(paths []string) {
+	if w == nil || w.w == nil {
 		return
 	}
-	w.want = path
-	file := path
-	if r, err := filepath.EvalSymlinks(path); err == nil {
-		file = r
-	}
-	dir := filepath.Dir(file)
-	if path == "" {
-		dir, file = "", ""
-	}
-	if dir != w.dir {
-		if w.dir != "" {
-			_ = w.w.Remove(w.dir)
+	files := make(map[string]string, len(paths))
+	dirs := make(map[string]struct{})
+	for _, path := range paths {
+		if path == "" {
+			continue
 		}
-		w.dir = ""
-		if dir != "" && w.w.Add(dir) == nil {
-			w.dir = dir
+		file := path
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			file = resolved
+		}
+		file = filepath.Clean(file)
+		files[file] = path
+		dirs[filepath.Dir(file)] = struct{}{}
+	}
+	if equalFiles(w.files, files) {
+		return
+	}
+	for dir := range w.dirs {
+		if _, ok := dirs[dir]; !ok {
+			_ = w.w.Remove(dir)
 		}
 	}
-	w.file = file
+	for dir := range dirs {
+		if _, ok := w.dirs[dir]; !ok && w.w.Add(dir) == nil {
+			if w.dirs == nil {
+				w.dirs = make(map[string]struct{})
+			}
+			w.dirs[dir] = struct{}{}
+		}
+	}
+	w.files = files
 }
 
-func (w *watcher) matches(name string) bool {
-	return w.file != "" && filepath.Clean(name) == w.file
+func equalFiles(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for path, original := range a {
+		if b[path] != original {
+			return false
+		}
+	}
+	return true
 }
 
-// events yields file system events; nil (never ready) without a watcher.
-func (w *watcher) events() <-chan fsnotify.Event {
-	if w.w == nil {
+func (w *fileWatcher) match(name string) (string, bool) {
+	if w == nil {
+		return "", false
+	}
+	path, ok := w.files[filepath.Clean(name)]
+	return path, ok
+}
+
+func (w *fileWatcher) events() <-chan fsnotify.Event {
+	if w == nil || w.w == nil {
 		return nil
 	}
 	return w.w.Events
 }
 
-func (w *watcher) errors() <-chan error {
-	if w.w == nil {
+func (w *fileWatcher) errors() <-chan error {
+	if w == nil || w.w == nil {
 		return nil
 	}
 	return w.w.Errors
 }
 
-func (w *watcher) close() {
-	if w.w != nil {
-		w.w.Close()
+func (w *fileWatcher) close() {
+	if w != nil && w.w != nil {
+		_ = w.w.Close()
 	}
 }

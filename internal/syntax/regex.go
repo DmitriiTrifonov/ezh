@@ -1,9 +1,9 @@
-// Package syntax provides highlighting and text objects: regex rules now,
-// tree-sitter in M3 (docs/ARCHITECTURE.md, section 5).
+// Package syntax provides tree-sitter highlighting with a regex fallback
+// (docs/ARCHITECTURE.md, section 5).
 //
 // The regex highlighter works line by line, so constructs spanning lines
 // (block comments, raw strings) are only recognized on the line where they
-// start and end. That is the price of M0 simplicity; tree-sitter fixes it.
+// start and end. Dynamic tree-sitter grammars handle those constructs.
 package syntax
 
 import (

@@ -34,6 +34,11 @@ type Process struct {
 	vt   vt10x.Terminal
 	log  io.WriteCloser
 
+	viewMu       sync.Mutex
+	history      []screenLine
+	historyStart int
+	parseMode    terminalParseMode
+
 	onOutput func()
 	onExit   func(error)
 	done     chan struct{}
@@ -85,7 +90,7 @@ func Start(opt Options) (*Process, error) {
 
 func (p *Process) read(r *bufio.Reader) {
 	for {
-		if err := p.vt.Parse(r); err != nil {
+		if err := p.parseAvailable(r); err != nil {
 			return
 		}
 		if p.onOutput != nil {
@@ -139,13 +144,25 @@ func (p *Process) Write(data []byte) error {
 	return err
 }
 
+// Size returns the virtual screen dimensions.
+func (p *Process) Size() (int, int) {
+	p.viewMu.Lock()
+	defer p.viewMu.Unlock()
+	p.vt.Lock()
+	defer p.vt.Unlock()
+	return p.vt.Size()
+}
+
 // Resize changes both the PTY and virtual screen dimensions.
 func (p *Process) Resize(w, h int) error {
 	if w <= 0 || h <= 0 {
 		return errors.New("term: dimensions must be positive")
 	}
+	p.viewMu.Lock()
 	p.vt.Resize(w, h)
-	if err := pty.Setsize(p.file, &pty.Winsize{Cols: uint16(w), Rows: uint16(h)}); err != nil {
+	err := pty.Setsize(p.file, &pty.Winsize{Cols: uint16(w), Rows: uint16(h)})
+	p.viewMu.Unlock()
+	if err != nil {
 		return err
 	}
 	if p.onOutput != nil {
@@ -161,6 +178,9 @@ type Frame struct {
 	CursorX       int
 	CursorY       int
 	CursorVisible bool
+	HistoryRows   int
+	Scrolled      bool
+	ScrollTop     int
 }
 
 // String returns the visible characters, primarily for diagnostics and tests.
@@ -175,44 +195,9 @@ func (f Frame) String() string {
 	return b.String()
 }
 
-// Snapshot copies the virtual screen.
+// Snapshot copies the live virtual screen.
 func (p *Process) Snapshot() Frame {
-	p.vt.Lock()
-	defer p.vt.Unlock()
-	w, h := p.vt.Size()
-	f := Frame{Width: w, Height: h, Cells: make([]ui.Cell, w*h)}
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			g := p.vt.Cell(x, y)
-			ch := g.Char
-			if ch == 0 {
-				ch = ' '
-			}
-			st := ui.Style{Fg: color(g.FG), Bg: color(g.BG)}
-			const (
-				reverse   = 1 << 0
-				underline = 1 << 1
-				bold      = 1 << 2
-				italic    = 1 << 4
-			)
-			if g.Mode&reverse != 0 {
-				st.Attr |= ui.Reverse
-			}
-			if g.Mode&underline != 0 {
-				st.Attr |= ui.Underline
-			}
-			if g.Mode&bold != 0 {
-				st.Attr |= ui.Bold
-			}
-			if g.Mode&italic != 0 {
-				st.Attr |= ui.Italic
-			}
-			f.Cells[y*w+x] = ui.Cell{Ch: ch, Style: st}
-		}
-	}
-	cur := p.vt.Cursor()
-	f.CursorX, f.CursorY, f.CursorVisible = cur.X, cur.Y, p.vt.CursorVisible()
-	return f
+	return p.SnapshotAt(-1)
 }
 
 func color(c vt10x.Color) ui.Color {

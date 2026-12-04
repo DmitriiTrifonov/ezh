@@ -31,7 +31,7 @@ func (c *Core) TakeAgentRequest() (AgentRequest, bool) {
 	return req, true
 }
 
-const agentUsage = ":agent [run] [--] <command> · :agent list · :agent show <id> · :agent close <id>"
+const agentUsage = ":agent [run] [--] <command> · list · show <id> · close <id> · tile left|right|top|bottom · resize <cells> · hide · focus"
 
 // agentCommand parses the text after ":agent ". With no arguments it starts
 // agents.default; ":agent kimi" is shorthand for ":agent run -- kimi".
@@ -69,6 +69,31 @@ func (c *Core) agentCommand(arg string) {
 			return
 		}
 		c.agentReq = &AgentRequest{Action: AgentClose, ID: f[1]}
+	case "tile":
+		if len(f) != 2 || c.SetTerminalDirection(f[1]) != nil {
+			c.fail("usage: :agent tile left|right|top|bottom")
+		}
+	case "resize":
+		if len(f) != 2 {
+			c.fail("usage: :agent resize <cells>")
+			return
+		}
+		delta, err := parseTerminalResize(f[1])
+		if err != nil {
+			c.fail(err.Error())
+			return
+		}
+		c.ResizeTerminal(delta)
+	case "hide":
+		if len(f) != 1 {
+			c.fail("usage: :agent hide")
+			return
+		}
+		c.HideTerminal()
+	case "focus":
+		if len(f) != 1 || !c.FocusNextTerminal() {
+			c.fail("no visible agent panels")
+		}
 	case "help", "?":
 		c.fail(agentUsage)
 	default:

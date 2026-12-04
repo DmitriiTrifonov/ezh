@@ -97,3 +97,143 @@ func TestTerminalExitCodeIsReported(t *testing.T) {
 		t.Fatalf("message %q, error=%v", msg, isErr)
 	}
 }
+
+func markedTerminalFrame(ch rune) term.Frame {
+	frame := term.Frame{Width: 20, Height: 4, Cells: make([]ui.Cell, 20*4)}
+	frame.Cells[0].Ch = ch
+	return frame
+}
+
+func TestTerminalTilesBesideEditor(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "kimi", markedTerminalFrame('A'))
+	var g ui.Grid
+	c.Render(&g)
+
+	if got := g.At(4, 0).Ch; got != 'h' {
+		t.Fatalf("editor is not visible beside the terminal: %q", got)
+	}
+	if got := g.At(20, 0).Ch; got != 'A' {
+		t.Fatalf("terminal is not visible beside the editor: %q", got)
+	}
+	if got := g.At(19, 0).Ch; got != '│' {
+		t.Fatalf("separator = %q, want │", got)
+	}
+	if c.editorWidth() >= c.w {
+		t.Fatal("terminal layout did not affect editor geometry")
+	}
+
+	c.TerminalKey("<F10>")
+	if len(c.TerminalSizes()) != 1 {
+		t.Fatal("F10 hid the terminal instead of only returning focus")
+	}
+	c.Render(&g)
+	if got := g.At(20, 0).Ch; got != 'A' {
+		t.Fatalf("terminal disappeared after F10: %q", got)
+	}
+}
+
+func TestVisibleTerminalsUpdateAndCycleFocus(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "one", markedTerminalFrame('A'))
+	c.ShowTerminal("agent-2", "two", markedTerminalFrame('B'))
+	c.UpdateTerminal("agent-1", markedTerminalFrame('X'))
+	c.UpdateTerminal("agent-2", markedTerminalFrame('Y'))
+
+	if id, _ := c.ActiveTerminal(); id != "agent-2" {
+		t.Fatalf("focused terminal = %q", id)
+	}
+	if !c.FocusNextTerminal() {
+		t.Fatal("no terminal to focus")
+	}
+	if id, _ := c.ActiveTerminal(); id != "agent-1" {
+		t.Fatalf("focus did not cycle to agent-1: %q", id)
+	}
+	var g ui.Grid
+	c.Render(&g)
+	if got := g.At(20, 0).Ch; got != 'X' {
+		t.Fatalf("first panel = %q, want X", got)
+	}
+	if got := g.At(20, 5).Ch; got != 'Y' {
+		t.Fatalf("second panel = %q, want Y", got)
+	}
+	if sizes := c.TerminalSizes(); len(sizes) != 2 || sizes[0].Height != 4 || sizes[1].Height != 4 {
+		t.Fatalf("terminal sizes = %#v", sizes)
+	}
+}
+
+func TestTerminalDirectionsAndResize(t *testing.T) {
+	for _, direction := range []string{"left", "right", "top", "bottom"} {
+		t.Run(direction, func(t *testing.T) {
+			c, _ := newCore(t, "hello\n")
+			c.Resize(100, 40)
+			c.ShowTerminal("agent-1", "kimi", markedTerminalFrame('A'))
+			if err := c.SetTerminalDirection(direction); err != nil {
+				t.Fatal(err)
+			}
+			x, y, w, h := c.terminalRect(0)
+			ex, ey, ew, eh := c.editorArea()
+			switch direction {
+			case "left":
+				if x != 0 || ex != w+1 || ew <= 0 {
+					t.Fatalf("terminal=(%d,%d,%d,%d), editor=(%d,%d,%d,%d)", x, y, w, h, ex, ey, ew, eh)
+				}
+			case "right":
+				if ex != 0 || x != ew+1 {
+					t.Fatalf("terminal=(%d,%d,%d,%d), editor=(%d,%d,%d,%d)", x, y, w, h, ex, ey, ew, eh)
+				}
+			case "top":
+				if y != 0 || ey != h+1 || eh <= 0 {
+					t.Fatalf("terminal=(%d,%d,%d,%d), editor=(%d,%d,%d,%d)", x, y, w, h, ex, ey, ew, eh)
+				}
+			case "bottom":
+				if ey != 0 || y != eh+1 {
+					t.Fatalf("terminal=(%d,%d,%d,%d), editor=(%d,%d,%d,%d)", x, y, w, h, ex, ey, ew, eh)
+				}
+			}
+			before := c.TerminalSizes()[0]
+			c.ResizeTerminal(3)
+			after := c.TerminalSizes()[0]
+			if direction == "left" || direction == "right" {
+				if after.Width != before.Width+3 {
+					t.Fatalf("width %d -> %d", before.Width, after.Width)
+				}
+			} else if after.Height != before.Height+3 {
+				t.Fatalf("height %d -> %d", before.Height, after.Height)
+			}
+			var g ui.Grid
+			c.Render(&g)
+		})
+	}
+}
+
+func TestTerminalMouseFocusAndEditorContext(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "kimi", markedTerminalFrame('A'))
+	c.Mouse(Mouse{X: 20, Y: 0, Action: Context})
+	if c.palette.kind != 0 {
+		t.Fatal("right click in a terminal opened the editor menu")
+	}
+	c.Mouse(Mouse{X: 4, Y: 0, Action: Press})
+	if _, active := c.ActiveTerminal(); active {
+		t.Fatal("clicking the editor did not focus it")
+	}
+	if len(c.TerminalSizes()) != 1 {
+		t.Fatal("clicking the editor hid the terminal")
+	}
+	c.Mouse(Mouse{X: 4, Y: 0, Action: Context})
+	if c.palette.kind != paletteContext {
+		t.Fatal("right click in the editor did not open its menu")
+	}
+}
+
+func TestTerminalLayoutRenderDoesNotAllocate(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "one", markedTerminalFrame('A'))
+	c.ShowTerminal("agent-2", "two", markedTerminalFrame('B'))
+	var g ui.Grid
+	c.Render(&g)
+	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
+		t.Fatalf("Render allocated %.2f times per frame", n)
+	}
+}

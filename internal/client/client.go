@@ -60,10 +60,11 @@ func run(scr tcell.Screen, c *core.Core, opt Options) error {
 		c.Warn("not watching files for changes on disk: " + err.Error())
 	}
 	defer w.close()
-	w.set(c.WatchPath())
+	w.setAll(c.WatchPaths())
 
 	var reload <-chan time.Time
 	var timer *time.Timer
+	pending := make(map[string]bool)
 	for !c.Quit() && !c.Detach() {
 		t.paint()
 		select {
@@ -73,7 +74,8 @@ func run(scr tcell.Screen, c *core.Core, opt Options) error {
 				t.handle(<-events)
 			}
 		case ev := <-w.events():
-			if w.matches(ev.Name) {
+			if path, ok := w.match(ev.Name); ok {
+				pending[path] = true
 				if timer == nil {
 					timer = time.NewTimer(debounce)
 				} else {
@@ -85,12 +87,15 @@ func run(scr tcell.Screen, c *core.Core, opt Options) error {
 			c.Warn("file watcher: " + err.Error())
 		case <-reload:
 			reload = nil
-			c.DiskChanged()
+			for path := range pending {
+				c.DiskChangedPath(path)
+				delete(pending, path)
+			}
 		}
 		if _, ok := c.TakeAgentRequest(); ok {
 			c.Warn(":agent works only in a server session")
 		}
-		w.set(c.WatchPath()) // :e may have opened another file
+		w.setAll(c.WatchPaths())
 	}
 	if c.Detach() {
 		c.ClearDetach()
@@ -254,6 +259,14 @@ var named = map[tcell.Key]string{
 // does not use.
 func keyName(ev *tcell.EventKey) string {
 	k, r, mod := ev.Key(), ev.Rune(), ev.Modifiers()
+	if mod&tcell.ModShift != 0 {
+		switch k {
+		case tcell.KeyPgUp:
+			return "<S-PgUp>"
+		case tcell.KeyPgDn:
+			return "<S-PgDn>"
+		}
+	}
 	if n, ok := named[k]; ok {
 		return n
 	}
@@ -303,8 +316,9 @@ var cyrillicKeys = map[rune]rune{
 
 // mouseState turns tcell's button masks into press, drag and release.
 type mouseState struct {
-	down bool
-	x, y int
+	down      bool
+	rightDown bool
+	x, y      int
 }
 
 func (s *mouseState) translate(ev *tcell.EventMouse) (core.Mouse, bool) {
@@ -316,6 +330,14 @@ func (s *mouseState) translate(ev *tcell.EventMouse) (core.Mouse, bool) {
 	case b&tcell.WheelDown != 0:
 		return core.Mouse{X: x, Y: y, Action: core.WheelDown}, true
 	}
+	if b&tcell.Button3 != 0 {
+		if !s.rightDown {
+			s.rightDown = true
+			return core.Mouse{X: x, Y: y, Action: core.Context}, true
+		}
+		return core.Mouse{}, false
+	}
+	s.rightDown = false
 	held := b&tcell.Button1 != 0
 	var act core.MouseAction
 	switch {

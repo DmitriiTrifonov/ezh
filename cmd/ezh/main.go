@@ -34,9 +34,8 @@ var version = "dev"
 // planned maps not-yet-implemented subcommands to the roadmap milestone
 // (docs/ARCHITECTURE.md, section 14) that delivers them.
 var planned = map[string]string{
-	"grammar": "M3",
-	"lsp":     "M4",
-	"plugin":  "M7",
+	"lsp":    "M4",
+	"plugin": "M7",
 }
 
 func main() {
@@ -69,6 +68,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return mcpCmd(args[1:], stdout, stderr)
 	case "agent":
 		return agentCmd(args[1:], stdout, stderr)
+	case "grammar":
+		return grammarCmd(args[1:], stdout, stderr)
 	case "doctor":
 		return doctorCmd(stdout, stderr)
 	case "clean":
@@ -94,7 +95,7 @@ func editor(args []string, stdout, stderr io.Writer) (code int) {
 		return 2
 	}
 	if fs.NArg() > 1 {
-		fmt.Fprintln(stderr, "ezh: one file at a time until the IDE shell (milestone M3)")
+		fmt.Fprintln(stderr, "ezh: one initial file; open others with :tabnew")
 		return 2
 	}
 	p, err := config.Resolve(config.OSEnv)
@@ -332,7 +333,7 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if fs.NArg() > 1 {
-		fmt.Fprintln(stderr, "ezh serve: one file at a time until the IDE shell (milestone M3)")
+		fmt.Fprintln(stderr, "ezh serve: one initial file; open others with :tabnew")
 		return 2
 	}
 	p, err := config.Resolve(config.OSEnv)

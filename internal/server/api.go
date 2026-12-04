@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/DmitriiTrifonov/ezh/internal/buffer"
@@ -103,7 +102,12 @@ func (s *Session) register(cc *clientConn) {
 
 	m.Handle(proto.MethodBufferList, func(context.Context, json.RawMessage) (any, *rpc.Error) {
 		v, ok := s.call(func(c *core.Core) any {
-			return proto.BufferListResult{Buffers: []proto.BufferInfo{wireBuffer(c.BufferInfo())}}
+			buffers := c.Buffers()
+			out := proto.BufferListResult{Buffers: make([]proto.BufferInfo, len(buffers))}
+			for i, b := range buffers {
+				out.Buffers[i] = wireBuffer(b)
+			}
+			return out
 		})
 		if !ok {
 			return nil, rpc.Internal(errors.New("session is stopping"))
@@ -119,14 +123,12 @@ func (s *Session) register(cc *clientConn) {
 		var result proto.BufferReadResult
 		var rerr error
 		if !s.run(func(c *core.Core) {
-			b := c.BufferInfo()
-			if in.Path != "" && in.Path != b.Path {
-				rerr = fmt.Errorf("no buffer %q: the session has one buffer", in.Path)
-				return
+			var b core.BufferInfo
+			var text string
+			b, text, rerr = c.BufferTextPath(in.Path)
+			if rerr == nil {
+				result = proto.BufferReadResult{Buffer: wireBuffer(b), Text: text}
 			}
-			text, version := c.BufferText()
-			b.Version = version
-			result = proto.BufferReadResult{Buffer: wireBuffer(b), Text: text}
 		}) {
 			return nil, rpc.Internal(errors.New("session is stopping"))
 		}
@@ -148,19 +150,17 @@ func (s *Session) register(cc *clientConn) {
 			fresh   proto.BufferReadResult
 		)
 		if !s.run(func(c *core.Core) {
-			b := c.BufferInfo()
-			if in.Path != "" && in.Path != b.Path {
-				editErr = fmt.Errorf("no buffer %q: the session has one buffer", in.Path)
-				return
-			}
-			version, editErr = c.EditAt(in.Version, in.Start, in.End, in.Text, core.AuthorAgent)
+			var b core.BufferInfo
+			b, editErr = c.EditAtPath(in.Path, in.Version, in.Start, in.End, in.Text, core.AuthorAgent)
 			if editErr != nil {
-				text, v := c.BufferText()
-				b.Version = v
-				fresh = proto.BufferReadResult{Buffer: wireBuffer(b), Text: text}
+				freshInfo, text, readErr := c.BufferTextPath(in.Path)
+				if readErr == nil {
+					fresh = proto.BufferReadResult{Buffer: wireBuffer(freshInfo), Text: text}
+				}
 				return
 			}
-			after = wireBuffer(c.BufferInfo())
+			version = b.Version
+			after = wireBuffer(b)
 		}) {
 			return nil, rpc.Internal(errors.New("session is stopping"))
 		}
@@ -189,13 +189,9 @@ func (s *Session) register(cc *clientConn) {
 			after proto.BufferInfo
 		)
 		if !s.run(func(c *core.Core) {
-			b := c.BufferInfo()
-			if in.Path != "" && in.Path != b.Path {
-				serr = fmt.Errorf("no buffer %q: the session has one buffer", in.Path)
-				return
-			}
-			n, serr = c.SaveBuffer()
-			after = wireBuffer(c.BufferInfo())
+			var b core.BufferInfo
+			b, n, serr = c.SaveBufferPath(in.Path)
+			after = wireBuffer(b)
 		}) {
 			return nil, rpc.Internal(errors.New("session is stopping"))
 		}
@@ -213,12 +209,7 @@ func (s *Session) register(cc *clientConn) {
 		}
 		var rerr error
 		if !s.run(func(c *core.Core) {
-			b := c.BufferInfo()
-			if in.Path != "" && in.Path != b.Path {
-				rerr = fmt.Errorf("no buffer %q: the session has one buffer", in.Path)
-				return
-			}
-			rerr = c.Reveal(in.Line, in.Col)
+			rerr = c.RevealPath(in.Path, in.Line, in.Col)
 		}) {
 			return nil, rpc.Internal(errors.New("session is stopping"))
 		}
@@ -241,7 +232,7 @@ func (s *Session) register(cc *clientConn) {
 		if !s.run(func(*core.Core) {}) {
 			return nil, rpc.Internal(errors.New("session is stopping"))
 		}
-		s.resizeActiveAgent()
+		s.resizeAgents()
 		// The agent may have exited between `agent run` and this attach: tell
 		// the client to leave after the response to ui.attach is sent.
 		if in.WatchAgent != "" {
@@ -262,7 +253,7 @@ func (s *Session) register(cc *clientConn) {
 			if !s.run(func(*core.Core) {}) {
 				return nil, rpc.Internal(errors.New("session is stopping"))
 			}
-			s.resizeActiveAgent()
+			s.resizeAgents()
 		}
 		return true, nil
 	})
@@ -277,6 +268,8 @@ func (s *Session) register(cc *clientConn) {
 			var data []byte
 			var reviewID string
 			var decision core.ReviewDecision
+			var terminalHandled bool
+			var terminalID string
 			s.input(cc, func(c *core.Core) {
 				if activeReview, ok := c.ActiveReview(); ok {
 					reviewID, decision = activeReview, c.ReviewKey(in.Key)
@@ -287,7 +280,12 @@ func (s *Session) register(cc *clientConn) {
 					c.Key(in.Key)
 					return
 				}
-				if !c.TerminalKey(in.Key) {
+				terminalID = agentID
+				terminalHandled = c.TerminalKey(in.Key)
+				if terminalHandled {
+					cc.invalidate()
+				}
+				if !terminalHandled {
 					id, data = agentID, term.KeyBytes(in.Key)
 				}
 			})
@@ -298,6 +296,12 @@ func (s *Session) register(cc *clientConn) {
 				if p, _, ok := s.agents.Get(id); ok {
 					_ = p.Write(data)
 				}
+			}
+			if terminalHandled && terminalID != "" {
+				s.refreshAgentView(terminalID)
+			}
+			if in.Key == "<CR>" || terminalHandled && (in.Key == "a" || in.Key == "A" || in.Key == "ф" || in.Key == "Ф") {
+				s.resizeAgents()
 			}
 		}
 		return nil, nil
@@ -312,13 +316,19 @@ func (s *Session) register(cc *clientConn) {
 		if !ok {
 			return nil, nil
 		}
+		var terminalID string
 		s.input(cc, func(c *core.Core) {
-			_, terminal := c.ActiveTerminal()
-			_, review := c.ActiveReview()
-			if !terminal && !review {
+			if _, review := c.ActiveReview(); !review {
 				c.Mouse(core.Mouse{X: in.X, Y: in.Y, Action: action})
+				if action == core.WheelUp || action == core.WheelDown {
+					terminalID, _ = c.ActiveTerminal()
+				}
 			}
 		})
+		if terminalID != "" {
+			s.refreshAgentView(terminalID)
+		}
+		s.resizeAgents()
 		return nil, nil
 	})
 

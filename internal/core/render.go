@@ -22,18 +22,13 @@ func (c *Core) gutterWidth(s edit.Text) int {
 	return max(d, 3) + 1
 }
 
-// Render draws a frame into g (resized to the screen) and returns where the
-// terminal cursor goes. It does not allocate in steady state.
-func (c *Core) Render(g *ui.Grid) ui.Cursor {
-	g.Resize(c.w, c.h)
+// renderEditor draws the active editor into g. It does not allocate in
+// steady state.
+func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 	th := &c.theme
 	g.Fill(0, 0, g.W, g.H, ' ', th.Text)
-	if c.review.id != "" {
-		return c.renderReview(g)
-	}
-	if c.terminal.id != "" {
-		return c.renderTerminal(g)
-	}
+	c.renderTabs(g)
+	y0 := c.tabRows()
 	s := c.text()
 	mode := c.km.Mode()
 	c.sels = c.doc.ed.AppendSels(c.sels[:0])
@@ -50,7 +45,7 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 		line := c.top + y
 		if line >= lines {
 			if gw > 0 {
-				g.Set(0, y, '~', th.Tilde)
+				g.Set(0, y0+y, '~', th.Tilde)
 			}
 			continue
 		}
@@ -62,12 +57,12 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 			c.num = strconv.AppendInt(c.num[:0], int64(line+1), 10)
 			x := gw - 1 - len(c.num)
 			for _, b := range c.num {
-				g.Set(x, y, rune(b), st)
+				g.Set(x, y0+y, rune(b), st)
 				x++
 			}
 		}
 		start := c.loadLine(s, line)
-		spans := c.doc.lang.Line(c.line)
+		spans := c.doc.lang.Line(line, c.line)
 		sp := 0
 		col := 0
 		paint := func(off int, show [2]rune, w int, base ui.Style) {
@@ -86,7 +81,7 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 				}
 			}
 			if abs == prim.Head {
-				cur = c.cursorAt(gw+col-c.left, y, gw, mode)
+				cur = c.cursorAt(gw+col-c.left, y0+y, gw, mode)
 			}
 			x := gw + col - c.left
 			if col+w <= c.left || x >= g.W {
@@ -94,11 +89,11 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 			}
 			if col < c.left || x+w > g.W { // a wide glyph cut by an edge
 				for i := max(col, c.left); i < col+w; i++ {
-					g.Set(gw+i-c.left, y, ' ', st)
+					g.Set(gw+i-c.left, y0+y, ' ', st)
 				}
 				return
 			}
-			g.Set(x, y, show[0], st)
+			g.Set(x, y0+y, show[0], st)
 			for i := 1; i < w; i++ {
 				ch := rune(0)
 				if i == 1 && show[1] != 0 {
@@ -106,7 +101,7 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 				} else if show[0] == ' ' {
 					ch = ' ' // tab
 				}
-				g.Set(x+i, y, ch, st)
+				g.Set(x+i, y0+y, ch, st)
 			}
 		}
 		for i := 0; i < len(c.line); {
@@ -132,7 +127,7 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 }
 
 func (c *Core) cursorAt(x, y, gw int, mode vim.Mode) ui.Cursor {
-	if x < gw || x >= c.w {
+	if x < gw || x >= c.editorWidth() {
 		return ui.Cursor{Shape: ui.CursorHidden}
 	}
 	shape := ui.CursorBlock
@@ -144,7 +139,7 @@ func (c *Core) cursorAt(x, y, gw int, mode vim.Mode) ui.Cursor {
 
 func (c *Core) renderStatus(g *ui.Grid, s edit.Text, prim edit.Range) {
 	th := &c.theme
-	y := c.h - 2
+	y := g.H - 2
 	if y < 1 {
 		return
 	}
@@ -221,7 +216,7 @@ func (c *Core) renderStatus(g *ui.Grid, s edit.Text, prim edit.Range) {
 }
 
 func (c *Core) renderMessage(g *ui.Grid, cur *ui.Cursor) {
-	y := c.h - 1
+	y := g.H - 1
 	if c.inCmd {
 		x := g.Text(0, y, g.W, ":", c.theme.Text)
 		for _, r := range c.cmd {

@@ -80,6 +80,22 @@ func (g *Grid) Resize(w, h int) {
 	g.Cells = g.Cells[:w*h]
 }
 
+// Blit copies src into g at offset x, y, clipping at the destination edges.
+func (g *Grid) Blit(src *Grid, x, y int) {
+	for sy := 0; sy < src.H; sy++ {
+		dy := y + sy
+		if dy < 0 || dy >= g.H {
+			continue
+		}
+		for sx := 0; sx < src.W; sx++ {
+			dx := x + sx
+			if dx >= 0 && dx < g.W {
+				g.Cells[dy*g.W+dx] = src.Cells[sy*src.W+sx]
+			}
+		}
+	}
+}
+
 // At returns the cell at x, y.
 func (g *Grid) At(x, y int) Cell { return g.Cells[y*g.W+x] }
 
@@ -116,6 +132,19 @@ func (g *Grid) Text(x, y, limit int, s string, st Style) int {
 		x += w
 	}
 	return x
+}
+
+// SetRune paints one rune like Text and returns the next display column.
+func (g *Grid) SetRune(x, y, limit int, r rune, st Style) int {
+	w := RuneWidth(r)
+	if x+w > min(limit, g.W) {
+		return x
+	}
+	g.Set(x, y, r, st)
+	for i := 1; i < w; i++ {
+		g.Set(x+i, y, 0, st)
+	}
+	return x + w
 }
 
 // RuneWidth is the number of cells r takes: 0 for combining marks, 2 for

@@ -1,0 +1,85 @@
+package core
+
+import "github.com/DmitriiTrifonov/ezh/internal/ui"
+
+// Render draws a frame and any active overlay into g.
+func (c *Core) Render(g *ui.Grid) ui.Cursor {
+	cur := c.renderBase(g)
+	if c.palette.kind != 0 {
+		return c.renderPalette(g, cur)
+	}
+	return cur
+}
+
+// renderBase draws the main layout. Subgrids are reused so steady-state
+// frames do not allocate.
+func (c *Core) renderBase(g *ui.Grid) ui.Cursor {
+	g.Resize(c.w, c.h)
+	g.Fill(0, 0, g.W, g.H, ' ', c.theme.Text)
+	if c.review.id != "" {
+		return c.renderReview(g)
+	}
+	if len(c.terminals) == 0 {
+		return c.renderWorkspace(g)
+	}
+
+	x, y, w, h := c.editorArea()
+	c.workspaceGrid.Resize(w, h)
+	cur := c.renderWorkspace(&c.workspaceGrid)
+	g.Blit(&c.workspaceGrid, x, y)
+	if _, focused := c.ActiveTerminal(); focused {
+		cur = ui.Cursor{Shape: ui.CursorHidden}
+	} else if cur.Shape != ui.CursorHidden {
+		cur.X += x
+		cur.Y += y
+	}
+
+	for i := range c.terminals {
+		tx, ty, tw, th := c.terminalRect(i)
+		focused := c.terminals[i].id == c.terminal.id
+		terminalCur := c.renderTerminalPanel(g, &c.terminals[i], tx, ty, tw, th, focused)
+		if focused {
+			cur = terminalCur
+		}
+	}
+	separatorStyle := c.theme.StatusDim
+	switch c.terminalDirection {
+	case "left", "right":
+		sx := x - 1
+		if c.terminalDirection == "right" {
+			sx = x + w
+		}
+		for sy := 0; sy < c.h; sy++ {
+			g.Set(sx, sy, '│', separatorStyle)
+		}
+	default:
+		sy := y - 1
+		if c.terminalDirection == "top" {
+			sy = y + h
+		}
+		for sx := 0; sx < c.w; sx++ {
+			g.Set(sx, sy, '─', separatorStyle)
+		}
+	}
+	return cur
+}
+
+func (c *Core) renderWorkspace(g *ui.Grid) ui.Cursor {
+	if c.project.visible && c.projectWidth() > 0 {
+		c.renderProject(g)
+	}
+	if c.splitValid() {
+		return c.renderSplit(g)
+	}
+	if !c.project.visible || c.projectWidth() == 0 {
+		return c.renderEditor(g)
+	}
+	x := c.editorX()
+	c.editorGrid.Resize(c.editorWidth(), g.H)
+	cur := c.renderEditor(&c.editorGrid)
+	g.Blit(&c.editorGrid, x, 0)
+	if cur.Shape != ui.CursorHidden {
+		cur.X += x
+	}
+	return cur
+}

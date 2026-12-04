@@ -244,6 +244,8 @@ func mouseAction(a core.MouseAction) string {
 		return "wheel_up"
 	case core.WheelDown:
 		return "wheel_down"
+	case core.Context:
+		return "context"
 	}
 	return ""
 }

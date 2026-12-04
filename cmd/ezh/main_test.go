@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/DmitriiTrifonov/ezh/internal/syntax"
 )
 
 func TestMCPConfig(t *testing.T) {
@@ -71,5 +73,44 @@ func TestAgentCommandDefaultAndOverride(t *testing.T) {
 	command, err = agentCommand([]string{"opencode", "run"})
 	if err != nil || strings.Join(command, " ") != "opencode run" {
 		t.Fatalf("explicit command %v, %v", command, err)
+	}
+}
+
+func TestGrammarFetchStaysInsideHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("EZH_HOME", home)
+	bin := t.TempDir()
+	git := `#!/bin/sh
+for last; do :; done
+mkdir -p "$last/src" "$last/queries"
+printf '/* generated parser */' > "$last/src/parser.c"
+printf '(comment) @comment\n' > "$last/queries/highlights.scm"
+`
+	cc := `#!/bin/sh
+out=
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi
+done
+printf 'dynamic library' > "$out"
+`
+	for name, body := range map[string]string{"git": git, "cc": cc} {
+		path := filepath.Join(bin, name)
+		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"grammar", "fetch", "go"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	library := syntax.GrammarLibrary(filepath.Join(home, "grammars"), "go")
+	if got := strings.TrimSpace(stdout.String()); got != library {
+		t.Fatalf("output %q, want %q", got, library)
+	}
+	for _, path := range []string{library, syntax.GrammarQuery(filepath.Join(home, "grammars"), "go"), filepath.Join(home, "cache", "grammars", "go", "src", "parser.c")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
 	}
 }

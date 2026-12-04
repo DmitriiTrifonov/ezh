@@ -1,7 +1,6 @@
 package core
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/DmitriiTrifonov/ezh/internal/buffer"
@@ -13,7 +12,7 @@ import (
 // process plugin) rather than the keyboard or the disk.
 const AuthorAgent buffer.Author = 3
 
-// BufferInfo describes the open document for the Core API.
+// BufferInfo describes an open document for the Core API.
 type BufferInfo struct {
 	Path    string
 	Name    string
@@ -21,13 +20,10 @@ type BufferInfo struct {
 	Version uint64
 }
 
-// BufferInfo returns the open document's identity and version.
-func (c *Core) BufferInfo() BufferInfo {
-	d := c.doc
-	return BufferInfo{Path: d.Path, Name: d.Name, Dirty: d.Dirty(), Version: d.buf.Version()}
-}
+// BufferInfo returns the active document's identity and version.
+func (c *Core) BufferInfo() BufferInfo { return bufferInfo(c.doc) }
 
-// BufferText returns the buffer text and the version it belongs to.
+// BufferText returns the active buffer text and the version it belongs to.
 func (c *Core) BufferText() (string, uint64) {
 	return c.text().String(), c.doc.buf.Version()
 }
@@ -36,40 +32,16 @@ func (c *Core) BufferText() (string, uint64) {
 // buffer.ErrStale when the caller read an older version, so an agent never
 // overwrites an edit it has not seen (docs/ARCHITECTURE.md, section 4.3).
 func (c *Core) EditAt(version uint64, start, end int, text string, author buffer.Author) (uint64, error) {
-	d := c.doc
-	if have := d.buf.Version(); version != have {
-		return have, fmt.Errorf("%w: have %d, edit based on %d", buffer.ErrStale, have, version)
-	}
-	if start < 0 || start > end || end > d.buf.Len() {
-		return version, fmt.Errorf("%w: edit [%d,%d) in document of %d bytes", buffer.ErrRange, start, end, d.buf.Len())
-	}
-	if err := d.ed.ApplyExternal(author, buffer.Edit{Start: start, End: end, Text: []byte(text)}); err != nil {
-		return d.buf.Version(), err
-	}
-	if c.km.Mode() != vim.Insert {
-		d.ed.ClampNormal()
-	}
-	c.follow()
-	return d.buf.Version(), nil
+	info, err := c.EditAtPath("", version, start, end, text, author)
+	return info.Version, err
 }
 
-// SaveBuffer writes the open document to disk. Unlike :w it never writes
+// SaveBuffer writes the active document to disk. Unlike :w it never writes
 // when the file changed on disk and the buffer has unsaved edits; the caller
 // has to resolve the conflict first.
 func (c *Core) SaveBuffer() (int64, error) {
-	d := c.doc
-	if d.Path == "" {
-		return 0, errors.New("no file name")
-	}
-	if d.conflict {
-		return 0, fmt.Errorf("%q changed on disk since it was loaded: resolve the conflict first", d.short())
-	}
-	n, err := d.save()
-	if err != nil {
-		return 0, err
-	}
-	c.info(fmt.Sprintf("%q %dL, %dB written", d.short(), d.buf.Snapshot().LineCount(), n))
-	return n, nil
+	_, n, err := c.SaveBufferPath("")
+	return n, err
 }
 
 // Reveal puts the cursor at the 1-based line and column and scrolls it into
@@ -89,17 +61,49 @@ func (c *Core) Reveal(line, col int) error {
 	return nil
 }
 
+// RevealPath opens path when needed, selects its tab and reveals the position.
+func (c *Core) RevealPath(path string, line, col int) error {
+	if path != "" {
+		t, err := c.buffer(path)
+		if err != nil {
+			if err := c.openTab(path); err != nil {
+				return err
+			}
+		} else {
+			for i, candidate := range c.tabs {
+				if candidate == t {
+					c.switchTab(i)
+					break
+				}
+			}
+		}
+	}
+	return c.Reveal(line, col)
+}
+
+// Open opens a file in a new tab, or selects its existing tab.
+func (c *Core) Open(path string) error { return c.openTab(path) }
+
 // Keys returns the active keymap name ("vim" or "select").
 func (c *Core) Keys() string { return c.km.Name() }
 
-// SetKeys switches the session's keymap.
+// SetKeys switches the keymap used by every editor tab.
 func (c *Core) SetKeys(name string) error {
-	km, err := vim.New(name, c.doc.ed)
-	if err != nil {
-		return err
+	c.syncTab()
+	kms := make([]vim.Keymap, len(c.tabs))
+	for i, t := range c.tabs {
+		km, err := vim.New(name, t.doc.ed)
+		if err != nil {
+			return err
+		}
+		kms[i] = km
 	}
-	c.doc.ed.ClampNormal()
-	c.km, c.cfg.Keys = km, name
+	for i, t := range c.tabs {
+		t.km = kms[i]
+		t.doc.ed.ClampNormal()
+	}
+	c.cfg.Keys = name
+	c.loadTab(c.activeTab)
 	c.info("keys = " + name)
 	return nil
 }

@@ -37,6 +37,8 @@ func TestKeyName(t *testing.T) {
 		{tcell.NewEventKey(tcell.KeyTab, 0, 0), "<Tab>"},
 		{tcell.NewEventKey(tcell.KeyLeft, 0, 0), "<Left>"},
 		{tcell.NewEventKey(tcell.KeyPgDn, 0, 0), "<PgDn>"},
+		{tcell.NewEventKey(tcell.KeyPgUp, 0, tcell.ModShift), "<S-PgUp>"},
+		{tcell.NewEventKey(tcell.KeyPgDn, 0, tcell.ModShift), "<S-PgDn>"},
 		{tcell.NewEventKey(tcell.KeyF5, 0, 0), ""},
 		{tcell.NewEventKey(tcell.KeyF10, 0, 0), "<F10>"},
 		// Ghostty with a Russian layout sends the Cyrillic codepoint with
@@ -66,7 +68,8 @@ func TestMouseTranslate(t *testing.T) {
 		{ev(2, 1, tcell.ButtonNone), core.Release, true},
 		{ev(2, 1, tcell.ButtonNone), 0, false},
 		{ev(2, 1, tcell.WheelDown), core.WheelDown, true},
-		{ev(2, 1, tcell.Button3), 0, false}, // right button: unused
+		{ev(2, 1, tcell.Button3), core.Context, true},
+		{ev(2, 1, tcell.Button3), 0, false}, // held right button
 	}
 	for i, st := range steps {
 		m, ok := s.translate(st.ev)

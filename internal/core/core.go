@@ -3,8 +3,8 @@
 // server's core loop calls Key, Mouse, DiskChanged, Render and the Core API
 // methods; the in-process client used by tests does the same.
 //
-// M0 has one document in one window; the command line understands :w, :q,
-// :wq, :x, :e, :keys, :detach, :agent and :<line>.
+// The editor shell owns tabs, vertical splits, the project tree, palettes and
+// tiled agent terminals alongside the active document.
 package core
 
 import (
@@ -27,13 +27,29 @@ import (
 
 // Core is the editor state.
 type Core struct {
-	cfg      config.Editor
-	theme    ui.Theme
-	doc      *Doc
-	km       vim.Keymap
-	terminal terminalState
-	review   reviewState
-	agentReq *AgentRequest
+	cfg               config.Editor
+	theme             ui.Theme
+	doc               *Doc
+	km                vim.Keymap
+	tabs              []*tabState
+	activeTab         int
+	tabHits           []tabHit
+	split             bool
+	splitLeft         int
+	splitRight        int
+	splitWidth        int
+	resizingSplit     bool
+	windowPrefix      bool
+	project           projectState
+	palette           paletteState
+	terminals         []terminalState
+	terminal          terminalState
+	terminalDirection string
+	terminalExtent    int
+	resizingTerminal  bool
+	review            reviewState
+	agentReq          *AgentRequest
+	leader            bool
 
 	w, h      int // screen size
 	top, left int // first visible line, first visible display column
@@ -60,17 +76,21 @@ type Core struct {
 	now func() time.Time
 
 	// Reused by every frame so rendering does not allocate.
-	line []byte
-	sels []edit.Range
-	num  []byte
+	line          []byte
+	sels          []edit.Range
+	num           []byte
+	editorGrid    ui.Grid
+	splitGrid     ui.Grid
+	workspaceGrid ui.Grid
 }
 
 // New opens path ("" for a scratch buffer) with the given settings.
 func New(cfg config.Editor, path string) (*Core, error) {
-	c := &Core{cfg: cfg, theme: ui.DefaultTheme(), now: time.Now, w: 80, h: 24}
+	c := &Core{cfg: cfg, theme: ui.DefaultTheme(), terminalDirection: "right", now: time.Now, w: 80, h: 24}
 	if err := c.open(path); err != nil {
 		return nil, err
 	}
+	c.initProject()
 	return c, nil
 }
 
@@ -83,7 +103,13 @@ func (c *Core) open(path string) error {
 	if err != nil {
 		return err
 	}
-	c.doc, c.km, c.top, c.left = d, km, 0, 0
+	t := &tabState{doc: d, km: km}
+	if len(c.tabs) == 0 {
+		c.tabs = append(c.tabs, t)
+	} else {
+		c.tabs[c.activeTab] = t
+	}
+	c.loadTab(c.activeTab)
 	if isNew {
 		c.info(fmt.Sprintf("%q [new file]", d.short()))
 	}
@@ -130,9 +156,12 @@ func (c *Core) Title() string {
 	return "ezh — " + name
 }
 
-func (c *Core) info(s string)   { c.msg, c.msgErr = s, false }
-func (c *Core) fail(s string)   { c.msg, c.msgErr = s, true }
-func (c *Core) textRows() int   { return max(c.h-2, 1) }
+func (c *Core) info(s string) { c.msg, c.msgErr = s, false }
+func (c *Core) fail(s string) { c.msg, c.msgErr = s, true }
+func (c *Core) textRows() int {
+	_, _, _, height := c.editorArea()
+	return max(height-2-c.tabRows(), 1)
+}
 func (c *Core) text() edit.Text { return c.doc.ed.Text() }
 
 // Resize sets the screen size.
@@ -143,6 +172,7 @@ func (c *Core) Resize(w, h int) {
 
 // Key handles one key in the keymaps' notation ("x", "<Esc>", "<C-r>").
 func (c *Core) Key(k string) {
+	defer c.doc.syncSyntax()
 	if c.pasting {
 		if r := keyText(k); r != 0 {
 			c.paste = append(c.paste, r)
@@ -164,14 +194,42 @@ func (c *Core) Key(k string) {
 		c.cmdKey(k)
 		return
 	}
+	if c.palette.kind != 0 {
+		c.paletteKey(k)
+		return
+	}
+	if k == "<C-q>" {
+		c.detachPrefix = true
+		c.info("detach: Ctrl-q d (the session keeps running)")
+		return
+	}
+	if c.leader {
+		c.leader = false
+		c.leaderKey(k)
+		return
+	}
+	if c.windowPrefix {
+		c.windowPrefix = false
+		c.splitKey(k)
+		return
+	}
+	if k == "<C-w>" && c.splitValid() && c.km.Mode() == vim.Normal {
+		c.windowPrefix = true
+		return
+	}
+	if (k == " " || k == "<Space>") && c.km.Mode() == vim.Normal && !c.km.Pending() {
+		c.leader = true
+		c.info("leader: Space search · a actions · e project · i agents")
+		return
+	}
+	if c.project.focused {
+		c.projectKey(k)
+		return
+	}
 	insert := c.km.Mode() == vim.Insert
 	switch k {
 	case "<C-s>":
 		c.exec("w")
-		return
-	case "<C-q>":
-		c.detachPrefix = true
-		c.info("detach: Ctrl-q d (the session keeps running)")
 		return
 	case "<PgDn>", "<PgUp>":
 		c.page(k == "<PgDn>", c.textRows()-2)
@@ -222,6 +280,7 @@ func keyText(k string) rune {
 // are inserted as text before the cursor in one undo step, whatever the
 // mode, instead of being run as commands.
 func (c *Core) Paste(start bool) {
+	defer c.doc.syncSyntax()
 	if start {
 		c.pasting, c.paste = true, c.paste[:0]
 		return
@@ -290,7 +349,7 @@ func (c *Core) follow() {
 		c.top = line - (rows - 1 - so)
 	}
 	col := c.displayCol(s, head)
-	if tw := c.w - c.gutterWidth(s); tw > 0 {
+	if tw := c.editorWidth() - c.gutterWidth(s); tw > 0 {
 		if col < c.left {
 			c.left = col
 		}
@@ -326,11 +385,25 @@ func (c *Core) displayCol(s edit.Text, off int) int {
 	return col
 }
 
-// DiskChanged is called by the client when the open file changed on disk.
-// A clean buffer reloads (one undo step, so u brings back the old text); a
-// buffer with unsaved edits keeps them and marks the conflict.
+// DiskChanged reloads the active file after an external change.
 func (c *Core) DiskChanged() {
-	d := c.doc
+	c.diskChanged(c.doc, c.km)
+	c.doc.syncSyntax()
+}
+
+// DiskChangedPath reloads one open file after an external change. A clean
+// buffer reloads as one undo step; unsaved edits are kept and marked as a
+// conflict. Background tabs are reloaded without becoming active.
+func (c *Core) DiskChangedPath(path string) {
+	t, err := c.buffer(path)
+	if err != nil {
+		return
+	}
+	c.diskChanged(t.doc, t.km)
+	t.doc.syncSyntax()
+}
+
+func (c *Core) diskChanged(d *Doc, km vim.Keymap) {
 	if d.Path == "" {
 		return
 	}
@@ -361,11 +434,13 @@ func (c *Core) DiskChanged() {
 		c.fail("reload: " + err.Error())
 		return
 	}
-	if c.km.Mode() != vim.Insert {
+	if km.Mode() != vim.Insert {
 		d.ed.ClampNormal()
 	}
 	c.info(fmt.Sprintf("%q reloaded: it changed on disk (u undoes)", d.short()))
-	c.follow()
+	if d == c.doc {
+		c.follow()
+	}
 }
 
 // cmdKey edits the : command line.
@@ -404,8 +479,8 @@ func (c *Core) exec(line string) {
 	switch name {
 	case "w", "write":
 		c.write(arg, bang)
-	case "q", "quit":
-		if d.Dirty() && !bang {
+	case "q", "quit", "qa", "qall":
+		if c.anyDirty() && !bang {
 			c.fail("unsaved changes: :w saves, :q! discards them")
 			return
 		}
@@ -416,9 +491,74 @@ func (c *Core) exec(line string) {
 				return
 			}
 		}
+		if c.anyDirty() && !bang {
+			c.fail("other tabs have unsaved changes")
+			return
+		}
 		c.quit = true
 	case "e", "edit":
 		c.edit(arg, bang)
+	case "tabnew", "tabe", "tabedit":
+		if err := c.openTab(arg); err != nil {
+			c.fail(err.Error())
+		}
+	case "tabnext", "tabn":
+		if arg == "" {
+			c.nextTab(1)
+		} else if n, err := strconv.Atoi(arg); err == nil && n > 0 && n <= len(c.tabs) {
+			c.switchTab(n - 1)
+		} else {
+			c.fail("usage: :tabnext [tab-number]")
+		}
+	case "tabprev", "tabp", "tabprevious":
+		if arg != "" {
+			c.fail("usage: :tabprev")
+			return
+		}
+		c.nextTab(-1)
+	case "tabclose", "tabc":
+		c.closeTab(bang)
+	case "vsplit", "vs", "vsp":
+		if err := c.openSplit(arg); err != nil {
+			c.fail(err.Error())
+		}
+	case "only", "closewindow", "winc":
+		c.closeSplit()
+	case "wincmd", "win":
+		if arg == "" {
+			c.fail("usage: :wincmd h|l|w|c")
+			return
+		}
+		c.splitKey(arg)
+	case "buffers", "ls", "tabs":
+		c.info(c.BufferSummary())
+	case "search", "everywhere":
+		c.openSearch()
+	case "actions", "action":
+		c.openActions()
+	case "project", "tree":
+		c.toggleProject()
+	case "set":
+		switch arg {
+		case "number", "nu":
+			c.cfg.LineNumbers = true
+		case "nonumber", "nonu":
+			c.cfg.LineNumbers = false
+		default:
+			c.fail("usage: :set number|nonumber")
+		}
+	case "buffer", "b":
+		t, err := c.buffer(arg)
+		if err != nil {
+			c.fail(err.Error())
+			return
+		}
+		for i, candidate := range c.tabs {
+			if candidate == t {
+				c.switchTab(i)
+				return
+			}
+		}
 	case "keys":
 		if arg == "" {
 			c.info("keys = " + c.km.Name())

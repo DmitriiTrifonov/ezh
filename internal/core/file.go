@@ -28,9 +28,10 @@ type Doc struct {
 	Path string // absolute; "" for a scratch buffer
 	Name string // Path for display: relative to the working directory when inside it
 
-	buf  *buffer.Buffer
-	ed   *edit.Editor
-	lang *syntax.Lang
+	buf           *buffer.Buffer
+	ed            *edit.Editor
+	lang          *syntax.Document
+	syntaxVersion uint64
 
 	saved    uint64 // buffer version that matches the file on disk
 	conflict bool   // the file changed on disk while there were unsaved edits
@@ -66,7 +67,7 @@ func openDoc(path string) (*Doc, bool, error) {
 	case isNew:
 	case err != nil:
 		if fi, serr := os.Stat(abs); serr == nil && fi.IsDir() {
-			return nil, false, fmt.Errorf("%s is a directory: the file tree comes in M3, open a file", path)
+			return nil, false, fmt.Errorf("%s is a directory: open a file inside it", path)
 		}
 		return nil, false, err
 	}
@@ -78,6 +79,7 @@ func (d *Doc) attach(b *buffer.Buffer) {
 	d.buf = b
 	d.ed = edit.New(b, AuthorUser)
 	d.saved = b.Version()
+	d.newSyntax()
 }
 
 func (d *Doc) setPath(abs string) {
@@ -88,7 +90,27 @@ func (d *Doc) setPath(abs string) {
 			d.Name = rel
 		}
 	}
-	d.lang = syntax.ForPath(abs)
+	d.lang.Close()
+	d.lang = nil
+	if d.buf != nil {
+		d.newSyntax()
+	}
+}
+
+func (d *Doc) newSyntax() {
+	d.syntaxVersion = d.buf.Version()
+	d.lang = syntax.NewDocument(d.Path, d.syntaxVersion, d.buf.Snapshot().Bytes())
+}
+
+func (d *Doc) syncSyntax() {
+	if d.lang == nil {
+		d.newSyntax()
+		return
+	}
+	if version := d.buf.Version(); d.syntaxVersion != version {
+		d.syntaxVersion = version
+		d.lang.Update(version, d.buf.Snapshot().Bytes())
+	}
 }
 
 // save writes the buffer to d.Path atomically: a temporary file in the same

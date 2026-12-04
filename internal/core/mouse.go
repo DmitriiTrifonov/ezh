@@ -18,6 +18,7 @@ const (
 	Release
 	WheelUp
 	WheelDown
+	Context
 )
 
 // Mouse is a mouse event in screen cells.
@@ -40,6 +41,41 @@ func (c *Core) Mouse(m Mouse) {
 	if c.pasting {
 		return
 	}
+	if c.paletteMouse(m) {
+		return
+	}
+	if c.terminalMouse(m) {
+		return
+	}
+	originX, originY, width, height := c.editorArea()
+	if m.X < originX || m.X >= originX+width || m.Y < originY || m.Y >= originY+height {
+		return
+	}
+	local := Mouse{X: m.X - originX, Y: m.Y - originY, Action: m.Action}
+	if m.Action == Context {
+		local.Action = Press
+		c.editorMouse(local)
+		local.Action = Release
+		c.editorMouse(local)
+		c.openContext(m.X, m.Y)
+		return
+	}
+	c.editorMouse(local)
+}
+
+func (c *Core) editorMouse(m Mouse) {
+	if m.Action == Press {
+		c.FocusEditor()
+	}
+	if c.splitMouse(m) {
+		return
+	}
+	if c.projectMouse(m) {
+		return
+	}
+	if m.Action == Press {
+		c.project.focused = false
+	}
 	switch m.Action {
 	case WheelUp, WheelDown:
 		n := wheelStep
@@ -56,7 +92,13 @@ func (c *Core) Mouse(m Mouse) {
 	if m.Action == Press && c.inCmd {
 		c.inCmd = false
 	}
-	pos, ok := c.hit(m.X, m.Y)
+	if m.Action == Press {
+		if index, ok := c.tabAt(m.X-c.editorX(), m.Y); ok {
+			c.switchTab(index)
+			return
+		}
+	}
+	pos, ok := c.hit(m.X-c.editorX(), m.Y)
 	if !ok {
 		return
 	}
@@ -71,7 +113,7 @@ func (c *Core) Mouse(m Mouse) {
 			c.km.Feed("<Esc>")
 			s = c.text()
 		}
-		if m.Y >= c.textRows() { // dragging below the text scrolls
+		if m.Y >= c.textRows()+c.tabRows() { // dragging below the text scrolls
 			c.top = min(c.top+1, edit.LastLine(s))
 		}
 		anchor := edit.ClampNormal(s, c.press.pos)
@@ -125,6 +167,10 @@ func (c *Core) hit(x, y int) (int, bool) {
 		return 0, false
 	}
 	s := c.text()
+	y -= c.tabRows()
+	if y < 0 {
+		return 0, false
+	}
 	y = min(y, c.textRows()-1)
 	line := min(c.top+y, edit.LastLine(s))
 	start := c.loadLine(s, line)

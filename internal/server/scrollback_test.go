@@ -1,0 +1,55 @@
+package server
+
+import (
+	"testing"
+
+	"github.com/DmitriiTrifonov/ezh/internal/core"
+	"github.com/DmitriiTrifonov/ezh/internal/proto"
+)
+
+func TestAgentScrollbackMouseAndKeys(t *testing.T) {
+	opt, sess, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 100, 12, "")
+
+	started := callT[proto.AgentRunResult](t, cli, proto.MethodAgentRun, proto.AgentRunParams{Command: []string{
+		"/bin/sh", "-c", `printf 'history-00\nhistory-01\nhistory-02\nhistory-03\nhistory-04\nhistory-05\nhistory-06\nhistory-07\nhistory-08\nhistory-09\nhistory-10\nhistory-11\nhistory-12\nhistory-13\nhistory-14\nhistory-15\nhistory-16\nhistory-17\nhistory-18\nhistory-19\n'; sleep 30`,
+	}})
+	id := started.Agent.ID
+	waitForFrame(t, frames, "history-19")
+	drainAgentFrames(frames)
+
+	notify(t, cli, proto.MethodInputMouse, proto.InputMouse{X: 99, Y: 0, Action: "wheel_up"})
+	waitForFrame(t, frames, "SCROLLBACK")
+	if top := agentViewport(t, sess, id); top < 0 {
+		t.Fatal("mouse wheel did not enter scrollback")
+	}
+
+	drainAgentFrames(frames)
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<S-PgUp>"})
+	waitForFrame(t, frames, "history-00")
+	if top := agentViewport(t, sess, id); top != 0 {
+		t.Fatalf("viewport after Shift-PgUp = %d, want 0", top)
+	}
+}
+
+func drainAgentFrames(frames <-chan proto.Frame) {
+	for len(frames) > 0 {
+		<-frames
+	}
+}
+
+func agentViewport(t *testing.T, sess *Session, id string) int {
+	t.Helper()
+	v, ok := sess.call(func(c *core.Core) any {
+		top, _ := c.TerminalViewport(id)
+		return top
+	})
+	if !ok {
+		t.Fatal("session stopped")
+	}
+	return v.(int)
+}

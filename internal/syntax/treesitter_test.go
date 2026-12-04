@@ -1,0 +1,88 @@
+//go:build cgo && !notreesitter
+
+package syntax
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	_ "github.com/tree-sitter/tree-sitter-go/bindings/go"
+)
+
+func TestDynamicTreeSitterDocument(t *testing.T) {
+	if _, err := exec.LookPath("cc"); err != nil {
+		t.Skip("C compiler is not available")
+	}
+	command := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/tree-sitter/tree-sitter-go")
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("locate Go grammar: %v: %s", err, output)
+	}
+	source := strings.TrimSpace(string(output))
+	dir := t.TempDir()
+	library := GrammarLibrary(dir, "go")
+	compile := exec.Command("cc", "-O0", "-fPIC", "-shared", "-I", filepath.Join(source, "src"), "-o", library, filepath.Join(source, "src", "parser.c"))
+	if output, err := compile.CombinedOutput(); err != nil {
+		t.Fatalf("compile dynamic grammar: %v: %s", err, output)
+	}
+	query, err := os.ReadFile(filepath.Join(source, "queries", "highlights.scm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(GrammarQuery(dir, "go"), query, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := grammarDir()
+	SetGrammarDir(dir)
+	defer SetGrammarDir(previous)
+	if _, err := loadDynamicGrammar("go"); err != nil {
+		t.Fatal(err)
+	}
+
+	text := []byte("package main\n/* first\nsecond */\nfunc main() {\n\ts := `raw\ntext`\n\tprintln(s)\n}\n")
+	doc := NewDocument("main.go", 1, text)
+	if !doc.UsingTreeSitter() {
+		t.Fatal("dynamic grammar was not loaded")
+	}
+	defer doc.Close()
+	assertLineKind(t, doc, 1, "/* first", Comment, "/* first")
+	assertLineKind(t, doc, 2, "second */", Comment, "second */")
+	assertLineKind(t, doc, 4, "\ts := `raw", String, "`raw")
+	assertLineKind(t, doc, 5, "text`", String, "text`")
+	assertLineKind(t, doc, 3, "func main() {", Keyword, "func")
+	assertLineKind(t, doc, 3, "func main() {", Function, "main")
+
+	updated := []byte("package main\n// fresh\nfunc main() {}\n")
+	doc.Update(2, updated)
+	assertLineKind(t, doc, 1, "// fresh", Comment, "// fresh")
+	line := []byte("package main")
+	doc.Line(0, line)
+	if n := testing.AllocsPerRun(100, func() { doc.Line(0, line) }); n != 0 {
+		t.Fatalf("cached tree-sitter line allocated %.2f times", n)
+	}
+}
+
+func TestTreeSitterFallsBackToRegex(t *testing.T) {
+	previous := grammarDir()
+	SetGrammarDir(t.TempDir())
+	defer SetGrammarDir(previous)
+	doc := NewDocument("main.go", 1, []byte("package main // comment\n"))
+	if doc.UsingTreeSitter() {
+		t.Fatal("missing grammar unexpectedly loaded")
+	}
+	assertLineKind(t, doc, 0, "package main // comment", Keyword, "package")
+	assertLineKind(t, doc, 0, "package main // comment", Comment, "// comment")
+}
+
+func assertLineKind(t *testing.T, doc *Document, row int, line string, kind Kind, want string) {
+	t.Helper()
+	for _, span := range doc.Line(row, []byte(line)) {
+		if span.Kind == kind && line[span.Start:span.End] == want {
+			return
+		}
+	}
+	t.Errorf("line %d %q has no %v span %q: %#v", row, line, kind, want, doc.Line(row, []byte(line)))
+}

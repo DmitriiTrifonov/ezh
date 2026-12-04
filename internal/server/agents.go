@@ -72,13 +72,14 @@ func (s *Session) registerAgents(m *rpc.Mux) {
 		}) {
 			return nil, rpc.Internal(errors.New("session is stopping"))
 		}
+		s.resizeAgents()
 		return true, nil
 	})
 }
 
-// startAgent launches a command and shows its screen. A command may finish
-// before its first screen is shown; in that case the editor stays visible,
-// because a panel nobody can type into would look hung.
+// startAgent launches a command and shows its screen beside the editor. A
+// command may finish before its first screen is shown; in that case focus
+// stays in the editor, because a panel nobody can type into would look hung.
 func (s *Session) startAgent(command []string) (agent.Info, error) {
 	info, err := s.agents.Start(agent.Options{
 		Dir:      s.dir,
@@ -124,45 +125,59 @@ func (s *Session) showAgent(id string) *rpc.Error {
 			title += " [exited]"
 		}
 	}
-	var w, h int
+	s.invalidateClients()
 	if !s.run(func(c *core.Core) {
 		c.ShowTerminal(id, title, frame)
-		w, h = c.TerminalSize()
 	}) {
 		return rpc.Internal(errors.New("session is stopping"))
 	}
-	if err := p.Resize(w, h); err != nil && info.Running {
-		return rpc.Internal(err)
-	}
+	s.resizeAgents()
 	return nil
 }
 
-func (s *Session) resizeActiveAgent() {
-	var id string
-	var w, h int
+func (s *Session) resizeAgents() {
+	var sizes []core.TerminalPanelSize
 	if !s.run(func(c *core.Core) {
-		id, _ = c.ActiveTerminal()
-		w, h = c.TerminalSize()
-	}) || id == "" {
+		sizes = c.TerminalSizes()
+	}) {
 		return
 	}
-	if p, _, ok := s.agents.Get(id); ok {
-		_ = p.Resize(w, h)
+	for _, size := range sizes {
+		p, info, ok := s.agents.Get(size.ID)
+		if !ok || !info.Running {
+			continue
+		}
+		w, h := p.Size()
+		if w != size.Width || h != size.Height {
+			_ = p.Resize(size.Width, size.Height)
+		}
 	}
 }
 
 func (s *Session) agentOutput(id string) {
+	s.refreshAgentView(id)
+}
+
+func (s *Session) refreshAgentView(id string) {
 	p, _, ok := s.agents.Get(id)
 	if !ok {
 		return
 	}
-	frame := p.Snapshot()
+	top := -1
+	visible := false
+	if !s.run(func(c *core.Core) {
+		top, visible = c.TerminalViewport(id)
+	}) || !visible {
+		return
+	}
+	frame := p.SnapshotAt(top)
 	s.run(func(c *core.Core) { c.UpdateTerminal(id, frame) })
 }
 
 // agentExit returns the editor to whoever was watching the agent and sends
 // clients opened just to follow it back to their shell.
 func (s *Session) agentExit(id string, err error) {
+	s.invalidateClients()
 	s.run(func(c *core.Core) { c.TerminalExited(id, exitCode(err)) })
 	s.detachWatching(id)
 }
@@ -216,6 +231,7 @@ func (s *Session) handleAgentRequest(req core.AgentRequest) {
 			}
 			c.Info("agent " + req.ID + " closed")
 		})
+		s.resizeAgents()
 	}
 }
 
@@ -236,7 +252,7 @@ func (s *Session) agentRun(command []string) {
 	}
 	s.run(func(c *core.Core) {
 		if info.Running {
-			c.Info("agent " + info.ID + " started; F10 or Ctrl-q a returns to the editor")
+			c.Info("agent " + info.ID + " started; F10 focuses the editor, Ctrl-q a hides the panel")
 		} else {
 			c.Info(fmt.Sprintf("agent %s exited (code %d); ezh agent show %s", info.ID, info.ExitCode, info.ID))
 		}

@@ -110,6 +110,12 @@ func (cc *clientConn) resize(w, h int) {
 	cc.mu.Unlock()
 }
 
+func (cc *clientConn) invalidate() {
+	cc.mu.Lock()
+	cc.full = true
+	cc.mu.Unlock()
+}
+
 // watch tells the session to detach this client when the agent exits. A
 // client opened by `ezh agent run` uses it to return to its shell.
 func (cc *clientConn) watch(id string) {
@@ -210,6 +216,8 @@ func actionFromName(s string) (core.MouseAction, bool) {
 		return core.WheelUp, true
 	case "wheel_down":
 		return core.WheelDown, true
+	case "context":
+		return core.Context, true
 	}
 	return 0, false
 }
