@@ -62,6 +62,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return bridgeCmd(args[1:], os.Stdin, stdout, stderr)
 	case "ssh":
 		return sshCmd(args[1:], stdout, stderr)
+	case "mergetool":
+		return mergetoolCmd(args[1:], stdout, stderr)
 	case "ls":
 		return listCmd(stdout, stderr)
 	case "kill":
@@ -648,6 +650,7 @@ Usage:
   ezh bridge [--session <s>]  relay stdio to a session socket (used by ssh)
   ezh ssh [--session <s>] <host> [path]
                               attach to a session on another host over ssh
+  ezh mergetool <merged>      open the 3-way view for git mergetool
   ezh ls                      list sessions, clients and files
   ezh kill <session>          stop a session
   ezh serve --headless [path] run a session without a TUI

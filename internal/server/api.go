@@ -247,6 +247,23 @@ func (s *Session) register(cc *clientConn) {
 		return true, nil
 	})
 
+	m.Handle(proto.MethodUIMerge, func(_ context.Context, p json.RawMessage) (any, *rpc.Error) {
+		var in proto.UIMergeParams
+		if err := json.Unmarshal(p, &in); err != nil {
+			return nil, rpc.InvalidParams(err)
+		}
+		var rerr error
+		if !s.run(func(c *core.Core) {
+			rerr = c.OpenMerge(in.Path)
+		}) {
+			return nil, rpc.Internal(errors.New("session is stopping"))
+		}
+		if rerr != nil {
+			return nil, rpc.InvalidParams(rerr)
+		}
+		return true, nil
+	})
+
 	m.Handle(proto.MethodUIAttach, func(_ context.Context, p json.RawMessage) (any, *rpc.Error) {
 		var in proto.AttachParams
 		if err := json.Unmarshal(p, &in); err != nil {

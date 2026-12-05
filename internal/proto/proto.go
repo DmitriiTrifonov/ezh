@@ -39,6 +39,7 @@ const (
 	MethodBufferSave = "buffer.save"
 
 	MethodUIReveal = "ui.reveal"
+	MethodUIMerge  = "ui.merge" // open the 3-way view for a conflicted file
 	MethodUINotify = "ui.notify"
 	MethodUIAsk    = "ui.ask"
 	MethodUIAttach = "ui.attach" // a TUI client starts receiving frames
@@ -259,6 +260,12 @@ type RevealParams struct {
 	Path string `json:"path,omitempty"`
 	Line int    `json:"line"`
 	Col  int    `json:"col"`
+}
+
+// UIMergeParams opens the 3-way merge view for a file with conflict markers.
+// An empty path means the active buffer, like :git merge.
+type UIMergeParams struct {
+	Path string `json:"path,omitempty"`
 }
 
 // UINotifyParams asks the editor to show a notification.

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -164,6 +166,35 @@ func TestGitStatusConflictOpensMerge(t *testing.T) {
 	if !c.merge.active {
 		msg, _ := c.Message()
 		t.Fatalf("conflict status did not open merge: %s", msg)
+	}
+}
+
+func TestOpenMergePath(t *testing.T) {
+	c, _ := newCore(t, "package main\n")
+	setTestGit(t, c, git.Status{Branch: "main"}, nil, nil)
+	dir := filepath.Dir(c.doc.Path)
+	plain := filepath.Join(dir, "plain.go")
+	conflicted := filepath.Join(dir, "conflicted.go")
+	if err := os.WriteFile(plain, []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(conflicted, []byte(conflictText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.OpenMerge(plain); err == nil || !strings.Contains(err.Error(), "no conflict markers") {
+		t.Fatalf("OpenMerge(plain) = %v", err)
+	}
+	if c.merge.active {
+		t.Fatal("a file without markers opened the merge view")
+	}
+	if err := c.OpenMerge(conflicted); err != nil {
+		t.Fatalf("OpenMerge(conflicted): %v", err)
+	}
+	if !c.merge.active || c.doc.Path != conflicted {
+		t.Fatalf("merge active=%v path=%q, want %q", c.merge.active, c.doc.Path, conflicted)
+	}
+	if len(c.merge.choices) != 1 {
+		t.Fatalf("choices = %+v", c.merge.choices)
 	}
 }
 

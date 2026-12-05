@@ -22,6 +22,9 @@ type Options struct {
 	Mouse bool
 	Keys  string // keymap to request from the session, "" to keep its own
 	Agent string // detach when this agent exits (ezh agent run)
+	// Done, when non-nil and closed, detaches this client without touching
+	// the session. `ezh mergetool` closes it once the conflict is gone.
+	Done <-chan struct{}
 }
 
 // debounce coalesces the bursts of events one save produces (write,
@@ -68,6 +71,8 @@ func run(scr tcell.Screen, c *core.Core, opt Options) error {
 	for !c.Quit() && !c.Detach() {
 		t.paint()
 		select {
+		case <-opt.Done:
+			return nil
 		case ev := <-events:
 			t.handle(ev)
 			for len(events) > 0 && !c.Quit() && !c.Detach() { // a paste or a fast typist: paint once

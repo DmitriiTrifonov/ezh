@@ -9,7 +9,7 @@ A terminal IDE that combines vim keys with IntelliJ IDEA tooling and is built fo
 - **Tree-sitter highlighting.** Dynamically loaded grammars support multiline constructs; a cached regex highlighter remains the fallback when a grammar is unavailable or CGO is disabled.
 - **Language servers.** Lazy LSP processes per language and workspace root provide diagnostics, completion, hover, definition, references, rename, code actions and formatting. Servers are configured in `[languages]`; `ezh lsp install` keeps them under `$EZH_HOME`.
 - **Debugging.** Breakpoints in the gutter, `F5`/`F9`/`F10`/`F11` stepping and a Debug panel with the call stack and variables. Go runs through `dlv dap`; any other Debug Adapter Protocol adapter is configured in `[debuggers]`. The same `debug.*` operations are available through the Core API and MCP.
-- **Git in the editor.** Gutter signs, `]c`/`[c` hunk navigation, stage/revert by hunk, inline blame, a commit window, log with commit patches, branches, stash, worktrees and a 3-way merge view for conflicts (ours | result | theirs). The same status/diff/stage/commit operations are exposed through the Core API and MCP.
+- **Git in the editor.** Gutter signs, `]c`/`[c` hunk navigation, stage/revert by hunk, inline blame, a commit window, log with commit patches, branches, stash, worktrees and a 3-way merge view for conflicts (ours | result | theirs). `ezh mergetool` plugs that view into `git mergetool`. The same status/diff/stage/commit operations are exposed through the Core API and MCP.
 - **Detach and keep working.** The session runs as a server and the TUI is only a client. Agents and unsaved buffers survive detach.
 - **Remote sessions.** `ezh ssh host /path/to/project` starts the session on that host and attaches the local TUI over SSH. Detach closes only the SSH connection; the remote session, its agents and unsaved buffers keep running.
 - **Any agent CLI.** `:agent run -- <command>` in the editor (or `ezh agent run -- <command>` from a shell) starts exactly the command supplied by the user. An optional default can be configured; an explicit command always overrides it. Kimi Code, OpenCode, Pi, Claude and other CLIs run in server-owned PTY panels.
@@ -125,6 +125,16 @@ Space g m            merge view for conflict markers
 In the commit window `Space` toggles a file, `a` toggles all, `Tab` moves to the message, `Ctrl-s` commits and `Ctrl-a` toggles amend. In the log, `j`/`k` select a commit and `Enter` opens its patch; `Esc` returns. A conflicting file opens the merge view from the git status palette with `Enter`; there `o` takes ours, `t` theirs, `b` both, `u` undoes a choice, `n`/`p` move between conflicts, and `Ctrl-s` applies the result, saves the file and stages it. Closing the view without `Ctrl-s` leaves the buffer untouched. Git commands run asynchronously in the session: the editor never waits for the CLI, and the branch update still appears after an agent stages or commits through the API.
 
 `git.status`, `git.diff`, `git.stage` and `git.commit` are available to agents through the Core API; `ezh mcp` exposes them as `git_status`, `git_diff`, `git_stage` and `git_commit`.
+
+### git mergetool
+
+`ezh mergetool` opens the same 3-way view from `git mergetool`. It accepts either one merged file or git's `$LOCAL $BASE $REMOTE $MERGED` order. The editor runs in the project session, so the session (with its buffers and agents) survives after the tool exits. Once the saved file has no conflict markers left, the TUI closes by itself, the file is staged and the command exits with code 0; detaching with conflicts still present exits with 1.
+
+```sh
+git config --global merge.tool ezh
+git config --global mergetool.ezh.cmd 'ezh mergetool "$LOCAL" "$BASE" "$REMOTE" "$MERGED"'
+git config --global mergetool.ezh.trustExitCode true
+```
 
 ## Debugging
 

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -34,23 +35,23 @@ type mergeState struct {
 // openMerge shows the 3-way view for the conflict markers in the active
 // buffer. The buffer itself is untouched until every conflict has a choice
 // and the user applies the result.
-func (c *Core) openMerge() {
+func (c *Core) openMerge() error {
 	if c.git.root == "" {
 		c.fail("not a git repository")
-		return
+		return errors.New("not a git repository")
 	}
 	if c.doc.Path == "" {
 		c.fail("merge needs a file on disk")
-		return
+		return errors.New("merge needs a file on disk")
 	}
 	doc, err := merge.Parse(c.text().String())
 	if err != nil {
 		c.fail("merge: " + err.Error())
-		return
+		return fmt.Errorf("merge: %w", err)
 	}
 	if len(doc.Conflicts) == 0 {
 		c.fail("no conflict markers in " + c.doc.short())
-		return
+		return fmt.Errorf("no conflict markers in %s", c.doc.short())
 	}
 	c.merge = mergeState{
 		active:  true,
@@ -64,6 +65,20 @@ func (c *Core) openMerge() {
 	c.mergeRebuild()
 	c.mergeScrollToSelected()
 	c.info(fmt.Sprintf("merge: %d conflicts; o ours, t theirs, b both", len(doc.Conflicts)))
+	return nil
+}
+
+// OpenMerge selects path (when it is not empty) and opens the 3-way view for
+// its conflict markers. It is the Core API entry point behind `ezh
+// mergetool`; without a path it works on the active buffer, like :git merge.
+func (c *Core) OpenMerge(path string) error {
+	if path != "" {
+		if err := c.RevealPath(path, 1, 1); err != nil {
+			c.fail("merge: " + err.Error())
+			return fmt.Errorf("merge: %w", err)
+		}
+	}
+	return c.openMerge()
 }
 
 func (m *mergeState) firstUnresolved() int {

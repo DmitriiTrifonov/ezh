@@ -90,6 +90,8 @@ func attach(scr tcell.Screen, rw io.ReadWriteCloser, opt Options) error {
 
 	for {
 		select {
+		case <-opt.Done:
+			return nil
 		case ev := <-events:
 			r.handle(ev)
 			for len(events) > 0 {

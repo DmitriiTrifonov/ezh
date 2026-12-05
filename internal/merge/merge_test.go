@@ -1,6 +1,8 @@
 package merge
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -149,6 +151,35 @@ func TestParseErrors(t *testing.T) {
 		if _, err := Parse(text); err == nil {
 			t.Fatalf("Parse(%q) succeeded, want an error", text)
 		}
+	}
+}
+
+func TestResolved(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "merged.txt")
+	cases := []struct {
+		text string
+		want bool
+	}{
+		{"one\ntwo\n", true},
+		{"", true},
+		{sample, false},
+		{"<<<<<<< HEAD\nunterminated\n", false}, // malformed markers need a human
+	}
+	for _, tc := range cases {
+		if err := os.WriteFile(path, []byte(tc.text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := Resolved(path)
+		if err != nil {
+			t.Fatalf("Resolved(%q): %v", tc.text, err)
+		}
+		if got != tc.want {
+			t.Errorf("Resolved(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+	if _, err := Resolved(filepath.Join(dir, "missing")); err == nil {
+		t.Fatal("Resolved on a missing file succeeded")
 	}
 }
 

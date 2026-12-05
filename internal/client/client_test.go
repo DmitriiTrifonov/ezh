@@ -302,6 +302,59 @@ func TestAttachRemote(t *testing.T) {
 	}
 }
 
+// TestAttachDoneClosesClient is the `ezh mergetool` path: another goroutine
+// decides that the client has nothing left to show.
+func TestAttachDoneClosesClient(t *testing.T) {
+	t.Setenv(config.EnvHome, t.TempDir())
+	paths, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(path, []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := server.New(server.Options{Paths: paths, Name: "done", Path: path, Editor: config.Default().Editor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := make(chan struct{})
+	go func() { _ = sess.Serve(context.Background()); close(served) }()
+	defer func() {
+		sess.Stop()
+		select {
+		case <-served:
+		case <-time.After(3 * time.Second):
+			t.Error("session did not stop")
+		}
+	}()
+
+	nc, err := server.WaitDial(paths, "done", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	attached := make(chan error, 1)
+	scr := tcell.NewSimulationScreen("UTF-8")
+	go func() { attached <- attach(scr, nc, Options{Done: done}) }()
+	time.Sleep(500 * time.Millisecond) // let the screen finish initializing
+	waitScreen(t, scr, "hello")
+	close(done)
+	select {
+	case err := <-attached:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("client did not close after Done")
+	}
+	check, err := server.Dial(paths, "done", time.Second)
+	if err != nil {
+		t.Fatalf("Done stopped the session: %v", err)
+	}
+	check.Close()
+}
+
 // TestAttachDetachesWhenAgentExits is the `ezh agent run` path: the client is
 // attached only while its agent lives and must return to the shell when the
 // agent exits.

@@ -8,6 +8,7 @@ package merge
 
 import (
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -217,6 +218,20 @@ func (d *Document) Text(v View) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// Resolved reports whether path has no conflict markers left. A file with
+// malformed markers counts as unresolved: it still needs a human.
+func Resolved(path string) (bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	doc, err := Parse(string(data))
+	if err != nil {
+		return false, nil
+	}
+	return len(doc.Conflicts) == 0, nil
 }
 
 func splitLines(text string) ([]string, bool) {
