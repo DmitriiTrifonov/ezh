@@ -4,11 +4,16 @@ import (
 	"bufio"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/DmitriiTrifonov/ezh/internal/acp"
+	"github.com/DmitriiTrifonov/ezh/internal/config"
+	"github.com/DmitriiTrifonov/ezh/internal/core"
 	"github.com/DmitriiTrifonov/ezh/internal/proto"
+	"github.com/DmitriiTrifonov/ezh/internal/ui"
 )
 
 // TestACPServerHelperProcess is the fake agent used by the tests below. The
@@ -70,14 +75,19 @@ func TestACPServerHelperProcess(t *testing.T) {
 				},
 			})
 			if strings.Contains(text, "permission") {
+				kind := "edit"
+				if strings.Contains(text, "read") {
+					kind = "read"
+				}
 				_ = enc.Encode(map[string]any{
 					"jsonrpc": "2.0", "id": 500,
 					"method": "session/request_permission",
 					"params": map[string]any{
 						"sessionId": "s1",
-						"toolCall":  map[string]any{"toolCallId": "c1", "title": "edit main.go", "kind": "edit"},
+						"toolCall":  map[string]any{"toolCallId": "c1", "title": kind + " main.go", "kind": kind},
 						"options": []map[string]string{
 							{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+							{"optionId": "always", "name": "Always", "kind": "allow_always"},
 							{"optionId": "reject", "name": "Reject", "kind": "reject_once"},
 						},
 					},
@@ -110,6 +120,44 @@ func TestACPServerHelperProcess(t *testing.T) {
 	}
 }
 
+func TestACPPresetAntigravity(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	t.Setenv("EZH_TEST_BINARY", os.Args[0])
+	bin := t.TempDir()
+	script := filepath.Join(bin, "agy")
+	body := "#!/bin/sh\nexec \"$EZH_TEST_BINARY\" -test.run=TestACPServerHelperProcess\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	_, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+
+	info, err := s.startACPAgent([]string{"antigravity"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Command) != 2 || info.Command[0] != "agy" || info.Command[1] != "acp" {
+		t.Fatalf("preset command = %v", info.Command)
+	}
+	if info.Kind != "acp" || !info.Running {
+		t.Fatalf("preset info = %+v", info)
+	}
+	if err := s.closeACPAgent(info.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestACPAuthHint(t *testing.T) {
+	if got := acpAuthHint([]string{"agy", "acp"}); !strings.Contains(got, "agy acp --login") {
+		t.Fatalf("Antigravity hint = %q", got)
+	}
+	if got := acpAuthHint([]string{"kimi", "acp"}); !strings.Contains(got, "authenticate the agent outside ezh") {
+		t.Fatalf("generic hint = %q", got)
+	}
+}
+
 func TestACPChatWindow(t *testing.T) {
 	t.Setenv("GO_WANT_SERVER_ACP", "1")
 	opt, s, _, cleanup := newTestSession(t, "package main\n")
@@ -121,7 +169,7 @@ func TestACPChatWindow(t *testing.T) {
 
 	// The ACP agent is started directly; the RPC path is covered by the CLI
 	// and by the chat test below.
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +213,7 @@ func TestACPPermissionUsesApprovalWindow(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 100, 20, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,4 +227,306 @@ func TestACPPermissionUsesApprovalWindow(t *testing.T) {
 	waitForFrame(t, frames, "tool: c1 completed")
 
 	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
+}
+
+func TestACPAutoPermissionSkipsApprovalWindow(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSessionWith(t, "package main\n", func(o *Options) {
+		o.Agents.ACP.Permissions = config.ACPAuto
+	})
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 100, 20, "")
+
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "permissions: auto")
+
+	for _, k := range []string{"p", "e", "r", "m", "i", "s", "s", "i", "o", "n", "<CR>"} {
+		notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: k})
+	}
+	waitForFrame(t, frames, "auto-approved: edit main.go")
+	waitForACPLine(t, s, info.ID, "tool: c1 completed")
+	if pending := s.pendingApprovals(); len(pending) != 0 {
+		t.Fatalf("auto mode queued approvals: %+v", pending)
+	}
+
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
+}
+
+func TestACPSemiPermissionAsksForEdits(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSessionWith(t, "package main\n", func(o *Options) {
+		o.Agents.ACP.Permissions = config.ACPSemi
+	})
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 100, 20, "")
+
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "permissions: semi")
+
+	for _, k := range []string{"p", "e", "r", "m", "i", "s", "s", "i", "o", "n", " ", "r", "e", "a", "d", "<CR>"} {
+		notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: k})
+	}
+	waitForFrame(t, frames, "auto-approved: read main.go")
+	waitForACPLine(t, s, info.ID, "tool: c1 completed")
+
+	for _, k := range []string{"p", "e", "r", "m", "i", "s", "s", "i", "o", "n", "<CR>"} {
+		notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: k})
+	}
+	waitForApprovals(t, s, 1)
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "y"})
+	waitForACPLineCount(t, s, info.ID, "tool: c1 completed", 2)
+
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
+}
+
+// waitForACPLine polls the server-side ACP transcript. Completion updates can
+// arrive between frames, so tests should not depend on one particular frame.
+func waitForACPLine(t *testing.T, s *Session, id, want string) {
+	t.Helper()
+	waitForACPLineCount(t, s, id, want, 1)
+}
+
+func waitForACPLineCount(t *testing.T, s *Session, id, want string, count int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		a := s.acpAgent(id)
+		if a != nil {
+			found := 0
+			a.mu.Lock()
+			for _, line := range a.lines {
+				if strings.Contains(line, want) {
+					found++
+				}
+			}
+			a.mu.Unlock()
+			if found >= count {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("ACP transcript has %q fewer than %d times", want, count)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// waitForApprovals waits until the approval queue reaches want entries.
+func waitForApprovals(t *testing.T, s *Session, want int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if pending := s.pendingApprovals(); len(pending) == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("approvals = %+v, want %d", s.pendingApprovals(), want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestACPPermissionModeSwitchAtRuntime(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 100, 20, "")
+
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "connected to")
+	a := s.acpAgent(info.ID)
+	if a == nil {
+		t.Fatal("ACP agent is not running")
+	}
+	if got := a.permissionMode(); got != config.ACPAsk {
+		t.Fatalf("initial mode = %q", got)
+	}
+
+	callT[bool](t, cli, proto.MethodAgentPermissions, proto.AgentPermissionsParams{
+		ID: info.ID, Permissions: config.ACPAuto,
+	})
+	if got := a.permissionMode(); got != config.ACPAuto {
+		t.Fatalf("switched mode = %q", got)
+	}
+	list := callT[proto.AgentListResult](t, cli, proto.MethodAgentList, struct{}{})
+	found := false
+	for _, item := range list.Agents {
+		if item.ID == info.ID && item.Permissions == config.ACPAuto {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("agent list does not show the mode: %+v", list.Agents)
+	}
+
+	req := acp.PermissionRequest{}
+	req.ToolCall.Kind = "edit"
+	req.Options = []acp.PermissionOption{
+		{OptionID: "once", Kind: "allow_once"},
+		{OptionID: "always", Kind: "allow_always"},
+		{OptionID: "no", Kind: "reject_once"},
+	}
+	if out := a.permission(req); out.OptionID != "always" {
+		t.Fatalf("auto outcome = %+v", out)
+	}
+
+	callT[bool](t, cli, proto.MethodAgentPermissions, proto.AgentPermissionsParams{
+		ID: info.ID, Permissions: config.ACPAsk,
+	})
+	outcome := make(chan acp.PermissionOutcome, 1)
+	go func() { outcome <- a.permission(req) }()
+	waitForApprovals(t, s, 1)
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "y"})
+	select {
+	case out := <-outcome:
+		if out.OptionID != "once" {
+			t.Fatalf("ask outcome = %+v", out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("permission request was not answered")
+	}
+
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
+}
+
+func TestACPPermissionAutoKeyFromApprovalWindow(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 100, 20, "")
+
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "connected to")
+	a := s.acpAgent(info.ID)
+	if a == nil {
+		t.Fatal("ACP agent is not running")
+	}
+
+	req := acp.PermissionRequest{}
+	req.ToolCall.Kind = "edit"
+	req.Options = []acp.PermissionOption{
+		{OptionID: "once", Kind: "allow_once"},
+		{OptionID: "always", Kind: "allow_always"},
+		{OptionID: "no", Kind: "reject_once"},
+	}
+	outcome := make(chan acp.PermissionOutcome, 1)
+	go func() { outcome <- a.permission(req) }()
+	waitForApprovals(t, s, 1)
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "a"})
+	select {
+	case out := <-outcome:
+		if out.OptionID != "once" {
+			t.Fatalf("allowed outcome = %+v", out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("permission request was not answered")
+	}
+	if got := a.permissionMode(); got != config.ACPAuto {
+		t.Fatalf("mode after the a key = %q", got)
+	}
+	if out := a.permission(req); out.OptionID != "always" {
+		t.Fatalf("next request was not auto-approved: %+v", out)
+	}
+	if pending := s.pendingApprovals(); len(pending) != 0 {
+		t.Fatalf("auto mode queued approvals: %+v", pending)
+	}
+
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
+}
+
+func TestACPPermissionModeOptions(t *testing.T) {
+	p := acp.PermissionRequest{}
+	p.ToolCall.Kind = "edit"
+	p.Options = []acp.PermissionOption{
+		{OptionID: "once", Kind: "allow_once"},
+		{OptionID: "always", Kind: "allow_always"},
+		{OptionID: "no", Kind: "reject_once"},
+	}
+	if got, ok := autoPermissionOption(config.ACPAuto, config.ACPAgents{}, p); !ok || got != "always" {
+		t.Fatalf("auto option = %q, ok=%v", got, ok)
+	}
+	p.ToolCall.Kind = "read"
+	if got, ok := autoPermissionOption(config.ACPSemi, config.ACPAgents{}, p); !ok || got != "once" {
+		t.Fatalf("semi read option = %q, ok=%v", got, ok)
+	}
+	p.ToolCall.Kind = "execute"
+	if _, ok := autoPermissionOption(config.ACPSemi, config.ACPAgents{}, p); ok {
+		t.Fatal("semi mode auto-approved execute")
+	}
+	if _, ok := autoPermissionOption(config.ACPAsk, config.ACPAgents{}, p); ok {
+		t.Fatal("ask mode auto-approved a tool call")
+	}
+}
+
+func TestACPCtrlQXClosesTileWithoutCollapsedChip(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 100, 20, "")
+
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "connected to")
+
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<C-q>"})
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "x"})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for s.acpAgent(info.ID) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("Ctrl-q x did not stop the ACP agent")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	waitForFrame(t, frames, "agent "+info.ID+" closed")
+	var (
+		chatActive bool
+		gridText   string
+	)
+	s.run(func(c *core.Core) {
+		chatActive = c.ChatActive()
+		var g ui.Grid
+		c.Render(&g)
+		var b strings.Builder
+		y := g.H - 2
+		for x := 0; x < g.W; x++ {
+			b.WriteRune(g.At(x, y).Ch)
+		}
+		gridText = b.String()
+	})
+	if chatActive {
+		t.Fatal("chat remained active after Ctrl-q x")
+	}
+	if strings.Contains(gridText, "▶") {
+		t.Fatalf("collapsed chip remained in status bar after Ctrl-q x:\n%s", gridText)
+	}
 }

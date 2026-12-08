@@ -51,16 +51,33 @@ func KeyBytes(key string) []byte {
 	return []byte(key)
 }
 
-// MouseBytes is the xterm mouse report for a wheel event at zero-based cells
-// inside the panel. Applications enable tracking with DECSET 1000/1002/1003
-// and SGR encoding (1006); older modes use three offset bytes.
-func MouseBytes(x, y int, up, sgr bool) []byte {
-	button := 64
-	if !up {
-		button = 65
+// MouseReport is one xterm mouse event at zero-based cells inside the panel.
+// Applications enable tracking with DECSET 1000/1002/1003 and SGR encoding
+// (1006); older modes use three offset bytes.
+type MouseReport struct {
+	X, Y    int  // zero-based cells inside the panel
+	Button  int  // 0 left, 1 middle, 2 right; a wheel event uses 64 (up) / 65 (down)
+	Release bool // the button was released
+	Motion  bool // the pointer moved while a button was held (or bare, under 1003)
+	Wheel   bool // a wheel event
+	SGR     bool // the application enabled SGR (1006) encoding
+}
+
+// MouseBytes is the xterm mouse report for the event.
+func MouseBytes(r MouseReport) []byte {
+	code := r.Button
+	switch {
+	case r.Motion:
+		code = 32 + r.Button
+	case r.Release:
+		code = 3
 	}
-	if sgr {
-		return []byte(fmt.Sprintf("\x1b[<%d;%d;%dM", button, x+1, y+1))
+	if r.SGR {
+		ending := 'M'
+		if r.Release {
+			ending = 'm'
+		}
+		return []byte(fmt.Sprintf("\x1b[<%d;%d;%d%c", code, r.X+1, r.Y+1, ending))
 	}
-	return []byte{0x1b, '[', 'M', byte(32 + button), byte(33 + x), byte(33 + y)}
+	return []byte{0x1b, '[', 'M', byte(32 + code), byte(33 + r.X), byte(33 + r.Y)}
 }

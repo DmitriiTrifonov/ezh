@@ -7,6 +7,32 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
 )
 
+// gitPanelID is the tile id of the git tool window.
+const gitPanelID = "git"
+
+// gitOpen reports whether the git view is docked as a tile.
+func (c *Core) gitOpen() bool { return c.terminalIndex(gitPanelID) >= 0 }
+
+// gitFocused reports whether the git tile has keyboard focus.
+func (c *Core) gitFocused() bool { return c.terminal.id == gitPanelID }
+
+// gitRows is the number of rows visible in the git tile.
+func (c *Core) gitRows() int {
+	if index := c.terminalIndex(gitPanelID); index >= 0 {
+		_, _, _, h := c.terminalRect(index)
+		return max(h-1, 1)
+	}
+	return max(c.textRows()-2, 1)
+}
+
+// showGitPanel docks the git view as a tile and focuses it.
+func (c *Core) showGitPanel(focus bool) {
+	c.showPanel(terminalState{id: gitPanelID, title: "Git", status: c.git.view.title, kind: panelGit})
+	if !focus {
+		c.FocusEditor()
+	}
+}
+
 func (c *Core) openGitStatus() {
 	if c.git.root == "" {
 		c.fail("not a git repository")
@@ -66,6 +92,7 @@ func (c *Core) openGitLog(path string) {
 	}
 	c.git.view = gitViewState{kind: gitViewLog, title: " Git Log "}
 	c.git.req = &GitRequest{Kind: GitLog, Path: path}
+	c.showGitPanel(true)
 	c.info("reading git log")
 }
 
@@ -79,6 +106,7 @@ func (c *Core) openGitDiff(staged bool, path string) {
 		path = c.doc.Path
 	}
 	c.git.req = &GitRequest{Kind: GitDiff, Path: path, Staged: staged}
+	c.showGitPanel(true)
 	c.info("reading git diff")
 }
 
@@ -132,6 +160,7 @@ func (c *Core) SetGitDiffText(title string, lines []string) {
 	c.git.view.lines = lines
 	c.git.view.top = 0
 	c.git.view.fromLog = false
+	c.showGitPanel(true)
 }
 
 func (c *Core) closeGitView() {
@@ -144,9 +173,11 @@ func (c *Core) closeGitView() {
 		return
 	}
 	c.git.view = gitViewState{}
+	c.CloseTerminal(gitPanelID)
 }
 
-func (c *Core) gitViewKey(key string) bool {
+// gitTileKey handles keys while the git tile is focused.
+func (c *Core) gitTileKey(key string) {
 	switch key {
 	case "<Esc>", "q", "Q", "й", "Й":
 		c.closeGitView()
@@ -155,9 +186,9 @@ func (c *Core) gitViewKey(key string) bool {
 	case "k", "<Up>":
 		c.gitViewMove(-1)
 	case "<PgDn>", "<C-d>":
-		c.gitViewMove(max(c.textRows()-1, 1))
+		c.gitViewMove(max(c.gitRows(), 1))
 	case "<PgUp>", "<C-u>":
-		c.gitViewMove(-max(c.textRows()-1, 1))
+		c.gitViewMove(-max(c.gitRows(), 1))
 	case "g":
 		c.git.view.top = 0
 		if c.git.view.kind == gitViewLog {
@@ -168,7 +199,7 @@ func (c *Core) gitViewKey(key string) bool {
 			c.git.view.selected = len(c.git.view.commits) - 1
 			c.gitViewScroll()
 		} else {
-			c.git.view.top = max(len(c.git.view.lines)-c.textRows(), 0)
+			c.git.view.top = max(len(c.git.view.lines)-c.gitRows(), 0)
 		}
 	case "<CR>":
 		if c.git.view.kind == gitViewLog && c.git.view.selected < len(c.git.view.commits) {
@@ -176,10 +207,7 @@ func (c *Core) gitViewKey(key string) bool {
 			c.git.req = &GitRequest{Kind: GitShow, Commit: commit.Hash}
 			c.info("reading commit " + commit.Short)
 		}
-	default:
-		return false
 	}
-	return true
 }
 
 func (c *Core) gitViewMove(delta int) {
@@ -191,12 +219,12 @@ func (c *Core) gitViewMove(delta int) {
 		c.gitViewScroll()
 		return
 	}
-	rows := max(c.textRows()-2, 1)
+	rows := c.gitRows()
 	c.git.view.top = min(max(c.git.view.top+delta, 0), max(len(c.git.view.lines)-rows, 0))
 }
 
 func (c *Core) gitViewScroll() {
-	rows := max(c.textRows()-2, 1)
+	rows := c.gitRows()
 	if c.git.view.selected < c.git.view.top {
 		c.git.view.top = c.git.view.selected
 	}
@@ -205,13 +233,32 @@ func (c *Core) gitViewScroll() {
 	}
 }
 
-func (c *Core) renderGitView(g *ui.Grid) ui.Cursor {
-	rows := max(g.H-2, 1)
-	g.Fill(0, 0, g.W, g.H, ' ', c.theme.Text)
-	g.Fill(0, 0, g.W, 1, ' ', c.theme.ModeNormal)
-	g.Text(0, 0, g.W, c.git.view.title, c.theme.ModeNormal)
+// gitTileMouse handles clicks and the wheel inside the git tile.
+func (c *Core) gitTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
+	if m.Action == Press || m.Action == Context {
+		c.FocusTerminal(panel.id)
+	}
+	switch m.Action {
+	case WheelUp:
+		c.gitViewMove(-wheelStep)
+	case WheelDown:
+		c.gitViewMove(wheelStep)
+	case Press:
+		if c.git.view.kind == gitViewLog {
+			row := m.Y - y
+			index := c.git.view.top + row
+			if row >= 0 && row < max(h-1, 0) && index >= 0 && index < len(c.git.view.commits) {
+				c.git.view.selected = index
+				c.gitViewScroll()
+			}
+		}
+	}
+}
+
+// renderGitTile draws the log or patch inside the git panel's content rect.
+func (c *Core) renderGitTile(g *ui.Grid, x, y, w, h int, focused bool) {
 	if c.git.view.kind == gitViewLog {
-		for row := 0; row < rows; row++ {
+		for row := 0; row < h; row++ {
 			index := c.git.view.top + row
 			if index >= len(c.git.view.lines) {
 				break
@@ -219,37 +266,65 @@ func (c *Core) renderGitView(g *ui.Grid) ui.Cursor {
 			st := c.theme.Text
 			if index == c.git.view.selected {
 				st = c.theme.Selection
-				st.Attr |= ui.Reverse
+				if focused {
+					st.Attr |= ui.Reverse
+				}
 			}
-			g.Fill(0, 1+row, g.W, 1, ' ', st)
-			g.Text(2, 1+row, g.W, c.git.view.lines[index], st)
+			g.Fill(x, y+row, w, 1, ' ', st)
+			g.Text(x+2, y+row, x+w, c.git.view.lines[index], st)
 		}
-	} else {
-		for row := 0; row < rows; row++ {
-			index := c.git.view.top + row
-			if index >= len(c.git.view.lines) {
-				break
-			}
-			line := c.git.view.lines[index]
-			st := c.theme.Text
-			switch {
-			case strings.HasPrefix(line, "+"):
-				st = c.theme.GitAdded
-			case strings.HasPrefix(line, "-"):
-				st = c.theme.GitDeleted
-			case strings.HasPrefix(line, "@@"), strings.HasPrefix(line, "commit "):
-				st = c.theme.Syntax[4]
-			}
-			g.Text(0, 1+row, g.W, line, st)
+		return
+	}
+	for row := 0; row < h; row++ {
+		index := c.git.view.top + row
+		if index >= len(c.git.view.lines) {
+			break
 		}
+		line := c.git.view.lines[index]
+		st := c.theme.Text
+		switch {
+		case strings.HasPrefix(line, "+"):
+			st = c.theme.GitAdded
+		case strings.HasPrefix(line, "-"):
+			st = c.theme.GitDeleted
+		case strings.HasPrefix(line, "@@"), strings.HasPrefix(line, "commit "):
+			st = c.theme.Syntax[4]
+		}
+		g.Text(x, y+row, x+w, line, st)
 	}
-	g.Fill(0, g.H-1, g.W, 1, ' ', c.theme.Status)
-	hint := " j/k scroll · Esc close "
-	if c.git.view.kind == gitViewLog {
-		hint = " j/k select · Enter diff · Esc close "
+}
+
+// commitPanelID is the tile id of the commit tool window.
+const commitPanelID = "commit"
+
+// commitOpen reports whether the commit form is docked as a tile.
+func (c *Core) commitOpen() bool { return c.terminalIndex(commitPanelID) >= 0 }
+
+// commitFocused reports whether the commit tile has keyboard focus.
+func (c *Core) commitFocused() bool { return c.terminal.id == commitPanelID }
+
+// showCommitPanel docks the commit form as a tile.
+func (c *Core) showCommitPanel(focus bool) {
+	c.showPanel(terminalState{id: commitPanelID, title: "Commit", kind: panelCommit, status: c.commitStatusLine()})
+	if !focus {
+		c.FocusEditor()
 	}
-	g.Text(0, g.H-1, g.W, hint, c.theme.Status)
-	return ui.Cursor{Shape: ui.CursorHidden}
+}
+
+func (c *Core) commitStatusLine() string {
+	if c.git.commit.busy {
+		return " COMMIT · committing… "
+	}
+	if c.git.commit.amend {
+		return " COMMIT · amend "
+	}
+	return " COMMIT "
+}
+
+// cancelCommit discards the draft and removes the tile.
+func (c *Core) cancelCommit() {
+	c.git.commit = commitState{}
+	c.CloseTerminal(commitPanelID)
 }
 
 func (c *Core) openCommit(message string) {
@@ -264,6 +339,7 @@ func (c *Core) openCommit(message string) {
 		focus:   0,
 	}
 	c.syncCommitFiles()
+	c.showCommitPanel(true)
 	if len(c.git.commit.files) == 0 {
 		c.info("nothing to commit; edit a file first")
 	}
@@ -298,7 +374,7 @@ func (c *Core) commitKey(key string) {
 	}
 	switch key {
 	case "<Esc>", "<C-c>":
-		c.git.commit = commitState{}
+		c.cancelCommit()
 	case "<Tab>":
 		c.git.commit.focus = 1 - c.git.commit.focus
 	case "<C-s>", "<C-CR>":
@@ -438,6 +514,7 @@ func (c *Core) startCommit() {
 // CommitSucceeded closes the commit window after the session committed.
 func (c *Core) CommitSucceeded(hash string) {
 	c.git.commit = commitState{}
+	c.CloseTerminal(commitPanelID)
 	short := hash
 	if len(short) > 7 {
 		short = short[:7]
@@ -457,38 +534,28 @@ func (c *Core) CommitFailed(err error) {
 	c.fail("commit: " + err.Error())
 }
 
-func (c *Core) commitRect() (int, int, int, int) {
-	width := min(min(max(c.w-4, 10), 86), c.w)
-	height := min(min(max(c.h-4, 8), 26), c.h)
-	return max((c.w-width)/2, 0), max((c.h-height)/2, 0), width, height
-}
-
 func (c *Core) commitListRows() int {
-	_, _, _, height := c.commitRect()
-	return max((height-7)*2/3, 1)
+	if index := c.terminalIndex(commitPanelID); index >= 0 {
+		_, _, _, height := c.terminalRect(index)
+		return max((max(height-1, 1)-3)*2/3, 1)
+	}
+	return max((c.h-7)*2/3, 1)
 }
 
-func (c *Core) renderCommit(g *ui.Grid) ui.Cursor {
-	x, y, width, height := c.commitRect()
-	th := &c.theme
-	g.Fill(x, y, width, height, ' ', th.Status)
-	g.Fill(x, y, width, 1, ' ', th.ModeNormal)
-	title := " Commit · " + c.git.branch
-	if c.git.commit.amend {
-		title += " · amend"
+// renderCommitTile draws the commit form inside the tile's content rect; h
+// counts the rows above the panel's status bar.
+func (c *Core) renderCommitTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Cursor {
+	if h < 3 || w < 6 {
+		return ui.Cursor{Shape: ui.CursorHidden}
 	}
-	title += " "
-	g.Text(x, y, x+width, title, th.ModeNormal)
-	g.Fill(x, y+1, width, 1, ' ', th.StatusDim)
-	g.Text(x+1, y+1, x+width, "Space toggle · a all · Tab message · Ctrl-s commit · Esc cancel", th.StatusDim)
-
-	listRows := c.commitListRows()
+	th := &c.theme
+	listRows := min(c.commitListRows(), max(h-3, 1))
 	if len(c.git.commit.files) == 0 {
 		empty := "no changed files"
 		if c.git.commit.amend {
 			empty = "no changed files — amend the last commit"
 		}
-		g.Text(x+2, y+2, x+width, empty, th.StatusDim)
+		g.Text(x+1, y, x+w, empty, th.StatusDim)
 	}
 	for row := 0; row < listRows; row++ {
 		index := c.git.commit.top + row
@@ -501,22 +568,22 @@ func (c *Core) renderCommit(g *ui.Grid) ui.Cursor {
 			st = th.Selection
 			st.Attr |= ui.Reverse
 		}
-		g.Fill(x, y+2+row, width, 1, ' ', st)
+		g.Fill(x, y+row, w, 1, ' ', st)
 		box := "[ ]"
 		if f.included {
 			box = "[x]"
 		}
-		cx := g.Text(x+1, y+2+row, x+width-1, box, st)
-		cx = g.Text(cx+1, y+2+row, x+width-1, f.status, st)
-		g.Text(cx+2, y+2+row, x+width-1, f.path, st)
+		cx := g.Text(x+1, y+row, x+w-1, box, st)
+		cx = g.Text(cx+1, y+row, x+w-1, f.status, st)
+		g.Text(cx+2, y+row, x+w-1, f.path, st)
 	}
 
-	messageTop := y + 2 + listRows
-	g.Fill(x, messageTop, width, 1, ' ', th.StatusDim)
-	g.Text(x+1, messageTop, x+width, "Message (Tab to edit, Enter for a new line)", th.StatusDim)
-	messageRows := max(height-(messageTop-y)-3, 1)
+	messageTop := y + listRows
+	g.Fill(x, messageTop, w, 1, ' ', th.StatusDim)
+	g.Text(x+1, messageTop, x+w, "Message (Tab to edit, Enter for a new line)", th.StatusDim)
+	messageRows := max(h-listRows-2, 1)
 	for row := 0; row < messageRows; row++ {
-		g.Text(x+1, messageTop+1+row, x+width-1, "│", th.StatusDim)
+		g.Text(x+1, messageTop+1+row, x+w-1, "│", th.StatusDim)
 	}
 	lineNo, col := 0, 0
 	for _, r := range c.git.commit.message {
@@ -526,25 +593,45 @@ func (c *Core) renderCommit(g *ui.Grid) ui.Cursor {
 			continue
 		}
 		if lineNo < messageRows {
-			g.SetRune(x+3+col, messageTop+1+lineNo, x+width-1, r, th.Text)
+			g.SetRune(x+3+col, messageTop+1+lineNo, x+w-1, r, th.Text)
 		}
 		col += ui.RuneWidth(r)
 	}
 	cursor := ui.Cursor{Shape: ui.CursorHidden}
-	if c.git.commit.focus == 1 {
-		cursor = ui.Cursor{X: min(x+3+col, x+width-2), Y: messageTop + 1 + min(lineNo, messageRows-1), Shape: ui.CursorBar}
+	if focused && c.git.commit.focus == 1 {
+		cursor = ui.Cursor{X: min(x+3+col, x+w-2), Y: messageTop + 1 + min(lineNo, messageRows-1), Shape: ui.CursorBar}
 	}
 
-	footer := y + height - 1
-	g.Fill(x, footer, width, 1, ' ', th.Status)
+	footer := y + h - 1
 	if c.git.commit.busy {
-		g.Text(x+1, footer, x+width, "committing…", th.Status)
+		g.Text(x+1, footer, x+w, "committing…", th.Status)
 	} else if c.git.commit.err != "" {
-		g.Text(x+1, footer, x+width, c.git.commit.err, th.Error)
+		g.Text(x+1, footer, x+w, c.git.commit.err, th.Error)
 	} else {
-		g.Text(x+1, footer, x+width, "Ctrl-s commits · Ctrl-a amends · Esc closes", th.StatusDim)
+		g.Text(x+1, footer, x+w, "Ctrl-s commits · Ctrl-a amends · Esc cancels", th.StatusDim)
 	}
 	return cursor
+}
+
+// commitTileMouse handles clicks and the wheel inside the commit tile.
+func (c *Core) commitTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
+	if m.Action == Press || m.Action == Context {
+		c.FocusTerminal(panel.id)
+	}
+	switch m.Action {
+	case WheelUp:
+		c.git.commit.top = max(c.git.commit.top-wheelStep, 0)
+	case WheelDown:
+		c.git.commit.top = min(c.git.commit.top+wheelStep, max(len(c.git.commit.files)-1, 0))
+	case Press:
+		row := m.Y - y
+		index := c.git.commit.top + row
+		if row >= 0 && row < c.commitListRows() && index >= 0 && index < len(c.git.commit.files) {
+			c.git.commit.focus = 0
+			c.git.commit.selected = index
+			c.commitToggle()
+		}
+	}
 }
 
 // gitBlameAt returns the inline blame text for a zero-based line.

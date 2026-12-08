@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -119,6 +120,338 @@ func (c *Client) Hover(ctx context.Context, path string, text []byte, off int) (
 		return nil, err
 	}
 	return &Hover{Text: markupText(h.Contents), Range: h.Range}, nil
+}
+
+// SignatureHelp asks for the call signature at off.
+func (c *Client) SignatureHelp(ctx context.Context, path string, text []byte, off int) (*SignatureHelp, error) {
+	if !c.SignatureHelpSupported() {
+		return nil, nil
+	}
+	params := documentPosition(path, PositionForOffset(text, off))
+	params["context"] = map[string]any{"triggerKind": 1}
+	var raw json.RawMessage
+	if err := c.request(ctx, "textDocument/signatureHelp", params, &raw); err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var h struct {
+		Signatures []struct {
+			Label      string `json:"label"`
+			Parameters []struct {
+				Label json.RawMessage `json:"label"`
+			} `json:"parameters"`
+		} `json:"signatures"`
+		ActiveSignature int `json:"activeSignature"`
+		ActiveParameter int `json:"activeParameter"`
+	}
+	if err := json.Unmarshal(raw, &h); err != nil {
+		return nil, err
+	}
+	if len(h.Signatures) == 0 {
+		return nil, nil
+	}
+	out := &SignatureHelp{Signatures: make([]Signature, 0, len(h.Signatures)), Active: h.ActiveSignature, Parameter: h.ActiveParameter}
+	for _, sig := range h.Signatures {
+		s := Signature{Label: sig.Label}
+		if len(sig.Parameters) > 0 {
+			s.Parameters = make([]string, 0, len(sig.Parameters))
+			for _, p := range sig.Parameters {
+				s.Parameters = append(s.Parameters, labelText(p.Label, sig.Label))
+			}
+		}
+		out.Signatures = append(out.Signatures, s)
+	}
+	if out.Active < 0 || out.Active >= len(out.Signatures) {
+		out.Active = 0
+	}
+	if out.Parameter < 0 || out.Parameter >= len(out.Signatures[out.Active].Parameters) {
+		out.Parameter = 0
+	}
+	return out, nil
+}
+
+// labelText decodes a parameter label: either a string or a [start, end] byte
+// range into the signature label.
+func labelText(raw json.RawMessage, sig string) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var span [2]int
+	if json.Unmarshal(raw, &span) == nil && span[0] >= 0 && span[1] <= len(sig) && span[0] <= span[1] {
+		return sig[span[0]:span[1]]
+	}
+	return ""
+}
+
+// InlayHints asks for inline hints in [start, end).
+func (c *Client) InlayHints(ctx context.Context, path string, text []byte, start, end int) ([]InlayHint, error) {
+	if !c.InlayHintsSupported() {
+		return nil, nil
+	}
+	params := map[string]any{
+		"textDocument": map[string]any{"uri": PathToURI(path)},
+		"range":        Range{Start: PositionForOffset(text, start), End: PositionForOffset(text, end)},
+	}
+	var raw json.RawMessage
+	if err := c.request(ctx, "textDocument/inlayHint", params, &raw); err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var items []struct {
+		Position     Position        `json:"position"`
+		Label        json.RawMessage `json:"label"`
+		Kind         int             `json:"kind"`
+		PaddingLeft  bool            `json:"paddingLeft"`
+		PaddingRight bool            `json:"paddingRight"`
+	}
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, err
+	}
+	out := make([]InlayHint, 0, len(items))
+	for _, item := range items {
+		label := hintLabel(item.Label)
+		if label == "" {
+			continue
+		}
+		out = append(out, InlayHint{
+			Offset:       OffsetForPosition(text, item.Position),
+			Label:        label,
+			Kind:         item.Kind,
+			PaddingLeft:  item.PaddingLeft,
+			PaddingRight: item.PaddingRight,
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Offset < out[j].Offset })
+	return out, nil
+}
+
+// hintLabel decodes an inlay-hint label: a plain string or a list of parts.
+func hintLabel(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var parts []struct {
+		Value string `json:"value"`
+	}
+	if json.Unmarshal(raw, &parts) == nil {
+		var b strings.Builder
+		for _, p := range parts {
+			b.WriteString(p.Value)
+		}
+		return b.String()
+	}
+	return ""
+}
+
+type symbolJSON struct {
+	Name           string       `json:"name"`
+	Kind           int          `json:"kind"`
+	Range          *Range       `json:"range"`
+	SelectionRange *Range       `json:"selectionRange"`
+	Children       []symbolJSON `json:"children"`
+	ContainerName  string       `json:"containerName"`
+	Location       *struct {
+		URI   string `json:"uri"`
+		Range Range  `json:"range"`
+	} `json:"location"`
+}
+
+// DocumentSymbols lists the declarations of one file.
+func (c *Client) DocumentSymbols(ctx context.Context, path string) ([]Symbol, error) {
+	if !c.DocumentSymbolsSupported() {
+		return nil, nil
+	}
+	params := map[string]any{"textDocument": map[string]any{"uri": PathToURI(path)}}
+	var raw json.RawMessage
+	if err := c.request(ctx, "textDocument/documentSymbol", params, &raw); err != nil {
+		return nil, err
+	}
+	return parseSymbols(raw, path), nil
+}
+
+// WorkspaceSymbols searches declarations across the workspace.
+func (c *Client) WorkspaceSymbols(ctx context.Context, query string) ([]Symbol, error) {
+	if !c.WorkspaceSymbolsSupported() {
+		return nil, nil
+	}
+	var raw json.RawMessage
+	if err := c.request(ctx, "workspace/symbol", map[string]any{"query": query}, &raw); err != nil {
+		return nil, err
+	}
+	return parseSymbols(raw, ""), nil
+}
+
+// parseSymbols flattens DocumentSymbol (hierarchical) and SymbolInformation
+// (flat with a location) responses into one list.
+func parseSymbols(raw json.RawMessage, defaultPath string) []Symbol {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var items []symbolJSON
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil
+	}
+	var out []Symbol
+	var walk func(item symbolJSON, container string)
+	walk = func(item symbolJSON, container string) {
+		path := defaultPath
+		r := item.SelectionRange
+		if r == nil {
+			r = item.Range
+		}
+		if item.Location != nil {
+			path = URIToPath(item.Location.URI)
+			r = &item.Location.Range
+		}
+		if path != "" && r != nil {
+			name := item.ContainerName
+			if name == "" {
+				name = container
+			}
+			out = append(out, Symbol{Name: item.Name, Kind: item.Kind, Path: path, Range: *r, Container: name})
+		}
+		for _, child := range item.Children {
+			walk(child, item.Name)
+		}
+	}
+	for _, item := range items {
+		walk(item, "")
+	}
+	return out
+}
+
+type callItemJSON struct {
+	Name           string          `json:"name"`
+	Kind           int             `json:"kind"`
+	URI            string          `json:"uri"`
+	Range          Range           `json:"range"`
+	SelectionRange Range           `json:"selectionRange"`
+	Data           json.RawMessage `json:"data,omitempty"`
+}
+
+func (j callItemJSON) item() CallItem {
+	return CallItem{
+		Name: j.Name, Kind: j.Kind, Path: URIToPath(j.URI),
+		Range: j.Range, SelectionRange: j.SelectionRange, Data: j.Data,
+	}
+}
+
+func (i CallItem) wire() map[string]any {
+	return map[string]any{
+		"name": i.Name, "kind": i.Kind, "uri": PathToURI(i.Path),
+		"range": i.Range, "selectionRange": i.SelectionRange, "data": i.Data,
+	}
+}
+
+// PrepareCall resolves the callable at off.
+func (c *Client) PrepareCall(ctx context.Context, path string, text []byte, off int) ([]CallItem, error) {
+	if !c.CallHierarchySupported() {
+		return nil, nil
+	}
+	var raw json.RawMessage
+	if err := c.request(ctx, "textDocument/prepareCallHierarchy", documentPosition(path, PositionForOffset(text, off)), &raw); err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var items []callItemJSON
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, err
+	}
+	out := make([]CallItem, 0, len(items))
+	for _, item := range items {
+		out = append(out, item.item())
+	}
+	return out, nil
+}
+
+// IncomingCalls lists the callers of item.
+func (c *Client) IncomingCalls(ctx context.Context, item CallItem) ([]CallItem, error) {
+	var raw json.RawMessage
+	if err := c.request(ctx, "callHierarchy/incomingCalls", map[string]any{"item": item.wire()}, &raw); err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var calls []struct {
+		From callItemJSON `json:"from"`
+	}
+	if err := json.Unmarshal(raw, &calls); err != nil {
+		return nil, err
+	}
+	out := make([]CallItem, 0, len(calls))
+	for _, call := range calls {
+		out = append(out, call.From.item())
+	}
+	return out, nil
+}
+
+// OutgoingCalls lists what item calls.
+func (c *Client) OutgoingCalls(ctx context.Context, item CallItem) ([]CallItem, error) {
+	var raw json.RawMessage
+	if err := c.request(ctx, "callHierarchy/outgoingCalls", map[string]any{"item": item.wire()}, &raw); err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var calls []struct {
+		To callItemJSON `json:"to"`
+	}
+	if err := json.Unmarshal(raw, &calls); err != nil {
+		return nil, err
+	}
+	out := make([]CallItem, 0, len(calls))
+	for _, call := range calls {
+		out = append(out, call.To.item())
+	}
+	return out, nil
+}
+
+// SemanticTokens asks for the file's semantic tokens.
+func (c *Client) SemanticTokens(ctx context.Context, path string) ([]SemanticToken, error) {
+	if !c.SemanticTokensSupported() {
+		return nil, nil
+	}
+	params := map[string]any{"textDocument": map[string]any{"uri": PathToURI(path)}}
+	var raw json.RawMessage
+	if err := c.request(ctx, "textDocument/semanticTokens/full", params, &raw); err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var result struct {
+		Data []int `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+	data := result.Data
+	out := make([]SemanticToken, 0, len(data)/5)
+	line, start := 0, 0
+	for i := 0; i+4 < len(data); i += 5 {
+		dl, ds, length, typ := data[i], data[i+1], data[i+2], data[i+3]
+		if dl > 0 {
+			line += dl
+			start = ds
+		} else {
+			start += ds
+		}
+		if length <= 0 || typ < 0 || typ >= len(c.semTokenTypes) {
+			continue
+		}
+		out = append(out, SemanticToken{Line: line, Start: start, Length: length, Kind: SemanticKind(c.semTokenTypes[typ])})
+	}
+	return out, nil
 }
 
 // Definition resolves the symbol at off to one or more locations.

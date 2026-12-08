@@ -19,7 +19,9 @@ func newCore(t *testing.T, content string) (*Core, string) {
 	if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	c, err := New(config.Default().Editor, path)
+	cfg := config.Default().Editor
+	cfg.ToolStrip = false
+	c, err := New(cfg, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +293,7 @@ func TestRenderDoesNotAllocate(t *testing.T) {
 		b.WriteString("func f(a, b int) string { return \"x\" // y\n")
 	}
 	c, _ := newCore(t, b.String())
-	keys(c, "jvjj")
+	keys(c, "jllvjj") // a mid-line cursor exercises the column path
 	var g ui.Grid
 	c.Render(&g)
 	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {

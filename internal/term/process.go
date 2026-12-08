@@ -179,6 +179,7 @@ type Frame struct {
 	CursorY       int
 	CursorVisible bool
 	Mouse         bool // the application enabled mouse reporting
+	MouseMotion   bool // it expects motion (1002/1003) tracking
 	MouseSGR      bool // it expects SGR (1006) mouse reports
 	HistoryRows   int
 	Scrolled      bool

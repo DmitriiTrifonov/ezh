@@ -48,10 +48,11 @@ type Client struct {
 	done    chan struct{}
 	exited  chan struct{}
 
-	serverName string
-	caps       serverCapabilities
-	stderr     tailBuffer
-	closeOnce  sync.Once
+	serverName    string
+	caps          serverCapabilities
+	semTokenTypes []string
+	stderr        tailBuffer
+	closeOnce     sync.Once
 }
 
 type response struct {
@@ -90,12 +91,42 @@ type serverCapabilities struct {
 	RenameProvider             json.RawMessage `json:"renameProvider"`
 	CodeActionProvider         json.RawMessage `json:"codeActionProvider"`
 	DocumentFormattingProvider json.RawMessage `json:"documentFormattingProvider"`
+	SignatureHelpProvider      json.RawMessage `json:"signatureHelpProvider"`
+	InlayHintProvider          json.RawMessage `json:"inlayHintProvider"`
+	DocumentSymbolProvider     json.RawMessage `json:"documentSymbolProvider"`
+	WorkspaceSymbolProvider    json.RawMessage `json:"workspaceSymbolProvider"`
+	CallHierarchyProvider      json.RawMessage `json:"callHierarchyProvider"`
+	SemanticTokensProvider     json.RawMessage `json:"semanticTokensProvider"`
 }
 
 func (c serverCapabilities) has(raw json.RawMessage) bool {
 	s := strings.TrimSpace(string(raw))
 	return s != "" && s != "false" && s != "null"
 }
+
+// SignatureHelpSupported reports whether the server handles signature help.
+func (c *Client) SignatureHelpSupported() bool { return c.caps.has(c.caps.SignatureHelpProvider) }
+
+// InlayHintsSupported reports whether the server handles inlay hints.
+func (c *Client) InlayHintsSupported() bool { return c.caps.has(c.caps.InlayHintProvider) }
+
+// DocumentSymbolsSupported reports whether the server lists document symbols.
+func (c *Client) DocumentSymbolsSupported() bool {
+	return c.caps.has(c.caps.DocumentSymbolProvider)
+}
+
+// WorkspaceSymbolsSupported reports whether the server searches workspace symbols.
+func (c *Client) WorkspaceSymbolsSupported() bool {
+	return c.caps.has(c.caps.WorkspaceSymbolProvider)
+}
+
+// CallHierarchySupported reports whether the server supports call hierarchy.
+func (c *Client) CallHierarchySupported() bool {
+	return c.caps.has(c.caps.CallHierarchyProvider)
+}
+
+// SemanticTokensSupported reports whether the server provides semantic tokens.
+func (c *Client) SemanticTokensSupported() bool { return len(c.semTokenTypes) > 0 }
 
 // Start launches the server, performs initialize/initialized and returns a
 // ready client. The process is killed on Close.
@@ -144,6 +175,16 @@ func Start(ctx context.Context, opt Options) (*Client, error) {
 		return nil, fmt.Errorf("initialize %s: %w%s", opt.Name, err, c.stderrSuffix())
 	}
 	c.caps = result.Capabilities
+	if c.caps.has(c.caps.SemanticTokensProvider) {
+		var opts struct {
+			Legend struct {
+				TokenTypes []string `json:"tokenTypes"`
+			} `json:"legend"`
+		}
+		if json.Unmarshal(c.caps.SemanticTokensProvider, &opts) == nil {
+			c.semTokenTypes = opts.Legend.TokenTypes
+		}
+	}
 	if result.ServerInfo != nil && result.ServerInfo.Name != "" {
 		c.serverName = result.ServerInfo.Name
 	}

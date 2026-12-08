@@ -50,7 +50,7 @@ func (s *Session) registerAgents(m *rpc.Mux) {
 		if err := json.Unmarshal(data, &in); err != nil {
 			return nil, rpc.InvalidParams(err)
 		}
-		info, err := s.startACPAgent(in.Command, in.Worktree)
+		info, err := s.startACPAgent(in.Command, in.Worktree, in.Permissions)
 		if err != nil {
 			var rerr *rpc.Error
 			if errors.As(err, &rerr) {
@@ -97,6 +97,7 @@ func (s *Session) registerAgents(m *rpc.Mux) {
 			return true, nil
 		}
 		_ = p.Close()
+		s.invalidateClients()
 		if !s.run(func(c *core.Core) {
 			c.CloseTerminal(in.ID)
 		}) {
@@ -104,6 +105,17 @@ func (s *Session) registerAgents(m *rpc.Mux) {
 		}
 		s.resizeAgents()
 		s.syncAgentStatus()
+		return true, nil
+	})
+
+	m.Handle(proto.MethodAgentPermissions, func(_ context.Context, data json.RawMessage) (any, *rpc.Error) {
+		var in proto.AgentPermissionsParams
+		if err := json.Unmarshal(data, &in); err != nil {
+			return nil, rpc.InvalidParams(err)
+		}
+		if err := s.setACPPermissions(in.ID, in.Permissions); err != nil {
+			return nil, rpc.InvalidParams(errors.New(rpcText(err)))
+		}
 		return true, nil
 	})
 }
@@ -119,6 +131,7 @@ func (s *Session) startAgent(command []string) (agent.Info, error) {
 // startAgentIn is startAgent with an explicit working directory and optional
 // worktree branch, used for worktree-isolated agents.
 func (s *Session) startAgentIn(command []string, dir, worktree string) (agent.Info, error) {
+	command = agent.Resolve(command, false)
 	info, err := s.agents.Start(agent.Options{
 		Dir:      dir,
 		Worktree: worktree,
@@ -325,7 +338,7 @@ func (s *Session) handleAgentRequest(req core.AgentRequest) {
 	case core.AgentRun:
 		s.agentRun(req.Command, req.Worktree)
 	case core.AgentACP:
-		s.acpRun(req.Command, req.Worktree)
+		s.acpRun(req.Command, req.Worktree, req.Permissions)
 	case core.AgentList:
 		s.run(func(c *core.Core) { c.Info(agentSummary(s.allAgents())) })
 	case core.AgentShow:
@@ -339,6 +352,14 @@ func (s *Session) handleAgentRequest(req core.AgentRequest) {
 			return
 		}
 		s.run(func(c *core.Core) { c.ShowScratch("[agent log "+req.ID+"]", text) })
+	case core.AgentPermissions:
+		if err := s.setACPPermissions(req.ID, req.Permissions); err != nil {
+			s.run(func(c *core.Core) { c.Warn("agent: " + rpcText(err)) })
+			return
+		}
+		s.run(func(c *core.Core) {
+			c.Info("ACP agent " + req.ID + ": permissions " + req.Permissions)
+		})
 	case core.AgentClose:
 		p, _, ok := s.agents.Get(req.ID)
 		if !ok {
@@ -351,6 +372,7 @@ func (s *Session) handleAgentRequest(req core.AgentRequest) {
 			return
 		}
 		_ = p.Close()
+		s.invalidateClients()
 		s.run(func(c *core.Core) {
 			c.CloseTerminal(req.ID)
 			c.Info("agent " + req.ID + " closed")
@@ -361,14 +383,14 @@ func (s *Session) handleAgentRequest(req core.AgentRequest) {
 }
 
 // acpRun starts an ACP agent from :agent acp.
-func (s *Session) acpRun(command []string, worktree string) {
+func (s *Session) acpRun(command []string, worktree, permissions string) {
 	if len(command) == 0 {
 		s.run(func(c *core.Core) {
-			c.Warn("usage: :agent acp [--worktree <branch>] -- <command>")
+			c.Warn("usage: :agent acp [--worktree <branch>] [--permissions ask|semi|auto] -- <command>")
 		})
 		return
 	}
-	info, err := s.startACPAgent(command, worktree)
+	info, err := s.startACPAgent(command, worktree, permissions)
 	if err != nil {
 		s.run(func(c *core.Core) { c.Warn("agent: " + rpcText(err)) })
 		return
@@ -422,7 +444,11 @@ func agentSummary(list []agent.Info) string {
 		}
 		b.WriteString(a.ID)
 		if a.Kind == "acp" {
-			b.WriteString(" [acp]")
+			b.WriteString(" [acp")
+			if a.Permissions != "" {
+				b.WriteString(" " + a.Permissions)
+			}
+			b.WriteString("]")
 		}
 		if a.Worktree != "" {
 			b.WriteString(" @")
@@ -457,6 +483,7 @@ func rpcText(err error) string {
 func wireAgent(i agent.Info) proto.AgentInfo {
 	return proto.AgentInfo{
 		ID: i.ID, Kind: i.Kind, Command: i.Command, Dir: i.Dir, Worktree: i.Worktree,
-		PID: i.PID, Running: i.Running, ExitCode: i.ExitCode, Error: i.Error, Log: i.Log,
+		Permissions: i.Permissions, PID: i.PID, Running: i.Running,
+		ExitCode: i.ExitCode, Error: i.Error, Log: i.Log,
 	}
 }

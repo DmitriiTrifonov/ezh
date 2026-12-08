@@ -32,24 +32,29 @@ func TestProjectTreeOpensFilesAndDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys(c, " e")
-	if !c.project.visible || !c.project.focused {
-		t.Fatal("Space e did not focus the project tree")
+	if !c.projectOpen() || !c.projectFocused() {
+		t.Fatal("Space e did not focus the project tile")
 	}
 	projectSelect(t, c, "pkg")
 	c.projectActivate()
 	projectSelect(t, c, "other.go")
 	c.projectActivate()
-	if c.doc.Path != other || len(c.tabs) != 2 || c.project.focused {
-		t.Fatalf("opened %q in %d tabs, tree focus %v", c.doc.Path, len(c.tabs), c.project.focused)
+	if c.doc.Path != other || len(c.tabs) != 2 || c.projectFocused() {
+		t.Fatalf("opened %q in %d tabs, tile focus %v", c.doc.Path, len(c.tabs), c.projectFocused())
 	}
 	lines, _ := rows(c)
-	if !strings.Contains(lines[0], "Project") || !strings.Contains(strings.Join(lines, "\n"), "main.go") {
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "PROJECT") || !strings.Contains(joined, "main.go") {
 		t.Fatalf("project layout: %q", lines)
 	}
+	// From the editor Space e focuses the tile again; q inside it closes it.
 	keys(c, " e")
-	keys(c, " e")
-	if c.project.visible {
-		t.Fatal("Space e did not close the focused tree")
+	if !c.projectFocused() {
+		t.Fatal("Space e did not focus the project tile")
+	}
+	keys(c, "q")
+	if c.projectOpen() {
+		t.Fatal("q did not close the project tile")
 	}
 }
 
@@ -63,9 +68,44 @@ func TestProjectMouse(t *testing.T) {
 	rows(c)
 	index := projectSelect(t, c, "other.txt")
 	c.project.top = 0
-	c.Mouse(Mouse{X: 2, Y: index + 1, Action: Press})
-	if c.doc.Path != other || c.project.focused {
-		t.Fatalf("mouse opened %q, tree focus %v", c.doc.Path, c.project.focused)
+	x, y, _, _ := c.terminalRect(c.terminalIndex(projectPanelID))
+	c.Mouse(Mouse{X: x + 2, Y: y + index, Action: Press})
+	if c.doc.Path != other || c.projectFocused() {
+		t.Fatalf("mouse opened %q, tile focus %v", c.doc.Path, c.projectFocused())
+	}
+}
+
+func TestTileCommandOpensAndClosesProject(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	keys(c, ":tile project<CR>")
+	if !c.projectOpen() || !c.projectFocused() {
+		t.Fatal(":tile project did not open the project tile")
+	}
+	c.FocusEditor()
+	keys(c, ":tile close project<CR>")
+	if c.projectOpen() {
+		t.Fatal(":tile close project did not close the tile")
+	}
+	keys(c, ":tile project right<CR>")
+	if !c.projectOpen() || c.tileSides[panelProject] != "right" {
+		t.Fatalf(":tile project right: open=%v side=%q", c.projectOpen(), c.tileSides[panelProject])
+	}
+}
+
+func TestProjectCollapsedChipReopens(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.showProjectPanel()
+	c.FocusEditor()
+	c.collapseTerminal(projectPanelID)
+	var g ui.Grid
+	c.Render(&g)
+	if len(c.collapsedHits) != 1 || c.collapsedHits[0].id != projectPanelID {
+		t.Fatalf("collapsed hits = %#v", c.collapsedHits)
+	}
+	hit := c.collapsedHits[0]
+	c.Mouse(Mouse{X: hit.start, Y: c.h - 2, Action: Press})
+	if !c.projectOpen() || !c.projectFocused() {
+		t.Fatal("clicking the collapsed project chip did not reopen it")
 	}
 }
 
@@ -79,7 +119,7 @@ func TestComplexLayoutRenderDoesNotAllocate(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.toggleProject()
-	c.project.focused = false
+	c.FocusEditor()
 	var g ui.Grid
 	c.Render(&g)
 	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {

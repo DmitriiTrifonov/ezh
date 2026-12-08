@@ -320,6 +320,7 @@ func (s *Session) register(cc *clientConn) {
 			var layoutChanged bool
 			var approvalID string
 			var approvalAllow bool
+			var approvalPermissions string
 			var hasApproval bool
 			var questionID, questionText string
 			var questionCancelled, hasQuestion bool
@@ -334,7 +335,7 @@ func (s *Session) register(cc *clientConn) {
 				}
 				if len(c.Approvals()) > 0 {
 					c.Key(in.Key)
-					approvalID, approvalAllow, hasApproval = c.TakeApprovalDecision()
+					approvalID, approvalAllow, approvalPermissions, hasApproval = c.TakeApprovalDecision()
 					return
 				}
 				if activeReview, ok := c.ActiveReview(); ok {
@@ -345,7 +346,7 @@ func (s *Session) register(cc *clientConn) {
 				agentID, active := c.ActiveTerminal()
 				if !active {
 					c.Key(in.Key)
-					approvalID, approvalAllow, hasApproval = c.TakeApprovalDecision()
+					approvalID, approvalAllow, approvalPermissions, hasApproval = c.TakeApprovalDecision()
 					return
 				}
 				terminalID = agentID
@@ -358,7 +359,7 @@ func (s *Session) register(cc *clientConn) {
 				}
 			})
 			if hasApproval {
-				s.resolveApproval(approvalID, approvalAllow)
+				s.resolveApproval(approvalID, approvalAllow, approvalPermissions)
 			}
 			if hasQuestion {
 				index := -1
@@ -401,19 +402,25 @@ func (s *Session) register(cc *clientConn) {
 		var forward *core.TerminalMouse
 		s.input(cc, func(c *core.Core) {
 			if _, review := c.ActiveReview(); !review {
-				c.Mouse(core.Mouse{X: in.X, Y: in.Y, Action: action})
-				if action == core.WheelUp || action == core.WheelDown {
-					if ev, ok := c.TakeTerminalMouse(); ok {
-						forward = &ev
-					} else {
-						terminalID, _ = c.ActiveTerminal()
-					}
+				c.Mouse(core.Mouse{X: in.X, Y: in.Y, Action: action, Ctrl: in.Ctrl})
+				if ev, ok := c.TakeTerminalMouse(); ok {
+					forward = &ev
+				} else if action == core.WheelUp || action == core.WheelDown {
+					terminalID, _ = c.ActiveTerminal()
 				}
 			}
 		})
 		if forward != nil {
 			if p, _, ok := s.agents.Get(forward.ID); ok {
-				_ = p.Write(term.MouseBytes(forward.X, forward.Y, forward.Up, forward.SGR))
+				_ = p.Write(term.MouseBytes(term.MouseReport{
+					X:       forward.X,
+					Y:       forward.Y,
+					Button:  forward.Button,
+					Release: forward.Release,
+					Motion:  forward.Motion,
+					Wheel:   forward.Wheel,
+					SGR:     forward.SGR,
+				}))
 			}
 		}
 		if terminalID != "" {

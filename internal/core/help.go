@@ -201,6 +201,9 @@ Diagnostics appear as gutter markers, underlines and an E/W counter.
 
   Ctrl-Space / Ctrl-x   complete in insert mode, Tab accepts
   K                     hover
+  Space o               outline: symbols of the current file
+  Space s               search symbols across the workspace
+  :calls [out]          callers (or callees with "out") of the symbol
   Space d               go to definition
   Space r               find references
   Space n               rename (:rename <new name>)
@@ -208,15 +211,27 @@ Diagnostics appear as gutter markers, underlines and an E/W counter.
   Space f               format the document
   Space p               list problems
   :lsp status           show running servers
+  :lsp hints            refresh inlay hints (:set inlayhints|noinlayhints)
+  :lsp tokens           refresh semantic highlighting
 
 ` + lspConfigHelp() + `
 ## Agents
 --------
   :agent run -- <cmd>   start an agent CLI in a PTY panel
   :agent acp -- <cmd>   start an ACP agent and open its chat window
+  :agent acp kimi       start kimi acp in a chat window
+  :agent acp --permissions ask|semi|auto -- <cmd>
+                        answer ACP tool permissions automatically
+  :agent antigravity    start Antigravity CLI (agy) in a panel
+  :agent agy            alias for :agent antigravity
+  :agent acp antigravity  start agy acp in a chat window
+  :agent acp agy        alias for the ACP form
+  :agent acp opencode   start opencode acp in a chat window
+  :agent permissions [<id>] ask|semi|auto
+                        switch ACP permissions for the current/known agent
   :agent list/show/close <id>
   :agent log <id>       open the structured action log
-  :agent review [id]    review an MCP agent's proposed changes
+  :agent review [id]    review proposed changes; several files open a list
   :agent tile left|right|top|bottom
   :agent resize <cells>, :agent hide, :agent focus
   :agent full           expand the focused panel to the whole screen
@@ -226,7 +241,14 @@ Diagnostics appear as gutter markers, underlines and an E/W counter.
 
 In an ACP chat window Enter sends the prompt, Ctrl-c cancels the turn and
 Esc closes the window while the agent keeps running. Permission requests use
-the same approvals window as MCP agents: y allows, n rejects.
+the same approvals window as MCP agents: y allows, n rejects. Set
+[agents.acp] permissions = "ask" (default), "semi" or "auto" in config.toml,
+or pass --permissions on :agent acp. Semi mode approves read-only tool kinds
+(auto_approve, by default read, search and think) without asking; auto mode
+approves every request the agent offers an allow option for. A running agent
+can be switched with :agent permissions [<id>] ask|semi|auto (without an id it
+targets the chat opened last). In an ACP approval, "a" allows the request and
+switches that agent to auto, while "s" allows it and switches to semi.
 
 ` + agentHelpText() + `
 ## Git
@@ -366,7 +388,10 @@ func agentHelpText() string {
   [agents]
   default = ["kimi", "--continue"]
 
-There is no built-in agent: an explicit command always wins.
-
+Known CLIs have short names: :agent antigravity (or :agent agy)
+runs agy, and :agent acp antigravity (or :agent acp agy) runs
+agy acp. :agent acp opencode runs opencode acp. A preset only
+expands an explicit name; there is no built-in default, and an
+explicit command always wins.
 `
 }

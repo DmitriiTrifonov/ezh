@@ -83,15 +83,14 @@ func (c *Core) splitRects() (leftX, leftW, rightX, rightW int, ok bool) {
 	if !c.splitValid() {
 		return 0, 0, 0, 0, false
 	}
-	base := c.projectEditorX()
 	_, _, workspaceWidth, _ := c.editorArea()
-	total := max(workspaceWidth-base-1, 2)
+	total := max(workspaceWidth-1, 2)
 	leftW = total / 2
 	if c.splitWidth > 0 {
 		leftW = min(max(c.splitWidth, 8), max(total-8, 8))
 	}
 	leftW = min(leftW, total-1)
-	return base, leftW, base + leftW + 1, total - leftW, true
+	return 0, leftW, leftW + 1, total - leftW, true
 }
 
 func (c *Core) activeEditorRect() (int, int) {

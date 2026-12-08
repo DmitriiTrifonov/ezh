@@ -82,12 +82,13 @@ const (
 
 	MethodEventsSubscribe = "events.subscribe"
 
-	MethodAgentRun   = "agent.run"
-	MethodAgentACP   = "agent.acp"
-	MethodAgentList  = "agent.list"
-	MethodAgentShow  = "agent.show"
-	MethodAgentClose = "agent.close"
-	MethodAgentLog   = "agent.log"
+	MethodAgentRun         = "agent.run"
+	MethodAgentACP         = "agent.acp"
+	MethodAgentList        = "agent.list"
+	MethodAgentShow        = "agent.show"
+	MethodAgentClose       = "agent.close"
+	MethodAgentLog         = "agent.log"
+	MethodAgentPermissions = "agent.permissions"
 
 	MethodTaskList     = "task.list"
 	MethodTaskRun      = "task.run"
@@ -145,6 +146,7 @@ type InputMouse struct {
 	X      int    `json:"x"`
 	Y      int    `json:"y"`
 	Action string `json:"action"` // press, drag, release, wheel_up, wheel_down
+	Ctrl   bool   `json:"ctrl,omitempty"`
 }
 
 // InputPaste brackets a terminal paste.
@@ -314,24 +316,27 @@ type SubscribeParams struct {
 
 // AgentRunParams starts a command in a server-owned PTY and shows its panel.
 // Worktree, when set, creates an isolated git worktree on a new branch of that
-// name and runs the agent with it as the working directory.
+// name and runs the agent with it as the working directory. Permissions is ACP
+// only: "ask", "semi" or "auto"; empty uses the configured default.
 type AgentRunParams struct {
-	Command  []string `json:"command"`
-	Worktree string   `json:"worktree,omitempty"`
+	Command     []string `json:"command"`
+	Worktree    string   `json:"worktree,omitempty"`
+	Permissions string   `json:"permissions,omitempty"`
 }
 
 // AgentInfo describes a server-owned agent process.
 type AgentInfo struct {
-	ID       string   `json:"id"`
-	Kind     string   `json:"kind,omitempty"`
-	Command  []string `json:"command"`
-	Dir      string   `json:"dir,omitempty"`
-	Worktree string   `json:"worktree,omitempty"`
-	PID      int      `json:"pid"`
-	Running  bool     `json:"running"`
-	ExitCode int      `json:"exit_code"`
-	Error    string   `json:"error,omitempty"`
-	Log      string   `json:"log"`
+	ID          string   `json:"id"`
+	Kind        string   `json:"kind,omitempty"`
+	Command     []string `json:"command"`
+	Dir         string   `json:"dir,omitempty"`
+	Worktree    string   `json:"worktree,omitempty"`
+	Permissions string   `json:"permissions,omitempty"` // ACP: ask, semi or auto
+	PID         int      `json:"pid"`
+	Running     bool     `json:"running"`
+	ExitCode    int      `json:"exit_code"`
+	Error       string   `json:"error,omitempty"`
+	Log         string   `json:"log"`
 }
 
 // AgentRunResult is the started process.
@@ -347,6 +352,12 @@ type AgentListResult struct {
 // AgentParams selects an agent by ID.
 type AgentParams struct {
 	ID string `json:"id"`
+}
+
+// AgentPermissionsParams changes the permission mode of a running ACP agent.
+type AgentPermissionsParams struct {
+	ID          string `json:"id"`
+	Permissions string `json:"permissions"`
 }
 
 // AgentLogResult is the structured action log of one agent.

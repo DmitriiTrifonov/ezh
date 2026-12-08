@@ -214,8 +214,8 @@ func TestSessionReloadsExternalChange(t *testing.T) {
 
 func TestSessionMouse(t *testing.T) {
 	s := start(t, "one two three\n")
-	s.scr.InjectMouse(4+4, 0, tcell.Button1, 0) // "t" of two
-	s.scr.InjectMouse(4+4, 0, tcell.ButtonNone, 0)
+	s.scr.InjectMouse(4+4+4, 0, tcell.Button1, 0) // tool strip (4) + gutter (4) + "t" of two
+	s.scr.InjectMouse(4+4+4, 0, tcell.ButtonNone, 0)
 	s.waitFor("1:5")
 	s.typeKeys("dw:wq<CR>")
 	s.wait()

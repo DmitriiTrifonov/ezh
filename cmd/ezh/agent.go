@@ -9,6 +9,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/DmitriiTrifonov/ezh/internal/agent"
 	"github.com/DmitriiTrifonov/ezh/internal/client"
 	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/proto"
@@ -26,6 +27,8 @@ func agentCmd(args []string, stdout, stderr io.Writer) int {
 		return agentRunCmd(args[1:], stdout, stderr)
 	case "acp":
 		return agentACPCmd(args[1:], stdout, stderr)
+	case "permissions", "permission", "perms":
+		return agentPermissionsCmd(args[1:], stdout, stderr)
 	case "list":
 		return agentListCmd(args[1:], stdout, stderr)
 	case "show":
@@ -33,6 +36,9 @@ func agentCmd(args []string, stdout, stderr io.Writer) int {
 	case "close":
 		return agentCloseCmd(args[1:], stdout, stderr)
 	default:
+		if agent.IsPreset(args[0]) {
+			return agentRunCmd(args, stdout, stderr)
+		}
 		agentUsage(stderr)
 		return 2
 	}
@@ -91,13 +97,16 @@ func agentACPCmd(args []string, stdout, stderr io.Writer) int {
 	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
 	noAttach := fs.Bool("no-attach", false, "start the agent without opening its chat window")
 	worktreeFlag := fs.String("worktree", "", "create a git worktree on this new branch and run the agent there")
+	permissionsFlag := fs.String("permissions", "", "ACP permissions: ask, semi or auto (default: [agents.acp])")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	command := fs.Args()
 	if len(command) == 0 {
-		fmt.Fprintln(stderr, "usage: ezh agent acp [--session <s>] [--no-attach] [--worktree <branch>] -- <command> [args...]")
+		fmt.Fprintln(stderr, "usage: ezh agent acp [--session <s>] [--no-attach] [--worktree <branch>] [--permissions ask|semi|auto] -- <command> [args...]")
 		fmt.Fprintln(stderr, `for example: ezh agent acp -- kimi acp`)
+		fmt.Fprintln(stderr, `or:          ezh agent acp antigravity   (runs agy acp)`)
+		fmt.Fprintln(stderr, `or:          ezh agent acp agy           (same)`)
 		return 2
 	}
 	name, cli, err := connectAgent(*nameFlag)
@@ -106,7 +115,9 @@ func agentACPCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	var started proto.AgentRunResult
-	err = agentCall(cli, proto.MethodAgentACP, proto.AgentRunParams{Command: command, Worktree: *worktreeFlag}, &started)
+	err = agentCall(cli, proto.MethodAgentACP, proto.AgentRunParams{
+		Command: command, Worktree: *worktreeFlag, Permissions: *permissionsFlag,
+	}, &started)
 	cli.Close()
 	if err != nil {
 		fmt.Fprintln(stderr, "ezh agent acp:", err)
@@ -120,6 +131,40 @@ func agentACPCmd(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	return attachAgent(name, "", stderr)
+}
+
+func agentPermissionsCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("agent permissions", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rest := fs.Args()
+	if len(rest) != 2 {
+		fmt.Fprintln(stderr, "usage: ezh agent permissions [--session <s>] <agent> ask|semi|auto")
+		return 2
+	}
+	mode, err := config.ParseACPPermissions(rest[1])
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent permissions:", err)
+		return 2
+	}
+	_, cli, err := connectAgent(*nameFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent permissions:", err)
+		return 1
+	}
+	err = agentCall(cli, proto.MethodAgentPermissions, proto.AgentPermissionsParams{
+		ID: rest[0], Permissions: mode,
+	}, nil)
+	cli.Close()
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent permissions:", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "%s: permissions %s\n", rest[0], mode)
+	return 0
 }
 
 func agentCommand(explicit []string) ([]string, error) {
@@ -293,9 +338,14 @@ func attachAgent(name, agentID string, stderr io.Writer) int {
 func agentUsage(w io.Writer) {
 	fmt.Fprint(w, `usage:
   ezh agent run [--session <s>] [--no-attach] [--worktree <branch>] -- <command> [args...]
-  ezh agent acp [--session <s>] [--no-attach] [--worktree <branch>] -- <command> [args...]
+  ezh agent acp [--session <s>] [--no-attach] [--worktree <branch>] [--permissions ask|semi|auto] -- <command> [args...]
+  ezh agent antigravity      start Antigravity CLI (agy) in a panel
+  ezh agent agy              same; alias for the binary name
+  ezh agent acp antigravity  start Antigravity ACP (agy acp) in a chat
+  ezh agent acp agy          same; alias for the binary name
   ezh agent list [--session <s>]
   ezh agent show [--session <s>] <agent>
   ezh agent close [--session <s>] <agent>
+  ezh agent permissions [--session <s>] <agent> ask|semi|auto
 `)
 }

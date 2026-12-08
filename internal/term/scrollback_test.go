@@ -75,15 +75,27 @@ func TestProcessReportsMouseMode(t *testing.T) {
 }
 
 func TestMouseBytes(t *testing.T) {
-	if got := string(MouseBytes(4, 2, true, true)); got != "\x1b[<64;5;3M" {
+	if got := string(MouseBytes(MouseReport{X: 4, Y: 2, Wheel: true, Button: 64, SGR: true})); got != "\x1b[<64;5;3M" {
 		t.Fatalf("SGR wheel up = %q", got)
 	}
-	if got := string(MouseBytes(4, 2, false, true)); got != "\x1b[<65;5;3M" {
+	if got := string(MouseBytes(MouseReport{X: 4, Y: 2, Wheel: true, Button: 65, SGR: true})); got != "\x1b[<65;5;3M" {
 		t.Fatalf("SGR wheel down = %q", got)
 	}
+	if got := string(MouseBytes(MouseReport{X: 4, Y: 2, Button: 0, SGR: true})); got != "\x1b[<0;5;3M" {
+		t.Fatalf("SGR left press = %q", got)
+	}
+	if got := string(MouseBytes(MouseReport{X: 4, Y: 2, Button: 0, Release: true, SGR: true})); got != "\x1b[<3;5;3m" {
+		t.Fatalf("SGR left release = %q", got)
+	}
+	if got := string(MouseBytes(MouseReport{X: 4, Y: 2, Button: 0, Motion: true, SGR: true})); got != "\x1b[<32;5;3M" {
+		t.Fatalf("SGR motion = %q", got)
+	}
 	want := []byte{0x1b, '[', 'M', 32 + 65, 33 + 4, 33 + 2}
-	if got := MouseBytes(4, 2, false, false); string(got) != string(want) {
+	if got := MouseBytes(MouseReport{X: 4, Y: 2, Wheel: true, Button: 65}); string(got) != string(want) {
 		t.Fatalf("legacy wheel down = %q, want %q", got, want)
+	}
+	if got := MouseBytes(MouseReport{X: 4, Y: 2, Button: 0, Release: true}); string(got) != string([]byte{0x1b, '[', 'M', 35, 33 + 4, 33 + 2}) {
+		t.Fatalf("legacy release = %q", got)
 	}
 }
 

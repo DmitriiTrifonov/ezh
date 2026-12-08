@@ -88,6 +88,10 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 			}
 		}
 		start := c.loadLine(s, line)
+		hints := c.lineHints(start, len(c.line))
+		hi := 0
+		semStart, semEnd, semKind := c.lineSemantic(line, len(c.line))
+		sem := 0
 		spans := c.doc.lang.Line(line, c.line)
 		sp := 0
 		col := 0
@@ -111,9 +115,6 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 					st.Attr |= th.Cursor.Attr // a secondary cursor
 				}
 			}
-			if abs == prim.Head {
-				cur = c.cursorAt(gw+col-c.left, y0+y, gw, mode)
-			}
 			x := gw + col - c.left
 			if col+w <= c.left || x >= g.W {
 				return
@@ -136,6 +137,14 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 			}
 		}
 		for i := 0; i < len(c.line); {
+			// The cursor sits before the hint attached to this offset.
+			if start+i == prim.Head {
+				cur = c.cursorAt(gw+col-c.left, y0+y, gw, mode)
+			}
+			for hi < len(hints) && hints[hi].Offset == start+i {
+				col = c.paintInlayHint(g, hints[hi], gw, col, y0+y)
+				hi++
+			}
 			r, n := utf8.DecodeRune(c.line[i:])
 			for sp < len(spans) && spans[sp].End <= i {
 				sp++
@@ -144,13 +153,26 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 			if sp < len(spans) && spans[sp].Start <= i {
 				base = th.Syntax[spans[sp].Kind]
 			}
+			for sem < len(semStart) && semEnd[sem] <= i {
+				sem++
+			}
+			if sem < len(semStart) && semStart[sem] <= i {
+				base = th.Syntax[semKind[sem]]
+			}
 			show, w := ui.Glyph(r, col, tab)
 			paint(i, show, w, base)
 			col += w
 			i += n
 		}
 		// The line end: the '\n' can be selected or carry a cursor.
+		if start+len(c.line) == prim.Head {
+			cur = c.cursorAt(gw+col-c.left, y0+y, gw, mode)
+		}
 		paint(len(c.line), [2]rune{' ', 0}, 1, th.Text)
+		for hi < len(hints) && hints[hi].Offset == start+len(c.line) {
+			col = c.paintInlayHint(g, hints[hi], gw, col, y0+y)
+			hi++
+		}
 		if blame := c.gitBlameAt(line); blame != "" {
 			bx := gw + col - c.left + 2
 			if bx > gw && bx < g.W-1 {
@@ -207,7 +229,7 @@ func (c *Core) renderStatus(g *ui.Grid, s edit.Text, prim edit.Range) {
 	line := edit.LineOf(s, prim.Head)
 	c.num = strconv.AppendInt(c.num, int64(line+1), 10)
 	c.num = append(c.num, ':')
-	c.num = strconv.AppendInt(c.num, int64(edit.Column(s, prim.Head)+1), 10)
+	c.num = strconv.AppendInt(c.num, int64(c.runeColumn(s, prim.Head)+1), 10)
 	c.num = append(c.num, ' ')
 	gitText := c.gitStatusText()
 	right := len(c.num) + len(c.km.Name()) + 3
@@ -235,6 +257,17 @@ func (c *Core) renderStatus(g *ui.Grid, s edit.Text, prim edit.Range) {
 	}
 	if c.agentsText != "" {
 		x = g.Text(x, y, rx-1, c.agentsText, th.StatusDim)
+		x = g.Text(x, y, rx-1, "  ", th.Status)
+	}
+	if len(c.collapsed) > 0 {
+		c.collapsedHits = c.collapsedHits[:0]
+		x = g.Text(x, y, rx-1, " ▶", th.StatusDim)
+		for _, p := range c.collapsed {
+			x = g.Text(x, y, rx-1, " ", th.ModeNormal)
+			start := x
+			x = g.Text(x, y, rx-1, p.title, th.ModeNormal)
+			c.collapsedHits = append(c.collapsedHits, collapsedHit{start: start, end: x, id: p.id})
+		}
 		x = g.Text(x, y, rx-1, "  ", th.Status)
 	}
 	if debugText := c.debugStatusText(); debugText != "" {

@@ -1,6 +1,10 @@
 package core
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/DmitriiTrifonov/ezh/internal/config"
+)
 
 // AgentAction is what :agent asks the server that owns the agent hub to do.
 type AgentAction uint8
@@ -12,16 +16,18 @@ const (
 	AgentShow
 	AgentClose
 	AgentLog
+	AgentPermissions
 )
 
 // AgentRequest is one parsed :agent command. The core only records it; the
 // server drains it with TakeAgentRequest on its core loop, because the core
 // does not own the agent processes.
 type AgentRequest struct {
-	Action   AgentAction
-	Command  []string // AgentRun: command and arguments; empty uses agents.default
-	Worktree string   // AgentRun: create this branch/worktree and run the agent there
-	ID       string   // AgentShow, AgentClose
+	Action      AgentAction
+	Command     []string // AgentRun: command and arguments; empty uses agents.default
+	Worktree    string   // AgentRun: create this branch/worktree and run the agent there
+	Permissions string   // AgentACP: mode for a new agent; AgentPermissions: the new mode
+	ID          string   // AgentShow, AgentClose, AgentPermissions
 }
 
 // TakeAgentRequest returns the pending :agent command, if any.
@@ -34,7 +40,7 @@ func (c *Core) TakeAgentRequest() (AgentRequest, bool) {
 	return req, true
 }
 
-const agentUsage = ":agent [run] [--worktree <branch>] [--] <command> · acp [--worktree <branch>] -- <command> · list · show <id> · log <id> · review [id] · close <id> · tile left|right|top|bottom · resize <cells> · full · hide · focus"
+const agentUsage = ":agent [run] [--worktree <branch>] [--] <command> · antigravity|agy · acp [--worktree <branch>] [--permissions ask|semi|auto] -- <command> · acp antigravity|agy · permissions [<id>] ask|semi|auto · list · show <id> · log <id> · review [id] · close <id> · tile left|right|top|bottom · resize <cells> · full · hide · focus"
 
 // agentCommand parses the text after ":agent ". With no arguments it starts
 // agents.default; ":agent kimi" is shorthand for ":agent run -- kimi".
@@ -55,15 +61,21 @@ func (c *Core) agentCommand(arg string) {
 		}
 		c.agentReq = &AgentRequest{Action: AgentRun, Command: command, Worktree: worktree}
 	case "acp":
-		command, worktree, ok := c.agentRunArgs(f[1:], ":agent acp")
+		command, worktree, permissions, ok := c.agentACPArgs(f[1:])
 		if !ok {
 			return
 		}
 		if len(command) == 0 {
-			c.fail("usage: :agent acp [--worktree <branch>] -- <command>")
+			c.fail("usage: :agent acp [--worktree <branch>] [--permissions ask|semi|auto] -- <command>")
 			return
 		}
-		c.agentReq = &AgentRequest{Action: AgentACP, Command: command, Worktree: worktree}
+		c.agentReq = &AgentRequest{Action: AgentACP, Command: command, Worktree: worktree, Permissions: permissions}
+	case "permissions", "permission", "perms":
+		id, mode, ok := c.agentPermissionArgs(f[1:])
+		if !ok {
+			return
+		}
+		c.agentReq = &AgentRequest{Action: AgentPermissions, ID: id, Permissions: mode}
 	case "list", "ls":
 		if len(f) != 1 {
 			c.fail("usage: :agent list")
@@ -160,4 +172,65 @@ func (c *Core) agentRunArgs(args []string, usage string) (command []string, work
 		command = command[2:]
 	}
 	return command, worktree, true
+}
+
+// agentPermissionArgs parses ":agent permissions [<id>] ask|semi|auto". With
+// one argument it targets the chat that was opened last, which is what a user
+// types after returning to the editor.
+func (c *Core) agentPermissionArgs(args []string) (id, mode string, ok bool) {
+	switch len(args) {
+	case 1:
+		id, mode = c.chat.id, args[0]
+		if id == "" {
+			c.fail("no ACP chat; usage: :agent permissions <id> ask|semi|auto")
+			return "", "", false
+		}
+	case 2:
+		id, mode = args[0], args[1]
+	default:
+		c.fail("usage: :agent permissions [<id>] ask|semi|auto")
+		return "", "", false
+	}
+	mode, err := config.ParseACPPermissions(mode)
+	if err != nil {
+		c.fail(err.Error())
+		return "", "", false
+	}
+	return id, mode, true
+}
+
+// agentACPArgs parses the optional --worktree and --permissions flags before
+// an ACP command. It returns ok=false after reporting a usage error.
+func (c *Core) agentACPArgs(args []string) (command []string, worktree, permissions string, ok bool) {
+	command = args
+	for len(command) > 0 {
+		if command[0] == "--" {
+			command = command[1:]
+			break
+		}
+		switch command[0] {
+		case "--worktree", "-w":
+			if len(command) < 2 {
+				c.fail("usage: :agent acp [--worktree <branch>] [--permissions ask|semi|auto] -- <command>")
+				return nil, "", "", false
+			}
+			worktree = command[1]
+			command = command[2:]
+		case "--permissions", "-p":
+			if len(command) < 2 {
+				c.fail("usage: :agent acp [--permissions ask|semi|auto] -- <command>")
+				return nil, "", "", false
+			}
+			mode, err := config.ParseACPPermissions(command[1])
+			if err != nil {
+				c.fail(err.Error())
+				return nil, "", "", false
+			}
+			permissions = mode
+			command = command[2:]
+		default:
+			return command, worktree, permissions, true
+		}
+	}
+	return command, worktree, permissions, true
 }

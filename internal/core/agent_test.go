@@ -32,6 +32,16 @@ func TestAgentCommandParsing(t *testing.T) {
 		t.Fatalf("acp in a worktree: %+v, ok=%v", req, ok)
 	}
 
+	keys(c, ":agent acp --permissions semi -- kimi acp<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentACP || req.Permissions != "semi" || strings.Join(req.Command, " ") != "kimi acp" {
+		t.Fatalf("acp with permissions: %+v, ok=%v", req, ok)
+	}
+
+	keys(c, ":agent acp --worktree review -p auto antigravity<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Worktree != "review" || req.Permissions != "auto" || strings.Join(req.Command, " ") != "antigravity" {
+		t.Fatalf("acp with both flags: %+v, ok=%v", req, ok)
+	}
+
 	keys(c, ":agent run<CR>")
 	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentRun || len(req.Command) != 0 {
 		t.Fatalf("run with the default command: %+v, ok=%v", req, ok)
@@ -50,6 +60,38 @@ func TestAgentCommandParsing(t *testing.T) {
 	keys(c, ":agent -- kimi<CR>")
 	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentRun || strings.Join(req.Command, " ") != "kimi" {
 		t.Fatalf("shorthand :agent -- kimi: %+v, ok=%v", req, ok)
+	}
+
+	keys(c, ":agent antigravity<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentRun || strings.Join(req.Command, " ") != "antigravity" {
+		t.Fatalf("antigravity preset: %+v, ok=%v", req, ok)
+	}
+
+	keys(c, ":agent acp antigravity<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentACP || strings.Join(req.Command, " ") != "antigravity" {
+		t.Fatalf("antigravity ACP preset: %+v, ok=%v", req, ok)
+	}
+
+	keys(c, ":agent agy<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentRun || strings.Join(req.Command, " ") != "agy" {
+		t.Fatalf("agy preset: %+v, ok=%v", req, ok)
+	}
+
+	keys(c, ":agent acp agy<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentACP || strings.Join(req.Command, " ") != "agy" {
+		t.Fatalf("agy ACP preset: %+v, ok=%v", req, ok)
+	}
+
+	keys(c, ":agent permissions opencode-acp-1 auto<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentPermissions || req.ID != "opencode-acp-1" || req.Permissions != "auto" {
+		t.Fatalf("permissions request: %+v, ok=%v", req, ok)
+	}
+
+	c.ShowChat("kimi-acp-1", "kimi acp", nil, false, "")
+	c.FocusEditor()
+	keys(c, ":agent permissions semi<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentPermissions || req.ID != "kimi-acp-1" || req.Permissions != "semi" {
+		t.Fatalf("permissions request for the open chat: %+v, ok=%v", req, ok)
 	}
 
 	keys(c, ":agent list<CR>")
@@ -74,13 +116,16 @@ func TestAgentCommandErrors(t *testing.T) {
 		":agent show<CR>",
 		":agent close<CR>",
 		":agent list extra<CR>",
+		":agent acp --permissions chaos -- kimi acp<CR>",
+		":agent acp --permissions<CR>",
+		":agent permissions kimi-acp-1 chaos<CR>",
 	} {
 		c, _ := newCore(t, "hello\n")
 		keys(c, line)
 		if _, ok := c.TakeAgentRequest(); ok {
 			t.Fatalf("%q produced a request", line)
 		}
-		if msg, isErr := c.Message(); !isErr || !strings.Contains(msg, ":agent") {
+		if msg, isErr := c.Message(); !isErr || (!strings.Contains(msg, ":agent") && !strings.Contains(msg, "permission")) {
 			t.Fatalf("%q: message %q, error=%v", line, msg, isErr)
 		}
 	}

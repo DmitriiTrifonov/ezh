@@ -91,6 +91,8 @@ type Session struct {
 
 	debugReqs chan core.DebugRequest
 
+	syntaxReqs chan core.SyntaxRequest
+
 	plugins        *plugin.Host
 	pluginReqs     chan core.PluginRequest
 	pluginVersions map[string]uint64
@@ -123,6 +125,7 @@ type Session struct {
 	gitWg    sync.WaitGroup // the git worker
 	pluginWg sync.WaitGroup // the plugin worker
 	debugWg  sync.WaitGroup // the debugger worker
+	syntaxWg sync.WaitGroup // the background syntax parser
 	idePort  atomic.Int64
 }
 
@@ -160,6 +163,7 @@ func New(opt Options) (*Session, error) {
 		lspReqs:        make(chan core.LSPRequest, 16),
 		lspVersions:    make(map[string]uint64),
 		debugReqs:      make(chan core.DebugRequest, 16),
+		syntaxReqs:     make(chan core.SyntaxRequest, 8),
 		pluginReqs:     make(chan core.PluginRequest, 16),
 		reviews:        make(map[string]*reviewProposal),
 		pluginVersions: make(map[string]uint64),
@@ -210,6 +214,7 @@ func New(opt Options) (*Session, error) {
 		}
 	}
 	cancel()
+	s.loadLayout(c)
 	s.lsp = lsp.NewManager(lsp.ManagerOptions{
 		Languages: opt.Languages, InstallDir: opt.Paths.LSP, Dir: s.dir,
 		OnDiagnostics: s.lspDiagnostics,
@@ -254,6 +259,7 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 		s.lspWg.Wait()
 		s.gitWg.Wait()
 		s.debugWg.Wait()
+		s.syntaxWg.Wait()
 		s.CloseAllReviews()
 		s.agents.Close()
 		s.tasks.Close()
@@ -308,6 +314,11 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 	go func() {
 		defer s.debugWg.Done()
 		s.serveDebug()
+	}()
+	s.syntaxWg.Add(1)
+	go func() {
+		defer s.syntaxWg.Done()
+		s.serveSyntax()
 	}()
 	if s.git != nil {
 		s.gitWg.Add(1)
@@ -431,6 +442,14 @@ func (s *Session) loop() {
 	var reload <-chan time.Time
 	var timer *time.Timer
 	pending := make(map[string]bool)
+	persisted := false
+	persist := func() {
+		if persisted {
+			return
+		}
+		persisted = true
+		s.saveLayout(s.core.Layout())
+	}
 	reset := func() {
 		if timer == nil {
 			timer = time.NewTimer(debounce)
@@ -443,15 +462,18 @@ func (s *Session) loop() {
 	for {
 		select {
 		case <-s.ctx.Done():
+			persist()
 			s.stop(nil)
 			return
 		case <-s.quit:
+			persist()
 			return
 		case c := <-s.calls:
 			c.fn(s.core)
 			s.collectLSP(s.core)
 			s.collectSavedLSP(s.core)
 			s.collectGit(s.core)
+			s.collectSyntax(s.core)
 			s.collectPluginRequest(s.core)
 			if req, ok := s.core.TakeAgentRequest(); ok {
 				select {
@@ -492,6 +514,7 @@ func (s *Session) loop() {
 			s.broadcastSelection(s.core)
 			s.syncWatch()
 			if s.core.Quit() {
+				persist()
 				close(c.done)
 				s.stop(nil)
 				continue

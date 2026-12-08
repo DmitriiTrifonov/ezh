@@ -117,18 +117,26 @@ func (s *Session) askApprovalFor(ctx context.Context, agentName, method, detail 
 	}
 }
 
-func (s *Session) resolveApproval(id string, allow bool) {
+func (s *Session) resolveApproval(id string, allow bool, permissions string) {
+	var target *approvalEntry
 	s.approvalsMu.Lock()
 	for i, e := range s.approvals {
 		if e.id != id {
 			continue
 		}
 		s.approvals = append(s.approvals[:i], s.approvals[i+1:]...)
-		e.result <- allow
-		close(e.result)
+		target = e
 		break
 	}
 	s.approvalsMu.Unlock()
+	if target == nil {
+		return
+	}
+	if allow && permissions != "" && target.method == core.ApprovalMethodACPTool {
+		_ = s.setACPPermissions(target.agent, permissions)
+	}
+	target.result <- allow
+	close(target.result)
 	s.syncApprovals()
 }
 

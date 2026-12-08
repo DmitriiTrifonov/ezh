@@ -1,6 +1,9 @@
 package core
 
-import "github.com/DmitriiTrifonov/ezh/internal/ui"
+import (
+	"github.com/DmitriiTrifonov/ezh/internal/ui"
+	"github.com/DmitriiTrifonov/ezh/internal/vim"
+)
 
 // Render draws a frame and any active overlay into g.
 func (c *Core) Render(g *ui.Grid) ui.Cursor {
@@ -14,11 +17,8 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 	if c.lsp.hover.active {
 		cur = c.renderHover(g)
 	}
-	if c.git.commit.active {
-		cur = c.renderCommit(g)
-	}
-	if c.git.view.kind != gitViewNone {
-		cur = c.renderGitView(g)
+	if c.lsp.signature.active && !c.lsp.completion.active && c.km.Mode() == vim.Insert {
+		cur = c.renderSignature(g)
 	}
 	if c.merge.active {
 		cur = c.renderMerge(g)
@@ -37,20 +37,19 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 func (c *Core) renderBase(g *ui.Grid) ui.Cursor {
 	g.Resize(c.w, c.h)
 	g.Fill(0, 0, g.W, g.H, ' ', c.theme.Text)
-	if c.chat.active {
-		return c.renderChat(g)
-	}
-	if c.review.kind != reviewNone {
-		return c.renderReview(g)
-	}
-	if index := c.fullTerminalIndex(); index >= 0 {
+	c.collapsedHits = c.collapsedHits[:0]
+	if index := c.fullTerminalIndex(); index >= 0 && c.review.kind == reviewNone {
 		return c.renderTerminalPanel(g, &c.terminals[index], 0, 0, c.w, c.h, true)
 	}
-	if len(c.terminals) == 0 {
+	geo := c.dockGeometry()
+	if len(c.terminals) == 0 && geo.stripW == 0 {
 		return c.renderWorkspace(g)
 	}
+	if geo.stripW > 0 {
+		c.renderToolStrip(g)
+	}
 
-	x, y, w, h := c.editorArea()
+	x, y, w, h := geo.edX, geo.edY, geo.edW, geo.edH
 	c.workspaceGrid.Resize(w, h)
 	cur := c.renderWorkspace(&c.workspaceGrid)
 	g.Blit(&c.workspaceGrid, x, y)
@@ -70,21 +69,27 @@ func (c *Core) renderBase(g *ui.Grid) ui.Cursor {
 		}
 	}
 	separatorStyle := c.theme.StatusDim
-	switch c.terminalDirection {
-	case "left", "right":
-		sx := x - 1
-		if c.terminalDirection == "right" {
-			sx = x + w
-		}
+	if geo.hasLeft {
+		sx := geo.stripW + geo.leftW
 		for sy := 0; sy < c.h; sy++ {
 			g.Set(sx, sy, '│', separatorStyle)
 		}
-	default:
-		sy := y - 1
-		if c.terminalDirection == "bottom" {
-			sy = y + h
+	}
+	if geo.hasRight {
+		sx := c.w - geo.rightW - 1
+		for sy := 0; sy < c.h; sy++ {
+			g.Set(sx, sy, '│', separatorStyle)
 		}
-		for sx := 0; sx < c.w; sx++ {
+	}
+	if geo.hasTop {
+		sy := geo.topH
+		for sx := geo.midX; sx < geo.midX+geo.midW; sx++ {
+			g.Set(sx, sy, '─', separatorStyle)
+		}
+	}
+	if geo.hasBottom {
+		sy := c.h - geo.bottomH - 1
+		for sx := geo.midX; sx < geo.midX+geo.midW; sx++ {
 			g.Set(sx, sy, '─', separatorStyle)
 		}
 	}
@@ -92,23 +97,11 @@ func (c *Core) renderBase(g *ui.Grid) ui.Cursor {
 }
 
 func (c *Core) renderWorkspace(g *ui.Grid) ui.Cursor {
-	if c.debug.visible && c.debugWidth() > 0 {
-		c.renderDebug(g)
-	} else if c.project.visible && c.projectWidth() > 0 {
-		c.renderProject(g)
+	if c.review.kind != reviewNone {
+		return c.renderReview(g)
 	}
 	if c.splitValid() {
 		return c.renderSplit(g)
 	}
-	if c.sidebarWidth() == 0 {
-		return c.renderEditor(g)
-	}
-	x := c.editorX()
-	c.editorGrid.Resize(c.editorWidth(), g.H)
-	cur := c.renderEditor(&c.editorGrid)
-	g.Blit(&c.editorGrid, x, 0)
-	if cur.Shape != ui.CursorHidden {
-		cur.X += x
-	}
-	return cur
+	return c.renderEditor(g)
 }

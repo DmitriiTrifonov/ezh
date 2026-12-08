@@ -42,6 +42,62 @@ func TestMCPSessionFromEnvironment(t *testing.T) {
 	}
 }
 
+func TestMCPConfigAntigravity(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"mcp", "config", "--session", "project", "--client", "antigravity"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	want := "agy mcp add ezh -- ezh mcp --session project --agent antigravity\n"
+	if stdout.String() != want {
+		t.Fatalf("antigravity config = %q, want %q", stdout.String(), want)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"mcp", "config", "--session", "project", "--client", "agy"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if stdout.String() != want {
+		t.Fatalf("agy config = %q, want %q", stdout.String(), want)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"mcp", "config", "--session", "project", "--client", "antigravity", "--agent", "agy"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	want = "agy mcp add ezh -- ezh mcp --session project --agent agy\n"
+	if stdout.String() != want {
+		t.Fatalf("antigravity config with --agent = %q, want %q", stdout.String(), want)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"mcp", "config", "--session", "project", "--client", "unknown"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("unknown client exit = %d, stderr %q", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), `unknown client "unknown"`) {
+		t.Fatalf("unknown client message = %q", stderr.String())
+	}
+}
+
+func TestAgentPresetShorthand(t *testing.T) {
+	t.Setenv("EZH_HOME", t.TempDir())
+	t.Setenv("EZH_SESSION", "preset-test")
+	for _, name := range []string{"antigravity", "agy"} {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"agent", name}, &stdout, &stderr); code != 1 {
+			t.Fatalf("%s: exit %d, stderr %q", name, code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "no session") {
+			t.Fatalf("%s: stderr = %q", name, stderr.String())
+		}
+		if strings.Contains(stderr.String(), "usage:") {
+			t.Fatalf("%s: printed usage: %q", name, stderr.String())
+		}
+	}
+}
+
 func TestAgentRunRequiresCommandOrDefault(t *testing.T) {
 	t.Setenv("EZH_HOME", t.TempDir())
 	var stdout, stderr bytes.Buffer

@@ -4,68 +4,96 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
 )
 
-// renderDebug draws the debugger sidebar in the left column.
-func (c *Core) renderDebug(g *ui.Grid) {
-	width := c.debugWidth()
-	if width == 0 {
-		return
-	}
-	th := &c.theme
-	g.Fill(0, 0, width, g.H, ' ', th.StatusDim)
-	titleStyle := th.Status
-	if c.debug.focused {
-		titleStyle = th.ModeNormal
-	}
-	g.Fill(0, 0, width, 1, ' ', titleStyle)
-	title := " Debug "
+// debugPanelID is the tile id of the debugger tool window.
+const debugPanelID = "debug"
+
+// debugOpen reports whether the debugger is docked as a tile.
+func (c *Core) debugOpen() bool { return c.terminalIndex(debugPanelID) >= 0 }
+
+// debugFocused reports whether the debug tile has keyboard focus.
+func (c *Core) debugFocused() bool { return c.terminal.id == debugPanelID }
+
+// debugStatusLine is the tile's status-bar title for the current state.
+func (c *Core) debugStatusLine() string {
 	switch c.debug.state {
 	case DebugStarting:
-		title = " Debug · starting "
+		return " DEBUG · starting "
 	case DebugRunning:
-		title = " Debug · running "
+		return " DEBUG · running "
 	case DebugPaused:
-		title = " Debug · paused "
+		return " DEBUG · paused "
 	case DebugTerminated:
-		title = " Debug · stopped "
+		return " DEBUG · stopped "
 	}
-	g.Text(0, 0, width, title, titleStyle)
-	for y := 1; y < g.H-2; y++ {
-		index := c.debug.top + y - 1
+	return " DEBUG "
+}
+
+// debugRows is the number of rows visible in the debug tile.
+func (c *Core) debugRows() int {
+	if index := c.terminalIndex(debugPanelID); index >= 0 {
+		_, _, _, h := c.terminalRect(index)
+		return max(h-1, 1)
+	}
+	return max(c.textRows()-3, 1)
+}
+
+// showDebugPanel docks the debugger as a tile. When focus is false the editor
+// keeps keyboard focus, which is what starting or hitting a breakpoint does.
+func (c *Core) showDebugPanel(focus bool) {
+	c.showPanel(terminalState{id: debugPanelID, title: "Debug", status: c.debugStatusLine(), kind: panelDebug})
+	if !focus {
+		c.FocusEditor()
+	}
+}
+
+// ensureDebugPanel shows the debug tile without stealing focus if it is
+// already visible.
+func (c *Core) ensureDebugPanel() {
+	if !c.debugOpen() {
+		c.showDebugPanel(false)
+	}
+}
+
+// renderDebugTile draws the stack and variables inside the tile content rect.
+func (c *Core) renderDebugTile(g *ui.Grid, x, y, w, h int, focused bool) {
+	th := &c.theme
+	for row := 0; row < h; row++ {
+		index := c.debug.top + row
 		if index >= len(c.debug.rows) {
 			break
 		}
-		row := &c.debug.rows[index]
+		r := &c.debug.rows[index]
 		st := th.Text
 		marker := "  "
-		switch row.kind {
+		switch r.kind {
 		case debugRowHeader:
 			st = th.StatusDim
 			marker = ""
 		case debugRowFrame:
-			if row.frameID == c.debug.frameID {
+			if r.frameID == c.debug.frameID {
 				st = th.Status
 			}
 		}
-		if index == c.debug.selected && row.kind != debugRowHeader {
+		if index == c.debug.selected && r.kind != debugRowHeader {
 			st = th.Selection
-			if c.debug.focused {
+			if focused {
 				st.Attr |= ui.Reverse
 			}
 		}
-		g.Fill(0, y, width, 1, ' ', st)
-		x := 1
-		for range row.depth {
-			x = g.Text(x, y, width, "  ", st)
+		g.Fill(x, y+row, w, 1, ' ', st)
+		cx := x + 1
+		for range r.depth {
+			cx = g.Text(cx, y+row, x+w, "  ", st)
 		}
-		if row.expandable {
-			if row.expanded {
+		if r.expandable {
+			if r.expanded {
 				marker = "▾ "
 			} else {
 				marker = "▸ "
 			}
 		}
-		x = g.Text(x, y, width, marker, st)
-		g.Text(x, y, width, row.label, st)
+		cx = g.Text(cx, y+row, x+w, marker, st)
+		g.Text(cx, y+row, x+w, r.label, st)
 	}
 	if len(c.debug.rows) == 0 {
 		hint := "F5 starts debugging"
@@ -83,34 +111,24 @@ func (c *Core) renderDebug(g *ui.Grid) {
 				hint = "session ended"
 			}
 		}
-		g.Text(1, 1, width, hint, th.StatusDim)
-	}
-	footer := " F5 continue · F10 over "
-	if c.debug.visible && c.debug.focused {
-		footer = " Enter open · q hide "
-	}
-	g.Text(0, g.H-2, width, footer, th.StatusDim)
-	for y := 0; y < g.H; y++ {
-		g.Set(width, y, '│', th.StatusDim)
+		g.Text(x+1, y, x+w, hint, th.StatusDim)
 	}
 }
 
-// debugMouse handles clicks and the wheel inside the debug sidebar.
-func (c *Core) debugMouse(m Mouse) bool {
-	width := c.debugWidth()
-	if width == 0 || m.X < 0 || m.X >= width {
-		return false
+// debugTileMouse handles clicks and the wheel inside the debug tile.
+func (c *Core) debugTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
+	if m.Action == Press || m.Action == Context {
+		c.FocusTerminal(panel.id)
 	}
-	c.debug.focused = true
-	c.project.focused = false
 	switch m.Action {
 	case WheelUp:
 		c.debug.top = max(c.debug.top-wheelStep, 0)
 	case WheelDown:
 		c.debug.top = min(c.debug.top+wheelStep, max(len(c.debug.rows)-1, 0))
 	case Press:
-		index := c.debug.top + m.Y - 1
-		if m.Y > 0 && index >= 0 && index < len(c.debug.rows) {
+		row := m.Y - y
+		index := c.debug.top + row
+		if row >= 0 && row < max(h-1, 0) && index >= 0 && index < len(c.debug.rows) {
 			c.debug.selected = index
 			c.followDebugSelection()
 			if c.debug.rows[index].kind != debugRowHeader {
@@ -118,5 +136,4 @@ func (c *Core) debugMouse(m Mouse) bool {
 			}
 		}
 	}
-	return true
 }

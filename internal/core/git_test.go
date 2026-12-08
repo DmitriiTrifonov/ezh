@@ -238,6 +238,54 @@ func TestGitCommitWindowValidation(t *testing.T) {
 	}
 }
 
+func TestTileCommandOpensCommit(t *testing.T) {
+	c, _ := newCore(t, "one\n")
+	setTestGit(t, c, git.Status{Branch: "main"}, nil, nil)
+	for {
+		if _, ok := c.TakeGitRequest(); !ok {
+			break
+		}
+	}
+	keys(c, ":tile commit<CR>")
+	if !c.commitOpen() || !c.commitFocused() {
+		t.Fatal(":tile commit did not open the commit tile")
+	}
+}
+
+func TestCommitCollapsedChipKeepsDraft(t *testing.T) {
+	c, _ := newCore(t, "one\n")
+	setTestGit(t, c, git.Status{Branch: "main", Files: []git.FileStatus{{Path: "main.go", Index: '.', Worktree: 'M', Unstaged: true}}}, nil, nil)
+	for {
+		if _, ok := c.TakeGitRequest(); !ok {
+			break
+		}
+	}
+	c.openCommit("draft message")
+	c.FocusEditor()
+	c.collapseTerminal(commitPanelID)
+	if c.commitOpen() {
+		t.Fatal("commit tile did not collapse")
+	}
+	var g ui.Grid
+	c.Render(&g)
+	start, found := -1, false
+	for _, h := range c.collapsedHits {
+		if h.id == commitPanelID {
+			start, found = h.start, true
+		}
+	}
+	if !found {
+		t.Fatalf("collapsed hits = %#v", c.collapsedHits)
+	}
+	c.Mouse(Mouse{X: start, Y: c.h - 2, Action: Press})
+	if !c.commitOpen() || !c.commitFocused() {
+		t.Fatal("chip did not reopen the commit tile")
+	}
+	if got := string(c.git.commit.message); got != "draft message" {
+		t.Fatalf("draft = %q", got)
+	}
+}
+
 func TestGitLogAndShowView(t *testing.T) {
 	c, _ := newCore(t, "one\n")
 	setTestGit(t, c, git.Status{Branch: "main"}, nil, nil)
@@ -256,7 +304,7 @@ func TestGitLogAndShowView(t *testing.T) {
 		{Hash: strings.Repeat("b", 40), Short: "bbbbbbb", Author: "Test", Subject: "first", Time: time.Now()},
 	})
 	var g ui.Grid
-	c.Resize(70, 16)
+	c.Resize(160, 16) // wide enough for the git tile to show the full log line
 	c.Render(&g)
 	text := gridText(&g)
 	if !strings.Contains(text, "aaaaaaa") || !strings.Contains(text, "second") {
@@ -279,6 +327,50 @@ func TestGitLogAndShowView(t *testing.T) {
 	c.Key("<Esc>")
 	if c.git.view.kind != gitViewNone {
 		t.Fatal("second Esc did not close the git view")
+	}
+}
+
+func TestTileCommandOpensAndClosesGit(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	setTestGit(t, c, git.Status{Branch: "main"}, nil, nil)
+	for {
+		if _, ok := c.TakeGitRequest(); !ok {
+			break
+		}
+	}
+	keys(c, ":tile git<CR>")
+	if !c.gitOpen() || !c.gitFocused() {
+		t.Fatal(":tile git did not open the git tile")
+	}
+	c.TakeGitRequest() // the log request
+	c.FocusEditor()
+	keys(c, ":tile close git<CR>")
+	if c.gitOpen() {
+		t.Fatal(":tile close git did not close the tile")
+	}
+}
+
+func TestGitCollapsedChipReopens(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	setTestGit(t, c, git.Status{Branch: "main"}, nil, nil)
+	for {
+		if _, ok := c.TakeGitRequest(); !ok {
+			break
+		}
+	}
+	c.openGitLog("")
+	c.TakeGitRequest()
+	c.FocusEditor()
+	c.collapseTerminal(gitPanelID)
+	var g ui.Grid
+	c.Render(&g)
+	if len(c.collapsedHits) != 1 || c.collapsedHits[0].id != gitPanelID {
+		t.Fatalf("collapsed hits = %#v", c.collapsedHits)
+	}
+	hit := c.collapsedHits[0]
+	c.Mouse(Mouse{X: hit.start, Y: c.h - 2, Action: Press})
+	if !c.gitOpen() || !c.gitFocused() {
+		t.Fatal("clicking the collapsed git chip did not reopen it")
 	}
 }
 

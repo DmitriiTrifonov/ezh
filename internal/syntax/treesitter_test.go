@@ -58,6 +58,44 @@ func TestDynamicTreeSitterDocument(t *testing.T) {
 	updated := []byte("package main\n// fresh\nfunc main() {}\n")
 	doc.Update(2, updated)
 	assertLineKind(t, doc, 1, "// fresh", Comment, "// fresh")
+
+	// The background path: request a version, parse it elsewhere, then apply.
+	if !doc.RequestUpdate(3) {
+		t.Fatal("RequestUpdate did not request a parse")
+	}
+	async := []byte("package main\nfunc main() {}\n")
+	lines, ok := Parse("main.go", async)
+	if !ok {
+		t.Fatal("Parse failed")
+	}
+	doc.Apply(3, lines)
+	assertLineKind(t, doc, 1, "func main() {}", Keyword, "func")
+	// A response for a version that is no longer pending is dropped.
+	if !doc.RequestUpdate(4) {
+		t.Fatal("RequestUpdate did not request the next parse")
+	}
+	doc.Apply(3, lines)
+	assertLineKind(t, doc, 1, "func main() {}", Keyword, "func")
+
+	// The incremental parser reuses its own tree across edits.
+	asyncText := []byte("package main\n// fresh\nfunc main() {}\n")
+	asyncDoc := NewDocument("main.go", 1, asyncText)
+	if !asyncDoc.UsingTreeSitter() {
+		t.Fatal("no async parser")
+	}
+	defer asyncDoc.Close()
+	changed := []byte("package main\n\n// changed\nfunc main() {}\n")
+	asyncLines, ok := asyncDoc.Rebuild(changed)
+	if !ok {
+		t.Fatal("Rebuild failed")
+	}
+	if !hasSpan(asyncLines[2], "// changed", Comment, "// changed") {
+		t.Fatalf("incremental spans = %#v", asyncLines)
+	}
+	asyncDoc.RequestUpdate(2)
+	asyncDoc.Apply(2, asyncLines)
+	assertLineKind(t, asyncDoc, 2, "// changed", Comment, "// changed")
+
 	line := []byte("package main")
 	doc.Line(0, line)
 	if n := testing.AllocsPerRun(100, func() { doc.Line(0, line) }); n != 0 {
@@ -85,4 +123,13 @@ func assertLineKind(t *testing.T, doc *Document, row int, line string, kind Kind
 		}
 	}
 	t.Errorf("line %d %q has no %v span %q: %#v", row, line, kind, want, doc.Line(row, []byte(line)))
+}
+
+func hasSpan(spans []Span, line string, kind Kind, want string) bool {
+	for _, span := range spans {
+		if span.Kind == kind && span.Start >= 0 && span.End <= len(line) && line[span.Start:span.End] == want {
+			return true
+		}
+	}
+	return false
 }

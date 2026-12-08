@@ -196,7 +196,7 @@ func (r *remote) handle(ev tcell.Event) {
 	case *tcell.EventMouse:
 		if m, ok := r.mouse.translate(ev); ok {
 			_ = r.cli.Notify(proto.MethodInputMouse, proto.InputMouse{
-				X: m.X, Y: m.Y, Action: mouseAction(m.Action),
+				X: m.X, Y: m.Y, Action: mouseAction(m.Action), Ctrl: m.Ctrl,
 			})
 		}
 	case *tcell.EventPaste:
@@ -248,6 +248,8 @@ func mouseAction(a core.MouseAction) string {
 		return "wheel_down"
 	case core.Context:
 		return "context"
+	case core.Middle:
+		return "middle"
 	}
 	return ""
 }

@@ -75,6 +75,70 @@ type Agents struct {
 	Ask       []string          `toml:"ask"`
 	Deny      []string          `toml:"deny"`
 	Policies  map[string]Policy `toml:"policies"`
+	ACP       ACPAgents         `toml:"acp"`
+}
+
+// ACP permission modes. "ask" shows every ACP tool call in the approvals
+// window, "semi" approves the auto_approve tool kinds without asking, and
+// "auto" approves every request the agent offers an allow option for.
+const (
+	ACPAsk  = "ask"
+	ACPSemi = "semi"
+	ACPAuto = "auto"
+)
+
+// ACPAgents configures how permission requests from ACP agents are answered.
+// AutoApprove lists tool kinds (read, search, edit, execute, ...) that semi
+// mode approves without a human; nil means the read-only defaults.
+type ACPAgents struct {
+	Permissions string   `toml:"permissions"`
+	AutoApprove []string `toml:"auto_approve"`
+}
+
+// PermissionMode returns the configured mode, defaulting to "ask".
+func (a ACPAgents) PermissionMode() string {
+	if a.Permissions == "" {
+		return ACPAsk
+	}
+	return a.Permissions
+}
+
+// AutoApproves reports whether semi mode answers a tool kind without asking.
+func (a ACPAgents) AutoApproves(kind string) bool {
+	if kind == "" {
+		return false
+	}
+	kinds := a.AutoApprove
+	if kinds == nil {
+		kinds = DefaultACPAutoApprove()
+	}
+	kind = strings.ToLower(kind)
+	for _, k := range kinds {
+		if strings.ToLower(k) == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// DefaultACPAutoApprove is the read-only set semi mode trusts.
+func DefaultACPAutoApprove() []string {
+	return []string{"read", "search", "think"}
+}
+
+// ParseACPPermissions validates one ACP permission mode. An empty mode means
+// "ask".
+func ParseACPPermissions(mode string) (string, error) {
+	switch mode {
+	case "", ACPAsk:
+		return ACPAsk, nil
+	case ACPSemi:
+		return ACPSemi, nil
+	case ACPAuto:
+		return ACPAuto, nil
+	default:
+		return "", fmt.Errorf("unknown ACP permission mode %q, want \"ask\", \"semi\" or \"auto\"", mode)
+	}
 }
 
 // Policy is one agent's access policy. Mode is "propose" (edits accumulate in
@@ -117,13 +181,53 @@ type Editor struct {
 	Mouse       bool   `toml:"mouse"`        // capture the mouse
 	LineNumbers bool   `toml:"line_numbers"` // show the gutter
 	ScrollOff   int    `toml:"scroll_off"`   // lines kept visible around the cursor
+	InlayHints  bool   `toml:"inlay_hints"`  // render language-server inlay hints
+	ToolStrip   bool   `toml:"tool_strip"`   // show the clickable tool-window icon stripe
+	Tiles       Tiles  `toml:"tiles"`        // default dock side per tool window
+}
+
+// Tiles configures the default dock side ("left", "right", "top", "bottom")
+// for each tool window kind. Unset fields fall back to IDEA-style defaults.
+type Tiles struct {
+	Project  string `toml:"project"`
+	Commit   string `toml:"commit"`
+	Problems string `toml:"problems"`
+	Debug    string `toml:"debug"`
+	Git      string `toml:"git"`
+	Chat     string `toml:"chat"`
+	Terminal string `toml:"terminal"`
+}
+
+// DefaultTiles returns the IDEA-style default dock sides.
+func DefaultTiles() Tiles {
+	return Tiles{
+		Project:  "left",
+		Commit:   "left",
+		Problems: "bottom",
+		Debug:    "bottom",
+		Git:      "bottom",
+		Chat:     "right",
+		Terminal: "right",
+	}
 }
 
 // Default is the configuration used when config.toml is missing.
 func Default() Config {
 	return Config{
-		Editor:    Editor{Keys: "vim", TabWidth: 4, Mouse: true, LineNumbers: true, ScrollOff: 3},
-		Agents:    Agents{ClaudeIDE: false, Mode: "propose"},
+		Editor: Editor{
+			Keys:        "vim",
+			TabWidth:    4,
+			Mouse:       true,
+			LineNumbers: true,
+			ScrollOff:   3,
+			InlayHints:  true,
+			ToolStrip:   true,
+			Tiles:       DefaultTiles(),
+		},
+		Agents: Agents{
+			ClaudeIDE: false, Mode: "propose",
+			ACP: ACPAgents{Permissions: ACPAsk, AutoApprove: DefaultACPAutoApprove()},
+		},
 		Languages: DefaultLanguages(),
 		Debuggers: DefaultDebuggers(),
 		Remote:    Remote{SSH: "ssh", Ezh: "ezh"},
@@ -316,6 +420,21 @@ func (c Config) validate(path string) error {
 	case e.ScrollOff < 0:
 		return fmt.Errorf("%s: editor.scroll_off = %d, want >= 0", path, e.ScrollOff)
 	}
+	for _, entry := range []struct {
+		name, side string
+	}{
+		{"project", e.Tiles.Project},
+		{"commit", e.Tiles.Commit},
+		{"problems", e.Tiles.Problems},
+		{"debug", e.Tiles.Debug},
+		{"git", e.Tiles.Git},
+		{"chat", e.Tiles.Chat},
+		{"terminal", e.Tiles.Terminal},
+	} {
+		if entry.side != "" && !validTileSide(entry.side) {
+			return fmt.Errorf("%s: editor.tiles.%s = %q, want left, right, top or bottom", path, entry.name, entry.side)
+		}
+	}
 	if len(c.Agents.Default) > 0 && c.Agents.Default[0] == "" {
 		return fmt.Errorf("%s: agents.default command must not be empty", path)
 	}
@@ -331,6 +450,9 @@ func (c Config) validate(path string) error {
 		if err := validatePolicy(path, "agents.policies."+name, p); err != nil {
 			return err
 		}
+	}
+	if err := validateACP(path, "agents.acp", c.Agents.ACP); err != nil {
+		return err
 	}
 	for name, lang := range c.Languages {
 		if name == "" {
@@ -382,6 +504,18 @@ func (c Config) validate(path string) error {
 	for _, arg := range c.Remote.Args {
 		if arg == "" {
 			return fmt.Errorf("%s: remote.args: empty argument", path)
+		}
+	}
+	return nil
+}
+
+func validateACP(path, key string, a ACPAgents) error {
+	if _, err := ParseACPPermissions(a.Permissions); err != nil {
+		return fmt.Errorf("%s: %s.permissions: %w", path, key, err)
+	}
+	for _, kind := range a.AutoApprove {
+		if strings.TrimSpace(kind) == "" {
+			return fmt.Errorf("%s: %s.auto_approve: empty tool kind", path, key)
 		}
 	}
 	return nil
@@ -534,4 +668,12 @@ func (c Config) DebuggerForPath(path string) (string, Debugger, bool) {
 		return "", Debugger{}, false
 	}
 	return bestName, c.Debuggers[bestName], true
+}
+
+func validTileSide(side string) bool {
+	switch side {
+	case "left", "right", "top", "bottom":
+		return true
+	}
+	return false
 }

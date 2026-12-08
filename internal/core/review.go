@@ -43,7 +43,6 @@ type reviewState struct {
 
 // ShowReview opens a unified diff without changing the document.
 func (c *Core) ShowReview(id, title, oldText, newText string) {
-	c.chat.active = false
 	c.review = reviewState{
 		kind:   reviewBlocking,
 		id:     id,

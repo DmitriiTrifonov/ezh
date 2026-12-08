@@ -463,17 +463,33 @@ func mcpConfigCmd(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
 	agentFlag := fs.String("agent", "", "agent identity to put in the snippet")
+	clientFlag := fs.String("client", "", "print setup for a known client: antigravity or agy")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: ezh mcp config [--session <s>] [--agent <name>]")
+		fmt.Fprintln(stderr, "usage: ezh mcp config [--session <s>] [--agent <name>] [--client antigravity|agy]")
 		return 2
 	}
 	name, err := namedSession(*nameFlag)
 	if err != nil {
 		fmt.Fprintln(stderr, "ezh mcp config:", err)
 		return 2
+	}
+	client := strings.ToLower(*clientFlag)
+	if client != "" && client != "generic" {
+		switch client {
+		case "antigravity", "agy":
+			identity := *agentFlag
+			if identity == "" {
+				identity = "antigravity"
+			}
+			fmt.Fprintf(stdout, "agy mcp add ezh -- ezh mcp --session %s --agent %s\n", name, identity)
+			return 0
+		default:
+			fmt.Fprintf(stderr, "ezh mcp config: unknown client %q (supported: antigravity, agy)\n", client)
+			return 2
+		}
 	}
 	argsOut := []string{"mcp", "--session", name}
 	if *agentFlag != "" {
@@ -656,8 +672,15 @@ Usage:
   ezh serve --headless [path] run a session without a TUI
   ezh mcp --session <s>       stdio MCP bridge for agents
   ezh mcp config --session <s> print an MCP server configuration snippet
+  ezh mcp config --client antigravity|agy
+                              print the agy mcp add command for Antigravity
   ezh agent run [...] -- cmd  run an agent inside a session
   ezh agent acp [...] -- cmd  run an ACP agent in a chat window
+                              (--permissions ask|semi|auto controls prompts)
+  ezh agent permissions <id> ask|semi|auto
+                              switch permissions of a running ACP agent
+  ezh agent antigravity       start Antigravity CLI (agy) in a panel
+  ezh agent agy               alias for the same command
   ezh plugin add|rm|update|sync|list
   ezh grammar fetch <lang>
   ezh lsp status              print configured language servers

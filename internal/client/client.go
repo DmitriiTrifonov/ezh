@@ -333,24 +333,34 @@ var cyrillicKeys = map[rune]rune{
 
 // mouseState turns tcell's button masks into press, drag and release.
 type mouseState struct {
-	down      bool
-	rightDown bool
-	x, y      int
+	down       bool
+	rightDown  bool
+	middleDown bool
+	x, y       int
 }
 
 func (s *mouseState) translate(ev *tcell.EventMouse) (core.Mouse, bool) {
 	x, y := ev.Position()
 	b := ev.Buttons()
+	ctrl := ev.Modifiers()&tcell.ModCtrl != 0
 	switch {
 	case b&tcell.WheelUp != 0:
-		return core.Mouse{X: x, Y: y, Action: core.WheelUp}, true
+		return core.Mouse{X: x, Y: y, Action: core.WheelUp, Ctrl: ctrl}, true
 	case b&tcell.WheelDown != 0:
-		return core.Mouse{X: x, Y: y, Action: core.WheelDown}, true
+		return core.Mouse{X: x, Y: y, Action: core.WheelDown, Ctrl: ctrl}, true
 	}
+	if b&tcell.Button2 != 0 {
+		if !s.middleDown {
+			s.middleDown = true
+			return core.Mouse{X: x, Y: y, Action: core.Middle, Ctrl: ctrl}, true
+		}
+		return core.Mouse{}, false
+	}
+	s.middleDown = false
 	if b&tcell.Button3 != 0 {
 		if !s.rightDown {
 			s.rightDown = true
-			return core.Mouse{X: x, Y: y, Action: core.Context}, true
+			return core.Mouse{X: x, Y: y, Action: core.Context, Ctrl: ctrl}, true
 		}
 		return core.Mouse{}, false
 	}
@@ -368,5 +378,5 @@ func (s *mouseState) translate(ev *tcell.EventMouse) (core.Mouse, bool) {
 		return core.Mouse{}, false
 	}
 	s.down, s.x, s.y = held, x, y
-	return core.Mouse{X: x, Y: y, Action: act}, true
+	return core.Mouse{X: x, Y: y, Action: act, Ctrl: ctrl}, true
 }

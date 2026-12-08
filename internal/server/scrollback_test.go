@@ -45,14 +45,16 @@ func TestAgentWheelForwardedWhenAppTracksMouse(t *testing.T) {
 	frames := attachTUI(t, cli, 100, 12, "")
 
 	started := callT[proto.AgentRunResult](t, cli, proto.MethodAgentRun, proto.AgentRunParams{Command: []string{
-		"/bin/sh", "-c", `stty -icanon -echo; printf '\033[?1000h\033[?1006hready\n'; dd bs=1 count=1 2>/dev/null | od -An -tx1`,
+		"/bin/sh", "-c", `stty -icanon -echo; printf '\033[?1000h\033[?1006hready\n'; dd bs=1 count=1 2>/dev/null | od -An -tx1; sleep 30`,
 	}})
 	id := started.Agent.ID
 	waitForFrame(t, frames, "ready")
 	drainAgentFrames(frames)
 
 	// The app asked for SGR mouse reports: the wheel becomes one, and ezh does
-	// not enter its own (necessarily empty, alternate-screen) scrollback.
+	// not enter its own (necessarily empty, alternate-screen) scrollback. The
+	// trailing sleep keeps the panel alive long enough to see the forwarded
+	// byte, since an agent's panel now closes as soon as its process exits.
 	notify(t, cli, proto.MethodInputMouse, proto.InputMouse{X: 99, Y: 0, Action: "wheel_up"})
 	waitForFrame(t, frames, "1b")
 	if top := agentViewport(t, sess, id); top != -1 {

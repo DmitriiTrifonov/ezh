@@ -216,6 +216,7 @@ func (p *Process) SnapshotAt(top int) Frame {
 		HistoryRows: history,
 		Cells:       make([]ui.Cell, w*h),
 		Mouse:       mode&vt10x.ModeMouseMask != 0,
+		MouseMotion: mode&(vt10x.ModeMouseMotion|vt10x.ModeMouseMany) != 0,
 		MouseSGR:    mode&vt10x.ModeMouseSgr != 0,
 	}
 	if top < 0 || top >= history {

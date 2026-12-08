@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -161,5 +162,96 @@ func TestTabMouseAndDirtyClose(t *testing.T) {
 	c.closeTab(true)
 	if len(c.tabs) != 1 || c.doc.Path != second {
 		t.Fatalf("force close left %d tabs, active %q", len(c.tabs), c.doc.Path)
+	}
+}
+
+func TestTabCloseButtonClosesTab(t *testing.T) {
+	c, first := newCore(t, "one\n")
+	second := filepath.Join(filepath.Dir(first), "second.txt")
+	if err := os.WriteFile(second, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Open(second); err != nil {
+		t.Fatal(err)
+	}
+	lines, _ := rows(c)
+	if !strings.Contains(lines[0], "×") {
+		t.Fatalf("tab strip has no close button: %q", lines[0])
+	}
+	hit := c.tabHits[0]
+	if _, ok := c.tabCloseAt(hit.closeStart, 0); !ok {
+		t.Fatalf("tabCloseAt missed the button at %d", hit.closeStart)
+	}
+	c.Mouse(Mouse{X: hit.closeStart, Y: 0, Action: Press})
+	if len(c.tabs) != 1 || c.doc.Path != second {
+		t.Fatalf("close left %d tabs, active %q", len(c.tabs), c.doc.Path)
+	}
+}
+
+func TestTabCloseButtonRefusesDirtyTab(t *testing.T) {
+	c, first := newCore(t, "one\n")
+	second := filepath.Join(filepath.Dir(first), "second.txt")
+	if err := os.WriteFile(second, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Open(second); err != nil {
+		t.Fatal(err)
+	}
+	keys(c, "A!")
+	lines, _ := rows(c)
+	if !strings.Contains(lines[0], "second.txt [+]") {
+		t.Fatalf("dirty marker missing: %q", lines[0])
+	}
+	hit := c.tabHits[1]
+	c.Mouse(Mouse{X: hit.closeStart, Y: 0, Action: Press})
+	if len(c.tabs) != 2 {
+		t.Fatal("a dirty tab was closed by its × button")
+	}
+	if msg, isErr := c.Message(); !isErr || !strings.Contains(msg, "unsaved changes") {
+		t.Fatalf("message %q, isErr=%v", msg, isErr)
+	}
+}
+
+func TestTabMiddleClickCloses(t *testing.T) {
+	c, first := newCore(t, "one\n")
+	second := filepath.Join(filepath.Dir(first), "second.txt")
+	if err := os.WriteFile(second, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Open(second); err != nil {
+		t.Fatal(err)
+	}
+	rows(c)
+	hit := c.tabHits[0]
+	c.Mouse(Mouse{X: hit.start, Y: 0, Action: Middle})
+	if len(c.tabs) != 1 || c.doc.Path != second {
+		t.Fatalf("middle click left %d tabs, active %q", len(c.tabs), c.doc.Path)
+	}
+}
+
+func TestTabsScrollToKeepActiveVisible(t *testing.T) {
+	c, first := newCore(t, "one\n")
+	dir := filepath.Dir(first)
+	for i := 0; i < 20; i++ {
+		path := filepath.Join(dir, fmt.Sprintf("file%02d.txt", i))
+		if err := os.WriteFile(path, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Open(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines, _ := rows(c)
+	if !strings.Contains(lines[0], "file19.txt") {
+		t.Fatalf("active tab is not visible: %q", lines[0])
+	}
+	visible := false
+	for _, hit := range c.tabHits {
+		if hit.index == c.activeTab {
+			visible = true
+		}
+	}
+	if !visible {
+		t.Fatalf("active tab has no hit range: %#v", c.tabHits)
 	}
 }

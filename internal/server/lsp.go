@@ -259,6 +259,24 @@ func (s *Session) handleLSPRequest(req core.LSPRequest) {
 			text = hover.Text
 		}
 		s.run(func(c *core.Core) { c.ShowHover(text) })
+	case core.LSPSignature:
+		help, err := s.lsp.SignatureHelp(ctx, req.Path, req.Text, req.Offset)
+		if err != nil {
+			s.lspFailed(err)
+			return
+		}
+		var sigs []core.Signature
+		active, param := 0, 0
+		if help != nil {
+			sigs = make([]core.Signature, len(help.Signatures))
+			for i, sig := range help.Signatures {
+				sigs[i] = core.Signature{Label: sig.Label, Parameters: sig.Parameters}
+			}
+			active, param = help.Active, help.Parameter
+		}
+		s.run(func(c *core.Core) {
+			c.ShowSignature(req.Generation, req.Version, req.Offset, sigs, active, param)
+		})
 	case core.LSPDefinition:
 		locations, err := s.lsp.Definition(ctx, req.Path, req.Text, req.Offset)
 		if err != nil {
@@ -346,7 +364,166 @@ func (s *Session) handleLSPRequest(req core.LSPRequest) {
 		} else {
 			s.run(func(c *core.Core) { c.Info("already formatted") })
 		}
+	case core.LSPInlayHints:
+		// Inlay hints are optional: a server that does not support them, or a
+		// file without a configured language, must not spam the status line.
+		hints, err := s.lsp.InlayHints(ctx, req.Path, req.Text, 0, len(req.Text))
+		if err != nil {
+			return
+		}
+		converted := make([]core.InlayHint, len(hints))
+		for i, h := range hints {
+			converted[i] = core.InlayHint{
+				Offset: h.Offset, Label: h.Label, Kind: h.Kind,
+				PaddingLeft: h.PaddingLeft, PaddingRight: h.PaddingRight,
+			}
+		}
+		s.run(func(c *core.Core) { c.ShowInlayHints(req.Path, req.Version, converted) })
+	case core.LSPDocumentSemantics:
+		// Semantic tokens are optional too; an unsupported server stays quiet.
+		tokens, err := s.lsp.SemanticTokens(ctx, req.Path)
+		if err != nil {
+			return
+		}
+		converted := make([]core.SemanticToken, len(tokens))
+		for i, t := range tokens {
+			converted[i] = core.SemanticToken{Line: t.Line, Start: t.Start, Length: t.Length, Kind: t.Kind}
+		}
+		s.run(func(c *core.Core) { c.ShowSemanticTokens(req.Path, req.Version, converted) })
+	case core.LSPDocumentSymbols:
+		symbols, err := s.lsp.DocumentSymbols(ctx, req.Path)
+		if err != nil {
+			s.lspFailed(err)
+			return
+		}
+		choices := s.symbolChoices(symbols)
+		s.run(func(c *core.Core) { c.ShowSymbols("Symbols", choices) })
+	case core.LSPWorkspaceSymbols:
+		symbols, err := s.lsp.WorkspaceSymbols(ctx, req.Path, req.Query)
+		if err != nil {
+			s.lspFailed(err)
+			return
+		}
+		choices := s.symbolChoices(symbols)
+		s.run(func(c *core.Core) { c.ShowSymbols("Workspace Symbols", choices) })
+	case core.LSPCallers:
+		outgoing := req.Query == "out"
+		calls, err := s.lsp.Callers(ctx, req.Path, req.Text, req.Offset, outgoing)
+		if err != nil {
+			s.lspFailed(err)
+			return
+		}
+		choices := s.callChoices(calls)
+		title := "Callers"
+		if outgoing {
+			title = "Calls"
+		}
+		s.run(func(c *core.Core) { c.ShowLocations(title, choices) })
 	}
+}
+
+// callChoices converts call-hierarchy items to palette entries.
+func (s *Session) callChoices(items []lsp.CallItem) []core.LocationChoice {
+	files := make(map[string][]byte)
+	out := make([]core.LocationChoice, 0, len(items))
+	for _, item := range items {
+		text, ok := files[item.Path]
+		if !ok {
+			text, _ = os.ReadFile(item.Path)
+			files[item.Path] = text
+		}
+		line, col := item.SelectionRange.Start.Line+1, item.SelectionRange.Start.Character+1
+		if text != nil {
+			line, col = positionLineCol(text, item.SelectionRange.Start)
+		}
+		out = append(out, core.LocationChoice{
+			Path: item.Path, Line: line, Col: col,
+			Label: fmt.Sprintf("%s  %s:%d  %s", item.Name, filepath.Base(item.Path), line, symbolKindName(item.Kind)),
+		})
+	}
+	return out
+}
+
+// symbolChoices converts LSP symbols to palette entries, reading each file at
+// most once to translate UTF-16 columns.
+func (s *Session) symbolChoices(symbols []lsp.Symbol) []core.SymbolChoice {
+	files := make(map[string][]byte)
+	out := make([]core.SymbolChoice, 0, len(symbols))
+	for _, sym := range symbols {
+		text, ok := files[sym.Path]
+		if !ok {
+			text, _ = os.ReadFile(sym.Path)
+			files[sym.Path] = text
+		}
+		line, col := sym.Range.Start.Line+1, sym.Range.Start.Character+1
+		if text != nil {
+			line, col = positionLineCol(text, sym.Range.Start)
+		}
+		out = append(out, core.SymbolChoice{
+			Name: sym.Name, Kind: symbolKindName(sym.Kind), Path: sym.Path,
+			Line: line, Col: col, Container: sym.Container,
+		})
+	}
+	return out
+}
+
+// symbolKindName maps the LSP SymbolKind numbers to short labels.
+func symbolKindName(kind int) string {
+	switch kind {
+	case 1:
+		return "file"
+	case 2:
+		return "module"
+	case 3:
+		return "namespace"
+	case 4:
+		return "package"
+	case 5:
+		return "class"
+	case 6:
+		return "method"
+	case 7:
+		return "property"
+	case 8:
+		return "field"
+	case 9:
+		return "constructor"
+	case 10:
+		return "enum"
+	case 11:
+		return "interface"
+	case 12:
+		return "function"
+	case 13:
+		return "variable"
+	case 14:
+		return "constant"
+	case 15:
+		return "string"
+	case 16:
+		return "number"
+	case 17:
+		return "boolean"
+	case 18:
+		return "array"
+	case 19:
+		return "object"
+	case 20:
+		return "key"
+	case 21:
+		return "null"
+	case 22:
+		return "enum member"
+	case 23:
+		return "struct"
+	case 24:
+		return "event"
+	case 25:
+		return "operator"
+	case 26:
+		return "type parameter"
+	}
+	return "symbol"
 }
 
 func (s *Session) lspFailed(err error) {

@@ -226,6 +226,8 @@ func actionFromName(s string) (core.MouseAction, bool) {
 		return core.WheelDown, true
 	case "context":
 		return core.Context, true
+	case "middle":
+		return core.Middle, true
 	}
 	return 0, false
 }

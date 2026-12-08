@@ -140,9 +140,6 @@ type debugState struct {
 	reason     string
 	message    string
 	statusText string
-	visible    bool
-	focused    bool
-	width      int
 
 	selected int
 	top      int
@@ -194,10 +191,7 @@ func (c *Core) DebugStarting(name string) {
 	c.debug.expanded = nil
 	c.debug.stopPath, c.debug.stopLine = "", 0
 	c.debug.output = c.debug.output[:0]
-	c.debug.visible = true
-	c.debug.focused = false
-	c.project.visible = false
-	c.project.focused = false
+	c.ensureDebugPanel()
 	c.rebuildDebugRows()
 	c.info("debug: starting " + name)
 }
@@ -212,7 +206,7 @@ func (c *Core) DebugRunning() {
 	c.debug.vars = nil
 	c.debug.expanded = nil
 	c.debug.stopPath, c.debug.stopLine = "", 0
-	c.debug.visible = true
+	c.ensureDebugPanel()
 	c.rebuildDebugRows()
 }
 
@@ -231,7 +225,7 @@ func (c *Core) SetDebugPaused(s DebugSnapshot) {
 	for _, scope := range s.Scopes {
 		c.debug.expanded[scope.Reference] = true
 	}
-	c.debug.visible = true
+	c.ensureDebugPanel()
 	c.debug.stopPath, c.debug.stopLine = "", 0
 	for _, frame := range c.debug.frames {
 		if frame.ID == s.FrameID {
@@ -512,10 +506,7 @@ func (c *Core) startDebug(program string) {
 	c.debug.state = DebugStarting
 	c.debug.statusText = "DBG starting"
 	c.debug.output = c.debug.output[:0]
-	c.debug.visible = true
-	c.debug.focused = false
-	c.project.visible = false
-	c.project.focused = false
+	c.ensureDebugPanel()
 	c.debug.req = &DebugRequest{
 		Kind: DebugStart, Path: c.doc.Path, Program: program,
 		Breakpoints: c.breakpointsCopy(),
@@ -923,19 +914,19 @@ func (c *Core) debugFrame(id int) (DebugFrame, bool) {
 	return DebugFrame{}, false
 }
 
-// debugKey handles keys while the debug sidebar is focused.
+// debugKey handles keys while the debug tile is focused.
 func (c *Core) debugKey(key string) {
 	switch key {
 	case "<Esc>", "<F10>":
-		c.debug.focused = false
+		c.FocusEditor()
 	case "j", "<Down>":
 		c.debugMove(1)
 	case "k", "<Up>":
 		c.debugMove(-1)
 	case "<PgDn>":
-		c.debugMove(max(c.textRows()-3, 1))
+		c.debugMove(c.debugRows())
 	case "<PgUp>":
-		c.debugMove(-max(c.textRows()-3, 1))
+		c.debugMove(-c.debugRows())
 	case "<CR>", "l":
 		c.debugActivate()
 	case "h":
@@ -945,26 +936,20 @@ func (c *Core) debugKey(key string) {
 			c.debugSelectFrame(c.debug.frameID)
 		}
 	case "q", " ":
-		c.debug.visible = false
-		c.debug.focused = false
+		c.collapseTerminal(debugPanelID)
 	}
 }
 
 func (c *Core) toggleDebugPanel() {
-	if c.debug.visible && c.debug.focused {
-		c.debug.visible = false
-		c.debug.focused = false
+	if c.debugOpen() {
+		if c.debugFocused() {
+			c.collapseTerminal(debugPanelID)
+		} else {
+			c.FocusTerminal(debugPanelID)
+		}
 		return
 	}
-	if c.debug.visible {
-		c.debug.focused = true
-		c.project.focused = false
-		return
-	}
-	c.debug.visible = true
-	c.debug.focused = true
-	c.project.visible = false
-	c.project.focused = false
+	c.showDebugPanel(true)
 }
 
 func (c *Core) debugCommand(arg string) {
@@ -1002,13 +987,9 @@ func (c *Core) debugCommand(arg string) {
 	case "eval", "evaluate":
 		c.debugEvaluate(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(arg), name)))
 	case "panel", "show":
-		c.debug.visible = true
-		c.debug.focused = true
-		c.project.visible = false
-		c.project.focused = false
+		c.showDebugPanel(true)
 	case "hide":
-		c.debug.visible = false
-		c.debug.focused = false
+		c.collapseTerminal(debugPanelID)
 	case "restart":
 		if c.debugActive() {
 			c.fail("debug: stop the session before restarting")

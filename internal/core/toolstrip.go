@@ -1,0 +1,212 @@
+package core
+
+import "github.com/DmitriiTrifonov/ezh/internal/ui"
+
+const (
+	toolStripWidthCells = 4
+	toolStripCount      = 6
+)
+
+type toolStripItem struct {
+	name string
+	icon rune
+	kind panelKind
+	id   string
+}
+
+// toolStripItems uses narrow, non-emoji BMP runes (East Asian Width N/Na) so
+// every terminal font renders them at a single cell width with uniform weight.
+var toolStripItems = [toolStripCount]toolStripItem{
+	{name: "project", icon: '⊞', kind: panelProject, id: projectPanelID},
+	{name: "commit", icon: '✓', kind: panelCommit, id: commitPanelID},
+	{name: "git", icon: '⇄', kind: panelGit, id: gitPanelID},
+	{name: "problems", icon: '!', kind: panelProblems, id: problemsPanelID},
+	{name: "debug", icon: '▸', kind: panelDebug, id: debugPanelID},
+	{name: "agent", icon: '✦', kind: panelChat},
+}
+
+func (c *Core) toolStripWidth() int {
+	if !c.cfg.ToolStrip || c.w < 16 {
+		return 0
+	}
+	return toolStripWidthCells
+}
+
+func (c *Core) toolStripRows() [toolStripCount]int {
+	var rows [toolStripCount]int
+	switch {
+	case c.h >= 15:
+		rows = [toolStripCount]int{1, 3, 6, 8, 10, 13}
+	case c.h >= 8:
+		rows = [toolStripCount]int{0, 1, 3, 4, 5, 7}
+	default:
+		rows = [toolStripCount]int{0, 1, 2, 3, 4, 5}
+	}
+	for i, y := range rows {
+		if y >= c.h {
+			rows[i] = -1
+		}
+	}
+	return rows
+}
+
+// renderToolStrip draws the IDEA-style vertical icon stripe along the left
+// edge. It runs on the render path and must not allocate.
+func (c *Core) renderToolStrip(g *ui.Grid) {
+	w := c.toolStripWidth()
+	if w == 0 {
+		return
+	}
+	g.Fill(0, 0, w, c.h, ' ', c.theme.Status)
+	for sy := 0; sy < c.h; sy++ {
+		g.Set(w-1, sy, '│', c.theme.StatusDim)
+	}
+	accent := ui.Style{Fg: c.theme.ModeNormal.Bg, Bg: c.theme.Status.Bg, Attr: ui.Bold}
+	c.toolStripY = c.toolStripRows()
+	for i, item := range toolStripItems {
+		y := c.toolStripY[i]
+		if y < 0 {
+			continue
+		}
+		open, focused := c.toolStripItemState(item)
+		switch {
+		case focused:
+			g.Set(0, y, '▎', accent)
+			g.Set(1, y, item.icon, accent)
+		case open:
+			g.Set(0, y, '▎', c.theme.StatusDim)
+			g.Set(1, y, item.icon, c.theme.Status)
+		case c.toolStripItemCollapsed(item):
+			g.Set(0, y, '·', c.theme.StatusDim)
+			g.Set(1, y, item.icon, c.theme.StatusDim)
+		default:
+			g.Set(1, y, item.icon, c.theme.StatusDim)
+		}
+	}
+}
+
+func (c *Core) toolStripItemState(item toolStripItem) (open, focused bool) {
+	if item.id != "" {
+		for _, p := range c.terminals {
+			if p.id == item.id {
+				return true, c.terminal.id == p.id
+			}
+		}
+		return false, false
+	}
+	for _, p := range c.terminals {
+		if p.kind == panelChat || p.kind == panelTerminal {
+			open = true
+			if c.terminal.id == p.id {
+				focused = true
+			}
+		}
+	}
+	return open, focused
+}
+
+func (c *Core) toolStripItemCollapsed(item toolStripItem) bool {
+	if item.id != "" {
+		for _, p := range c.collapsed {
+			if p.id == item.id {
+				return true
+			}
+		}
+		return false
+	}
+	for _, p := range c.collapsed {
+		if !isComponentPanelID(p.id) {
+			return true
+		}
+	}
+	return false
+}
+
+func isComponentPanelID(id string) bool {
+	switch id {
+	case projectPanelID, debugPanelID, gitPanelID, problemsPanelID, commitPanelID:
+		return true
+	}
+	return false
+}
+
+func (c *Core) toolStripMouse(m Mouse) bool {
+	w := c.toolStripWidth()
+	if w == 0 || c.fullTerminalIndex() >= 0 || m.X < 0 || m.X >= w {
+		return false
+	}
+	if m.Action != Press {
+		return true
+	}
+	rows := c.toolStripRows()
+	for i, y := range rows {
+		if y == m.Y {
+			c.toggleToolStripItem(toolStripItems[i])
+			return true
+		}
+	}
+	return true
+}
+
+func (c *Core) toggleToolStripItem(item toolStripItem) {
+	switch item.name {
+	case "project":
+		if c.projectOpen() {
+			c.collapseTerminal(projectPanelID)
+		} else {
+			c.showProjectPanel()
+		}
+	case "commit":
+		if c.commitOpen() {
+			c.collapseTerminal(commitPanelID)
+		} else {
+			c.openCommit("")
+		}
+	case "git":
+		if c.gitOpen() {
+			c.collapseTerminal(gitPanelID)
+		} else {
+			c.openGitLog("")
+		}
+	case "problems":
+		if c.problemsOpen() {
+			c.collapseTerminal(problemsPanelID)
+		} else {
+			c.openProblems()
+		}
+	case "debug":
+		if c.debugOpen() {
+			c.collapseTerminal(debugPanelID)
+		} else {
+			c.showDebugPanel(true)
+		}
+	case "agent":
+		if c.chat.id != "" {
+			if c.terminalIndex(c.chat.id) >= 0 {
+				c.collapseTerminal(c.chat.id)
+				return
+			}
+			if !c.chat.closed {
+				c.agentReq = &AgentRequest{Action: AgentShow, ID: c.chat.id}
+				return
+			}
+		}
+		for _, p := range c.terminals {
+			if p.kind == panelTerminal {
+				if c.terminal.id == p.id {
+					c.collapseTerminal(p.id)
+				} else {
+					c.FocusTerminal(p.id)
+				}
+				return
+			}
+		}
+		for _, p := range c.collapsed {
+			if !isComponentPanelID(p.id) {
+				c.reopenCollapsed(p.id)
+				return
+			}
+		}
+		c.agentReq = &AgentRequest{Action: AgentRun}
+	}
+}

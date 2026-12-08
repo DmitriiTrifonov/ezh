@@ -12,8 +12,9 @@ import (
 )
 
 type tabHit struct {
-	start, end int
-	index      int
+	start, end           int
+	index                int
+	closeStart, closeEnd int
 }
 
 type tabState struct {
@@ -71,6 +72,7 @@ func (c *Core) openTab(path string) error {
 	if isNew {
 		c.info(fmt.Sprintf("%q [new file]", d.short()))
 	}
+	c.documentSwitched()
 	c.follow()
 	return nil
 }
@@ -90,6 +92,7 @@ func (c *Core) switchTab(index int) {
 		}
 	}
 	c.loadTab(index)
+	c.documentSwitched()
 	c.follow()
 }
 
@@ -105,7 +108,16 @@ func (c *Core) nextTab(delta int) {
 }
 
 func (c *Core) closeTab(bang bool) {
-	if c.doc.Dirty() && !bang {
+	c.closeTabIndex(c.activeTab, bang)
+}
+
+// closeTabIndex closes one tab by index. A dirty buffer refuses unless bang is
+// set, so a stray click cannot lose edits.
+func (c *Core) closeTabIndex(index int, bang bool) {
+	if index < 0 || index >= len(c.tabs) {
+		return
+	}
+	if c.tabs[index].doc.Dirty() && !bang {
 		c.fail("unsaved changes: :w saves, :tabclose! discards them")
 		return
 	}
@@ -113,13 +125,17 @@ func (c *Core) closeTab(bang bool) {
 		c.quit = true
 		return
 	}
-	index := c.activeTab
+	c.syncTab()
 	c.split = false
 	c.tabs = append(c.tabs[:index], c.tabs[index+1:]...)
-	if index >= len(c.tabs) {
-		index = len(c.tabs) - 1
+	if index < c.activeTab {
+		c.activeTab--
 	}
-	c.loadTab(index)
+	if c.activeTab >= len(c.tabs) {
+		c.activeTab = len(c.tabs) - 1
+	}
+	c.loadTab(c.activeTab)
+	c.documentSwitched()
 	c.follow()
 }
 
@@ -335,11 +351,13 @@ func (c *Core) renderTabs(g *ui.Grid) {
 	c.syncTab()
 	c.tabHits = c.tabHits[:0]
 	g.Fill(0, 0, g.W, 1, ' ', c.theme.StatusDim)
+	c.ensureActiveTab(g.W)
 	x := 0
-	for i, t := range c.tabs {
+	for i := c.tabTop; i < len(c.tabs); i++ {
 		if x >= g.W {
 			break
 		}
+		t := c.tabs[i]
 		start := x
 		st := c.theme.StatusDim
 		if i == c.activeTab {
@@ -357,7 +375,57 @@ func (c *Core) renderTabs(g *ui.Grid) {
 			x = g.Text(x, 0, g.W, " [+]", st)
 		}
 		x = g.Text(x, 0, g.W, " ", st)
-		c.tabHits = append(c.tabHits, tabHit{start: start, end: x, index: i})
+		closeStart := x
+		x = g.Text(x, 0, g.W, "×", st)
+		closeEnd := x
+		x = g.Text(x, 0, g.W, " ", st)
+		c.tabHits = append(c.tabHits, tabHit{start: start, end: x, index: i, closeStart: closeStart, closeEnd: closeEnd})
+	}
+}
+
+// digits is the decimal width of n, computed without formatting.
+func digits(n int) int {
+	d := 1
+	for n >= 10 {
+		n /= 10
+		d++
+	}
+	return d
+}
+
+// tabLabelWidth is the number of cells one tab occupies; it matches renderTabs.
+func (c *Core) tabLabelWidth(i int) int {
+	t := c.tabs[i]
+	w := 1 + digits(i+1) + 1 // " ", number, ":"
+	w += ui.TextWidth(t.doc.short())
+	if t.doc.Dirty() {
+		w += 4 // " [+]"
+	}
+	w += 3 // " ", "×", " "
+	return w
+}
+
+// ensureActiveTab scrolls the strip so the active tab stays visible.
+func (c *Core) ensureActiveTab(width int) {
+	if c.tabTop < 0 {
+		c.tabTop = 0
+	}
+	if c.tabTop >= len(c.tabs) {
+		c.tabTop = max(len(c.tabs)-1, 0)
+	}
+	if c.activeTab < c.tabTop {
+		c.tabTop = c.activeTab
+		return
+	}
+	for {
+		x := 0
+		for i := c.tabTop; i <= c.activeTab && i < len(c.tabs); i++ {
+			x += c.tabLabelWidth(i)
+		}
+		if x <= width || c.tabTop >= c.activeTab {
+			return
+		}
+		c.tabTop++
 	}
 }
 
@@ -367,6 +435,19 @@ func (c *Core) tabAt(x, y int) (int, bool) {
 	}
 	for _, hit := range c.tabHits {
 		if x >= hit.start && x < hit.end {
+			return hit.index, true
+		}
+	}
+	return 0, false
+}
+
+// tabCloseAt reports the tab whose × button is at the given editor cell.
+func (c *Core) tabCloseAt(x, y int) (int, bool) {
+	if y != 0 || c.tabRows() == 0 {
+		return 0, false
+	}
+	for _, hit := range c.tabHits {
+		if hit.closeEnd > hit.closeStart && x >= hit.closeStart && x < hit.closeEnd {
 			return hit.index, true
 		}
 	}

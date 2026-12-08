@@ -62,6 +62,8 @@ func TestLoad(t *testing.T) {
 		"[debuggers.go]\ntransport = \"carrier\"\n":   "transport",
 		"[debuggers.go]\nrequest = \"spawn\"\n":       "request",
 		"[debuggers.python]\nextensions = [\"py\"]\n": "must start with a dot",
+		"[agents.acp]\npermissions = \"yolo\"\n":      "permissions",
+		"[agents.acp]\nauto_approve = [\"\"]\n":       "auto_approve",
 		"[remote]\nssh = \"\"\n":                      "remote.ssh",
 		"[remote]\nezh = \"\"\n":                      "remote.ezh",
 		"[remote]\nargs = [\"\"]\n":                   "remote.args",
@@ -166,6 +168,35 @@ func TestAgentPolicies(t *testing.T) {
 	}
 	if len(effective.Allow) != 1 || effective.Allow[0] != "*" || len(effective.Ask) != 1 || effective.Deny[0] != "git.commit" {
 		t.Fatalf("project overlay: %+v", effective)
+	}
+}
+
+func TestACPPermissions(t *testing.T) {
+	if got := (ACPAgents{}).PermissionMode(); got != ACPAsk {
+		t.Fatalf("zero mode = %q, want ask", got)
+	}
+	if !(ACPAgents{}).AutoApproves("read") || (ACPAgents{}).AutoApproves("edit") {
+		t.Fatal("default auto_approve must be read-only")
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	body := "[agents.acp]\npermissions = \"semi\"\nauto_approve = [\"read\", \"edit\"]\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Agents.ACP.PermissionMode() != ACPSemi || !c.Agents.ACP.AutoApproves("EDIT") || c.Agents.ACP.AutoApproves("execute") {
+		t.Fatalf("acp config: %+v", c.Agents.ACP)
+	}
+	if mode, err := ParseACPPermissions(""); err != nil || mode != ACPAsk {
+		t.Fatalf("empty mode = %q, %v", mode, err)
+	}
+	if _, err := ParseACPPermissions("chaos"); err == nil {
+		t.Fatal("invalid mode was accepted")
 	}
 }
 

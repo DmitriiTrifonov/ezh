@@ -36,12 +36,15 @@ type chatState struct {
 	active bool
 }
 
-// ShowChat opens (or refreshes) the conversation of one ACP agent. lines is
-// the transcript so far; the server owns it so closing and reopening the
-// window loses nothing.
+// ShowChat opens (or refreshes) the conversation of one ACP agent as a tile.
+// lines is the transcript so far; the server owns it so closing and reopening
+// the window loses nothing.
 func (c *Core) ShowChat(id, title string, lines []string, busy bool, status string) {
 	if id == "" {
 		return
+	}
+	if c.chat.id != "" && c.chat.id != id {
+		c.CloseTerminal(c.chat.id)
 	}
 	c.chat.id = id
 	c.chat.title = title
@@ -52,6 +55,7 @@ func (c *Core) ShowChat(id, title string, lines []string, busy bool, status stri
 	c.chat.active = true
 	c.chat.follow = true
 	c.chat.top = max(len(c.chat.lines)-1, 0)
+	c.showPanel(terminalState{id: id, title: title, kind: panelChat, status: c.chatStatusLine()})
 }
 
 // ChatLine appends one complete transcript line when the matching chat is
@@ -90,6 +94,7 @@ func (c *Core) SetChatBusy(id string, busy bool, status string) {
 
 // CloseChat marks a conversation finished, usually because the agent exited.
 func (c *Core) CloseChat(id, status string) {
+	c.collapsed = removeCollapsed(c.collapsed, id)
 	if !c.chat.active || c.chat.id != id {
 		return
 	}
@@ -103,6 +108,9 @@ func (c *Core) CloseChat(id, status string) {
 
 // ChatActive reports whether the chat window is on screen.
 func (c *Core) ChatActive() bool { return c.chat.active }
+
+// chatFocused reports whether the chat tile has keyboard focus.
+func (c *Core) chatFocused() bool { return c.chat.id != "" && c.terminal.id == c.chat.id }
 
 // TakeChatRequest returns and clears the pending chat action.
 func (c *Core) TakeChatRequest() (ChatRequest, bool) {
@@ -131,6 +139,9 @@ func (c *Core) chatKey(k string) {
 	switch k {
 	case "<Esc>":
 		c.chat.active = false
+		c.collapseTerminal(c.chat.id)
+	case "<F10>":
+		c.FocusEditor()
 	case "<C-c>":
 		if c.chat.busy {
 			c.chatReq = &ChatRequest{Kind: ChatCancel, ID: c.chat.id}
@@ -175,41 +186,67 @@ func (c *Core) chatKey(k string) {
 	}
 }
 
-func (c *Core) chatRows() int { return max(c.h-3, 1) }
+// chatRows is the number of transcript rows visible above the input line.
+func (c *Core) chatRows() int {
+	if c.chat.id != "" {
+		if index := c.terminalIndex(c.chat.id); index >= 0 {
+			_, _, _, h := c.terminalRect(index)
+			return max(h-2, 1)
+		}
+	}
+	return max(c.h-3, 1)
+}
 
-// renderChat draws the ACP conversation: title, scrollback, input line and a
-// status bar. It runs on the render path, so it must not allocate.
-func (c *Core) renderChat(g *ui.Grid) ui.Cursor {
-	g.Fill(0, 0, g.W, g.H, ' ', c.theme.Text)
-	g.Fill(0, 0, g.W, 1, ' ', c.theme.Status)
-	g.Text(0, 0, g.W, c.chat.title, c.theme.ModeSel)
+// chatStatusLine is the chat tile's status word (the title is rendered first).
+func (c *Core) chatStatusLine() string {
+	switch {
+	case c.chat.closed:
+		return "agent exited"
+	case c.chat.busy:
+		return "working"
+	case c.chat.status != "":
+		return c.chat.status
+	}
+	return "ready"
+}
 
-	rows := c.chatRows()
-	maxTop := max(len(c.chat.lines)-rows, 0)
+// renderChatTile draws the conversation, input line and cursor inside the chat
+// tile's content rect. It runs on the render path, so it must not allocate.
+func (c *Core) renderChatTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Cursor {
+	transcript := max(h-1, 0)
+	maxTop := max(len(c.chat.lines)-transcript, 0)
 	if c.chat.follow {
 		c.chat.top = maxTop
 	}
 	c.chat.top = min(max(c.chat.top, 0), maxTop)
-	for y := 0; y < rows && c.chat.top+y < len(c.chat.lines); y++ {
-		g.Text(0, 1+y, g.W, c.chat.lines[c.chat.top+y], c.theme.Text)
+	for row := 0; row < transcript && c.chat.top+row < len(c.chat.lines); row++ {
+		g.Text(x, y+row, x+w, c.chat.lines[c.chat.top+row], c.theme.Text)
 	}
 
-	y := g.H - 2
-	g.Fill(0, y, g.W, 1, ' ', c.theme.Status)
-	g.Text(0, y, 2, "> ", c.theme.ModeSel)
-	g.Text(2, y, max(g.W-2, 0), c.chat.input, c.theme.Text)
-
-	status := c.chat.status
-	if c.chat.closed {
-		status = "agent exited · Esc close · Ctrl-q d detach"
-	} else if c.chat.busy {
-		status = "working · Ctrl-c cancel · Esc close"
-	} else if status == "" {
-		status = "Enter send · Esc close · Ctrl-q d detach"
+	iy := y + h - 1
+	g.Fill(x, iy, w, 1, ' ', c.theme.Status)
+	g.Text(x, iy, x+w, "> ", c.theme.ModeSel)
+	g.Text(x+2, iy, x+w, c.chat.input, c.theme.Text)
+	if !focused {
+		return ui.Cursor{Shape: ui.CursorHidden}
 	}
-	g.Fill(0, g.H-1, g.W, 1, ' ', c.theme.Status)
-	g.Text(0, g.H-1, g.W, status, c.theme.StatusDim)
+	cx := 2 + ui.TextWidth(c.chat.input)
+	if cx > w-1 {
+		cx = max(w-1, 0)
+	}
+	return ui.Cursor{X: x + cx, Y: iy, Shape: ui.CursorBar}
+}
 
-	x := min(2+ui.TextWidth(c.chat.input), max(g.W-1, 0))
-	return ui.Cursor{X: x, Y: y, Shape: ui.CursorBar}
+// chatTileMouse handles clicks and the wheel inside the chat tile.
+func (c *Core) chatTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
+	switch m.Action {
+	case Press, Context:
+		c.FocusTerminal(panel.id)
+	case WheelUp:
+		c.chat.top = max(c.chat.top-wheelStep, 0)
+		c.chat.follow = false
+	case WheelDown:
+		c.chat.top += wheelStep
+		c.chat.follow = true
+	}
 }

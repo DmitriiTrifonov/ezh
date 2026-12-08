@@ -97,62 +97,38 @@ func dynamicError() string {
 	return "unknown dynamic loader error"
 }
 
-type treeSitterDocument struct {
-	grammar *dynamicGrammar
-	parser  *tree_sitter.Parser
-	cursor  *tree_sitter.QueryCursor
-	tree    *tree_sitter.Tree
-	lines   [][]Span
-	cache   []highlightedLine
-}
-
-type highlightedLine struct {
-	text  string
-	spans []Span
-}
-
-func openTreeDocument(grammarName string, text []byte) treeDocument {
-	grammar, err := loadDynamicGrammar(grammarName)
+// Parse parses text with the grammar for path and returns highlighted spans
+// per line. It is safe to call from a background goroutine: the grammar is
+// shared and cached, while the parser, tree and cursor live for one call.
+func Parse(path string, text []byte) ([][]Span, bool) {
+	name := GrammarForPath(path)
+	if name == "" {
+		return nil, false
+	}
+	grammar, err := loadDynamicGrammar(name)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	parser := tree_sitter.NewParser()
+	defer parser.Close()
 	if err := parser.SetLanguage(grammar.language); err != nil {
-		parser.Close()
-		return nil
+		return nil, false
 	}
-	d := &treeSitterDocument{grammar: grammar, parser: parser, cursor: tree_sitter.NewQueryCursor()}
-	if err := d.Update(text); err != nil {
-		d.Close()
-		return nil
-	}
-	return d
-}
-
-func (d *treeSitterDocument) Update(text []byte) error {
-	tree := d.parser.Parse(text, nil)
+	tree := parser.Parse(text, nil)
 	if tree == nil {
-		return errors.New("tree-sitter: parser returned no tree")
+		return nil, false
 	}
-	lines, err := d.highlight(tree, text)
-	if err != nil {
-		tree.Close()
-		return err
-	}
-	if d.tree != nil {
-		d.tree.Close()
-	}
-	d.tree = tree
-	d.lines = lines
-	d.cache = make([]highlightedLine, len(lines))
-	return nil
+	defer tree.Close()
+	cursor := tree_sitter.NewQueryCursor()
+	defer cursor.Close()
+	return highlightTree(grammar, cursor, tree, text), true
 }
 
-func (d *treeSitterDocument) highlight(tree *tree_sitter.Tree, text []byte) ([][]Span, error) {
+func highlightTree(grammar *dynamicGrammar, cursor *tree_sitter.QueryCursor, tree *tree_sitter.Tree, text []byte) [][]Span {
 	sourceLines := bytes.Split(text, []byte{'\n'})
 	lines := make([][]Span, len(sourceLines))
-	captures := d.cursor.Captures(d.grammar.query, tree.RootNode(), text)
-	names := d.grammar.query.CaptureNames()
+	captures := cursor.Captures(grammar.query, tree.RootNode(), text)
+	names := grammar.query.CaptureNames()
 	for {
 		match, index := captures.Next()
 		if match == nil {
@@ -171,7 +147,119 @@ func (d *treeSitterDocument) highlight(tree *tree_sitter.Tree, text []byte) ([][
 	for row := range lines {
 		lines[row] = mergeSpans(lines[row])
 	}
-	return lines, nil
+	return lines
+}
+
+// tsAsync owns one tree-sitter parser and its previous tree. The session's
+// syntax worker calls Rebuild; Close may come from the core, so the mutex
+// serializes them.
+type tsAsync struct {
+	mu      sync.Mutex
+	grammar *dynamicGrammar
+	parser  *tree_sitter.Parser
+	tree    *tree_sitter.Tree
+	last    []byte
+	closed  bool
+}
+
+func newAsyncParser(path string, text []byte) (asyncParser, [][]Span, bool) {
+	name := GrammarForPath(path)
+	if name == "" {
+		return nil, nil, false
+	}
+	grammar, err := loadDynamicGrammar(name)
+	if err != nil {
+		return nil, nil, false
+	}
+	parser := tree_sitter.NewParser()
+	if err := parser.SetLanguage(grammar.language); err != nil {
+		parser.Close()
+		return nil, nil, false
+	}
+	tree := parser.Parse(text, nil)
+	if tree == nil {
+		parser.Close()
+		return nil, nil, false
+	}
+	p := &tsAsync{grammar: grammar, parser: parser, tree: tree, last: append([]byte(nil), text...)}
+	cursor := tree_sitter.NewQueryCursor()
+	defer cursor.Close()
+	return p, highlightTree(grammar, cursor, tree, text), true
+}
+
+func (p *tsAsync) Rebuild(text []byte) ([][]Span, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, errors.New("tree-sitter: parser closed")
+	}
+	edit := diffEdit(p.last, text)
+	p.tree.Edit(&edit)
+	tree := p.parser.Parse(text, p.tree)
+	if tree == nil {
+		return nil, errors.New("tree-sitter: parser returned no tree")
+	}
+	p.tree.Close()
+	p.tree = tree
+	p.last = append(p.last[:0], text...)
+	cursor := tree_sitter.NewQueryCursor()
+	defer cursor.Close()
+	return highlightTree(p.grammar, cursor, tree, text), nil
+}
+
+func (p *tsAsync) Close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
+	p.closed = true
+	if p.tree != nil {
+		p.tree.Close()
+		p.tree = nil
+	}
+	if p.parser != nil {
+		p.parser.Close()
+		p.parser = nil
+	}
+}
+
+// diffEdit is the smallest edit that turns old into new, with the byte and
+// point positions tree-sitter needs to adjust its tree.
+func diffEdit(old, new []byte) tree_sitter.InputEdit {
+	prefix := 0
+	for prefix < len(old) && prefix < len(new) && old[prefix] == new[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < len(old)-prefix && suffix < len(new)-prefix && old[len(old)-1-suffix] == new[len(new)-1-suffix] {
+		suffix++
+	}
+	oldEnd, newEnd := len(old)-suffix, len(new)-suffix
+	startRow, startCol := bytePoint(old, prefix)
+	oldRow, oldCol := bytePoint(old, oldEnd)
+	newRow, newCol := bytePoint(new, newEnd)
+	return tree_sitter.InputEdit{
+		StartByte:      uint(prefix),
+		OldEndByte:     uint(oldEnd),
+		NewEndByte:     uint(newEnd),
+		StartPosition:  tree_sitter.Point{Row: uint(startRow), Column: uint(startCol)},
+		OldEndPosition: tree_sitter.Point{Row: uint(oldRow), Column: uint(oldCol)},
+		NewEndPosition: tree_sitter.Point{Row: uint(newRow), Column: uint(newCol)},
+	}
+}
+
+// bytePoint converts a byte offset to a tree-sitter point (byte columns).
+func bytePoint(text []byte, off int) (row, col int) {
+	for i := 0; i < off && i < len(text); i++ {
+		if text[i] == '\n' {
+			row++
+			col = 0
+		} else {
+			col++
+		}
+	}
+	return row, col
 }
 
 func captureKind(name string) (Kind, bool) {
@@ -231,32 +319,4 @@ func mergeSpans(spans []Span) []Span {
 		end = span.End
 	}
 	return out
-}
-
-func (d *treeSitterDocument) Line(row int, line []byte) []Span {
-	if row < 0 || row >= len(d.lines) {
-		return nil
-	}
-	cached := &d.cache[row]
-	if cached.text == string(line) {
-		return cached.spans
-	}
-	cached.text = string(line)
-	cached.spans = d.lines[row]
-	return cached.spans
-}
-
-func (d *treeSitterDocument) Close() {
-	if d.tree != nil {
-		d.tree.Close()
-		d.tree = nil
-	}
-	if d.cursor != nil {
-		d.cursor.Close()
-		d.cursor = nil
-	}
-	if d.parser != nil {
-		d.parser.Close()
-		d.parser = nil
-	}
 }

@@ -32,6 +32,7 @@ type Doc struct {
 	ed            *edit.Editor
 	lang          *syntax.Document
 	syntaxVersion uint64
+	pendingSyntax *SyntaxRequest
 
 	saved    uint64 // buffer version that matches the file on disk
 	conflict bool   // the file changed on disk while there were unsaved edits
@@ -110,9 +111,50 @@ func (d *Doc) syncSyntax() {
 		d.newSyntax()
 		return
 	}
-	if version := d.buf.Version(); d.syntaxVersion != version {
-		d.syntaxVersion = version
-		d.lang.Update(version, d.buf.Snapshot().Bytes())
+	version := d.buf.Version()
+	if d.syntaxVersion == version {
+		return
+	}
+	d.syntaxVersion = version
+	if d.lang.UsingTreeSitter() {
+		if d.lang.RequestUpdate(version) {
+			d.pendingSyntax = &SyntaxRequest{
+				Path: d.Path, Version: version, Text: d.buf.Snapshot().Bytes(), Doc: d.lang,
+			}
+		}
+		return
+	}
+	d.lang.Update(version, nil)
+}
+
+// SyntaxRequest is one buffer version waiting for a background tree-sitter
+// parse. The server drains it with TakeSyntaxRequest.
+type SyntaxRequest struct {
+	Path    string
+	Version uint64
+	Text    []byte
+	Doc     *syntax.Document
+}
+
+// TakeSyntaxRequest returns one buffer waiting for a background parse.
+func (c *Core) TakeSyntaxRequest() (SyntaxRequest, bool) {
+	for _, t := range c.tabs {
+		if t.doc.pendingSyntax != nil {
+			req := *t.doc.pendingSyntax
+			t.doc.pendingSyntax = nil
+			return req, true
+		}
+	}
+	return SyntaxRequest{}, false
+}
+
+// SetSyntaxSpans installs spans parsed in the background for path/version.
+func (c *Core) SetSyntaxSpans(path string, version uint64, lines [][]syntax.Span) {
+	for _, t := range c.tabs {
+		if t.doc.Path == path {
+			t.doc.lang.Apply(version, lines)
+			return
+		}
 	}
 }
 

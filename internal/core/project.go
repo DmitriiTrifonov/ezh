@@ -18,15 +18,20 @@ type projectEntry struct {
 }
 
 type projectState struct {
-	visible  bool
-	focused  bool
 	root     string
 	entries  []projectEntry
 	expanded map[string]bool
 	selected int
 	top      int
-	width    int
 }
+
+const projectPanelID = "project"
+
+// projectOpen reports whether the project tree is docked as a tile.
+func (c *Core) projectOpen() bool { return c.terminalIndex(projectPanelID) >= 0 }
+
+// projectFocused reports whether the project tile has keyboard focus.
+func (c *Core) projectFocused() bool { return c.terminal.id == projectPanelID }
 
 func (c *Core) initProject() {
 	root := ""
@@ -36,7 +41,6 @@ func (c *Core) initProject() {
 		root = wd
 	}
 	c.project.root = projectRoot(root)
-	c.project.width = 24
 }
 
 func projectRoot(start string) string {
@@ -55,23 +59,26 @@ func projectRoot(start string) string {
 }
 
 func (c *Core) toggleProject() {
-	if c.debug.visible {
-		c.debug.visible = false
-		c.debug.focused = false
-	}
-	if c.project.visible && c.project.focused {
-		c.project.visible = false
-		c.project.focused = false
+	if c.projectOpen() {
+		if c.projectFocused() {
+			c.collapseTerminal(projectPanelID)
+		} else {
+			c.FocusTerminal(projectPanelID)
+		}
 		return
 	}
+	c.showProjectPanel()
+}
+
+// showProjectPanel opens the project tree as a tile.
+func (c *Core) showProjectPanel() {
 	if c.project.root == "" {
 		c.initProject()
 	}
-	c.project.visible = true
-	c.project.focused = true
 	if c.project.expanded == nil {
 		c.project.expanded = map[string]bool{c.project.root: true}
 	}
+	c.showPanel(terminalState{id: projectPanelID, title: "Project", status: " PROJECT ", kind: panelProject})
 	c.refreshProject()
 }
 
@@ -83,9 +90,11 @@ func (c *Core) refreshProject() {
 	c.appendProjectDir(c.project.root, 0)
 	if len(c.project.entries) == 0 {
 		c.project.selected = 0
+		c.project.top = 0
 		return
 	}
 	c.project.selected = min(max(c.project.selected, 0), len(c.project.entries)-1)
+	c.project.top = min(max(c.project.top, 0), max(len(c.project.entries)-c.projectRows(), 0))
 }
 
 const projectEntryLimit = 10000
@@ -126,23 +135,31 @@ func (c *Core) appendProjectDir(path string, depth int) {
 func (c *Core) projectKey(key string) {
 	switch key {
 	case "<Esc>", "<F10>":
-		c.project.focused = false
+		c.FocusEditor()
 	case "j", "<Down>":
 		c.projectMove(1)
 	case "k", "<Up>":
 		c.projectMove(-1)
 	case "<PgDn>":
-		c.projectMove(c.textRows())
+		c.projectMove(c.projectRows())
 	case "<PgUp>":
-		c.projectMove(-c.textRows())
+		c.projectMove(-c.projectRows())
 	case "<CR>", "l":
 		c.projectActivate()
 	case "h":
 		c.projectCollapse()
 	case "q":
-		c.project.visible = false
-		c.project.focused = false
+		c.collapseTerminal(projectPanelID)
 	}
+}
+
+// projectRows is the number of tree rows visible in the project tile.
+func (c *Core) projectRows() int {
+	if index := c.terminalIndex(projectPanelID); index >= 0 {
+		_, _, _, h := c.terminalRect(index)
+		return max(h-1, 1)
+	}
+	return max(c.textRows(), 1)
 }
 
 func (c *Core) projectMove(delta int) {
@@ -150,8 +167,7 @@ func (c *Core) projectMove(delta int) {
 		return
 	}
 	c.project.selected = min(max(c.project.selected+delta, 0), len(c.project.entries)-1)
-	_, _, _, height := c.editorArea()
-	rows := max(height-3, 1)
+	rows := c.projectRows()
 	if c.project.selected < c.project.top {
 		c.project.top = c.project.selected
 	}
@@ -174,7 +190,7 @@ func (c *Core) projectActivate() {
 		c.fail(err.Error())
 		return
 	}
-	c.project.focused = false
+	c.FocusEditor()
 }
 
 func (c *Core) projectCollapse() {
@@ -196,45 +212,14 @@ func (c *Core) projectCollapse() {
 	}
 }
 
-func (c *Core) projectWidth() int {
-	if !c.project.visible {
-		return 0
-	}
-	_, _, width, _ := c.editorArea()
-	return min(c.project.width, max(width-12, 0))
-}
-
-// debugWidth is the width of the debug sidebar while it is visible.
-func (c *Core) debugWidth() int {
-	if !c.debug.visible {
-		return 0
-	}
-	_, _, width, _ := c.editorArea()
-	return min(c.debug.width, max(width-12, 0))
-}
-
-// sidebarWidth is the single left column occupied by either the project tree
-// or the debugger. They never share the slot.
-func (c *Core) sidebarWidth() int {
-	if width := c.debugWidth(); width > 0 {
-		return width
-	}
-	return c.projectWidth()
-}
-
-func (c *Core) projectEditorX() int {
-	if width := c.sidebarWidth(); width > 0 {
-		return width + 1
-	}
-	return 0
-}
-
+// editorX is the editor content's offset inside the editor area. Both the
+// project tree and the debugger are tiles now, so only a split moves it.
 func (c *Core) editorX() int {
 	if c.splitValid() {
 		x, _ := c.activeEditorRect()
 		return x
 	}
-	return c.projectEditorX()
+	return 0
 }
 
 func (c *Core) editorWidth() int {
@@ -243,24 +228,14 @@ func (c *Core) editorWidth() int {
 		return max(width, 1)
 	}
 	_, _, width, _ := c.editorArea()
-	return max(width-c.editorX(), 1)
+	return max(width, 1)
 }
 
-func (c *Core) renderProject(g *ui.Grid) {
-	width := c.projectWidth()
-	if width == 0 {
-		return
-	}
+// renderProjectTile draws the tree inside a project panel's content rectangle.
+func (c *Core) renderProjectTile(g *ui.Grid, x, y, w, h int, focused bool) {
 	th := &c.theme
-	g.Fill(0, 0, width, g.H, ' ', th.StatusDim)
-	titleStyle := th.Status
-	if c.project.focused {
-		titleStyle = th.ModeNormal
-	}
-	g.Fill(0, 0, width, 1, ' ', titleStyle)
-	g.Text(0, 0, width, " Project ", titleStyle)
-	for y := 1; y < g.H-2; y++ {
-		index := c.project.top + y - 1
+	for row := 0; row < h; row++ {
+		index := c.project.top + row
 		if index >= len(c.project.entries) {
 			break
 		}
@@ -268,51 +243,46 @@ func (c *Core) renderProject(g *ui.Grid) {
 		st := th.Text
 		if index == c.project.selected {
 			st = th.Selection
-			if c.project.focused {
+			if focused {
 				st.Attr |= ui.Reverse
 			}
 		}
-		g.Fill(0, y, width, 1, ' ', st)
-		x := 1
+		g.Fill(x, y+row, w, 1, ' ', st)
+		cx := x + 1
 		for range entry.depth {
-			x = g.Text(x, y, width, "  ", st)
+			cx = g.Text(cx, y+row, x+w, "  ", st)
 		}
 		if entry.dir {
 			marker := "▸ "
 			if entry.expanded {
 				marker = "▾ "
 			}
-			x = g.Text(x, y, width, marker, st)
+			cx = g.Text(cx, y+row, x+w, marker, st)
 		} else {
-			x = g.Text(x, y, width, "  ", st)
+			cx = g.Text(cx, y+row, x+w, "  ", st)
 		}
-		g.Text(x, y, width, entry.name, st)
-	}
-	g.Text(0, g.H-2, width, " Space e: close ", th.StatusDim)
-	for y := 0; y < g.H; y++ {
-		g.Set(width, y, '│', th.StatusDim)
+		g.Text(cx, y+row, x+w, entry.name, st)
 	}
 }
 
-func (c *Core) projectMouse(m Mouse) bool {
-	width := c.projectWidth()
-	if width == 0 || m.X < 0 || m.X >= width {
-		return false
+// projectTileMouse handles clicks and the wheel inside the project tile.
+func (c *Core) projectTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
+	if m.Action == Press || m.Action == Context {
+		c.FocusTerminal(panel.id)
 	}
-	c.project.focused = true
 	switch m.Action {
 	case WheelUp:
 		c.project.top = max(c.project.top-wheelStep, 0)
 	case WheelDown:
 		c.project.top = min(c.project.top+wheelStep, max(len(c.project.entries)-1, 0))
 	case Press:
-		index := c.project.top + m.Y - 1
-		if m.Y > 0 && index >= 0 && index < len(c.project.entries) {
+		row := m.Y - y
+		index := c.project.top + row
+		if row >= 0 && row < max(h-1, 0) && index >= 0 && index < len(c.project.entries) {
 			c.project.selected = index
 			c.projectActivate()
 		}
 	}
-	return true
 }
 
 func (c *Core) leaderKey(key string) {
@@ -346,6 +316,10 @@ func (c *Core) leaderKey(key string) {
 		c.formatBuffer()
 	case "p", "P", "з", "З":
 		c.openProblems()
+	case "o", "O", "щ", "Щ":
+		c.documentSymbols()
+	case "s", "S", "ы", "Ы":
+		c.inCmd, c.cmd = true, append(c.cmd[:0], []rune("symbols ")...)
 	case "?", "/":
 		c.openQuickHelp()
 	default:

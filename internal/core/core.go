@@ -33,6 +33,7 @@ type Core struct {
 	km                     vim.Keymap
 	tabs                   []*tabState
 	activeTab              int
+	tabTop                 int
 	tabHits                []tabHit
 	split                  bool
 	splitLeft              int
@@ -50,7 +51,12 @@ type Core struct {
 	terminalLayoutDirty    bool
 	terminalDirection      string
 	terminalExtent         int
-	resizingTerminal       bool
+	tileSides              [panelKindCount]string
+	tileExtents            [4]int
+	resizingSide           string
+	toolStripY             [toolStripCount]int
+	collapsed              []collapsedPanel
+	collapsedHits          []collapsedHit
 	review                 reviewState
 	changeset              changesetState
 	changesetResolvedAgent string
@@ -66,6 +72,7 @@ type Core struct {
 	questionAnswer         questionAnswer
 	chat                   chatState
 	chatReq                *ChatRequest
+	problems               problemsState
 	agentsRunning          int
 	agentsWaiting          int
 	agentsText             string
@@ -108,6 +115,9 @@ type Core struct {
 	line          []byte
 	sels          []edit.Range
 	num           []byte
+	semStart      []int
+	semEnd        []int
+	semKind       []uint8
 	editorGrid    ui.Grid
 	splitGrid     ui.Grid
 	workspaceGrid ui.Grid
@@ -115,9 +125,21 @@ type Core struct {
 
 // New opens path ("" for a scratch buffer) with the given settings.
 func New(cfg config.Editor, path string) (*Core, error) {
-	c := &Core{cfg: cfg, theme: ui.DefaultTheme(), terminalDirection: "right", now: time.Now, w: 80, h: 24}
-	c.debug.width = 36
+	sides := defaultTileSides(cfg.Tiles)
+	c := &Core{
+		cfg:               cfg,
+		theme:             ui.DefaultTheme(),
+		terminalDirection: sides[panelTerminal],
+		tileSides:         sides,
+		now:               time.Now,
+		w:                 80,
+		h:                 24,
+	}
 	c.debug.state = DebugIdle
+	c.collapsedHits = make([]collapsedHit, 0, 8)
+	for i := range c.toolStripY {
+		c.toolStripY[i] = -1
+	}
 	if err := c.open(path); err != nil {
 		return nil, err
 	}
@@ -144,6 +166,7 @@ func (c *Core) open(path string) error {
 	if isNew {
 		c.info(fmt.Sprintf("%q [new file]", d.short()))
 	}
+	c.documentSwitched()
 	return nil
 }
 
@@ -174,7 +197,7 @@ func (c *Core) Title() string {
 	if c.merge.active {
 		return "ezh — merge: " + filepath.Base(c.merge.path)
 	}
-	if c.chat.active {
+	if c.chatFocused() {
 		return "ezh — chat: " + c.chat.title
 	}
 	if c.review.kind != reviewNone {
@@ -224,20 +247,8 @@ func (c *Core) Key(k string) {
 		c.approvalKey(k)
 		return
 	}
-	if c.chat.active {
-		c.chatKey(k)
-		return
-	}
 	if c.merge.active {
 		c.mergeKey(k)
-		return
-	}
-	if c.git.commit.active {
-		c.commitKey(k)
-		return
-	}
-	if c.git.view.kind != gitViewNone {
-		c.gitViewKey(k)
 		return
 	}
 	if k == "<Esc>" {
@@ -247,6 +258,7 @@ func (c *Core) Key(k string) {
 		c.gPrefix = false
 		c.windowPrefix = false
 		c.detachPrefix = false
+		c.lsp.signature.active = false
 	}
 	switch k {
 	case "<F5>":
@@ -276,8 +288,8 @@ func (c *Core) Key(k string) {
 			return
 		}
 	}
-	if c.debug.focused {
-		c.debugKey(k)
+	if c.terminal.id != "" && c.terminal.kind != panelTerminal {
+		c.componentKey(k)
 		return
 	}
 	if c.detachPrefix {
@@ -372,7 +384,7 @@ func (c *Core) Key(k string) {
 		c.windowPrefix = true
 		return
 	}
-	if (k == "g" || k == "п") && !c.project.focused && c.km.Mode() == vim.Normal && !c.km.Pending() {
+	if (k == "g" || k == "п") && !c.projectFocused() && c.km.Mode() == vim.Normal && !c.km.Pending() {
 		c.gPrefix = true
 		return
 	}
@@ -386,7 +398,7 @@ func (c *Core) Key(k string) {
 	}
 	if (k == " " || k == "<Space>") && c.km.Mode() == vim.Normal && !c.km.Pending() {
 		c.leader = true
-		c.info("leader: Space search · a actions · e project · i agents · d definition · h hover · p problems")
+		c.info("leader: Space search · a actions · e project · i agents · d definition · h hover · p problems · o outline · s symbols")
 		return
 	}
 	if k == "<C-Space>" || k == "<C-@>" || k == "<C-x>" {
@@ -397,10 +409,6 @@ func (c *Core) Key(k string) {
 	}
 	if k == "<A-CR>" && c.km.Mode() == vim.Normal && !c.km.Pending() {
 		c.codeAction()
-		return
-	}
-	if c.project.focused {
-		c.projectKey(k)
 		return
 	}
 	insert := c.km.Mode() == vim.Insert
@@ -437,6 +445,14 @@ func (c *Core) Key(k string) {
 	}
 	c.km.Feed(k)
 	c.follow()
+	if c.km.Mode() == vim.Insert {
+		switch k {
+		case "(", ",":
+			c.requestSignature()
+		case ")":
+			c.lsp.signature.active = false
+		}
+	}
 }
 
 // keyText is the character a key inserts, or 0.
@@ -553,18 +569,39 @@ func (c *Core) loadLine(s edit.Text, line int) int {
 	return start
 }
 
-// displayCol is the display column of off within its line.
+// displayCol is the display column of off within its line, including inlay
+// hints that precede off.
 func (c *Core) displayCol(s edit.Text, off int) int {
 	line := edit.LineOf(s, off)
 	start := c.loadLine(s, line)
 	col := 0
+	hints := c.lineHints(start, len(c.line))
+	hi := 0
 	for i := 0; i < len(c.line) && start+i < off; {
+		for hi < len(hints) && hints[hi].Offset == start+i {
+			col += hintWidth(hints[hi])
+			hi++
+		}
 		r, n := utf8.DecodeRune(c.line[i:])
 		_, w := ui.Glyph(r, col, c.cfg.TabWidth)
 		col += w
 		i += n
 	}
 	return col
+}
+
+// runeColumn is the 0-based rune column of off within its line. It reads the
+// reused line buffer, so the status line does not allocate.
+func (c *Core) runeColumn(s edit.Text, off int) int {
+	line := edit.LineOf(s, off)
+	start := c.loadLine(s, line)
+	n := 0
+	for i := 0; i < len(c.line) && start+i < off; {
+		_, size := utf8.DecodeRune(c.line[i:])
+		i += size
+		n++
+	}
+	return n
 }
 
 // DiskChanged reloads the active file after an external change.
@@ -735,6 +772,15 @@ func (c *Core) exec(line string) {
 		c.openActions()
 	case "problems":
 		c.openProblems()
+	case "symbols", "outline":
+		if arg == "" {
+			c.documentSymbols()
+		} else {
+			c.workspaceSymbols(arg)
+		}
+	case "calls", "callers":
+		out := arg == "out" || arg == "outgoing" || arg == "o"
+		c.calls(out)
 	case "hover":
 		c.hover()
 	case "definition", "goto":
@@ -759,8 +805,21 @@ func (c *Core) exec(line string) {
 			c.cfg.LineNumbers = true
 		case "nonumber", "nonu":
 			c.cfg.LineNumbers = false
+		case "inlayhints", "inlay":
+			c.cfg.InlayHints = true
+			c.requestInlayHints()
+		case "noinlayhints", "noinlay":
+			c.cfg.InlayHints = false
+			c.lsp.hints = c.lsp.hints[:0]
+			c.lsp.hintsPath, c.lsp.hintsVersion = "", 0
+		case "toolstrip":
+			c.cfg.ToolStrip = true
+			c.terminalLayoutDirty = true
+		case "notoolstrip":
+			c.cfg.ToolStrip = false
+			c.terminalLayoutDirty = true
 		default:
-			c.fail("usage: :set number|nonumber")
+			c.fail("usage: :set number|nonumber|inlayhints|noinlayhints|toolstrip|notoolstrip")
 		}
 	case "buffer", "b":
 		t, err := c.buffer(arg)
@@ -784,6 +843,8 @@ func (c *Core) exec(line string) {
 		}
 	case "agent":
 		c.agentCommand(arg)
+	case "tile":
+		c.tileCommand(arg)
 	case "task":
 		c.taskCommand(arg)
 	case "review", "changeset":
@@ -849,6 +910,8 @@ func (c *Core) write(arg string, bang bool) bool {
 	c.savedPaths = append(c.savedPaths, d.Path)
 	c.gitDocChanged()
 	c.info(fmt.Sprintf("%q %dL, %dB written", d.short(), d.buf.Snapshot().LineCount(), n))
+	c.requestInlayHints()
+	c.requestSemanticTokens()
 	return true
 }
 

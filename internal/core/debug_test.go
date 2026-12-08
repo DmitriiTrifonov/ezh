@@ -9,6 +9,7 @@ import (
 
 func TestDebugBreakpointsAndPause(t *testing.T) {
 	c, path := newCore(t, "package main\n\nfunc main() {\n\tx := 42\n\t_ = x\n}\n")
+	c.Resize(60, 24)
 	keys(c, "jj")
 	c.ToggleBreakpoint()
 	if !c.breakpointAt(2) {
@@ -32,7 +33,7 @@ func TestDebugBreakpointsAndPause(t *testing.T) {
 			},
 		},
 	})
-	if c.debug.state != DebugPaused || !c.debug.visible || c.debug.frameID != 11 {
+	if c.debug.state != DebugPaused || !c.debugOpen() || c.debug.frameID != 11 {
 		t.Fatalf("state %+v", c.debug)
 	}
 	if c.debug.stopPath != path || c.debug.stopLine != 3 {
@@ -40,7 +41,7 @@ func TestDebugBreakpointsAndPause(t *testing.T) {
 	}
 	text, _ := rows(c)
 	joined := strings.Join(text, "\n")
-	for _, want := range []string{"Debug · paused", "Frames", "main.main", "Locals", "x = 42"} {
+	for _, want := range []string{"DEBUG · paused", "Frames", "main.main", "Locals", "x = 42"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("frame does not contain %q:\n%s", want, joined)
 		}
@@ -173,7 +174,7 @@ func TestDebugRenderDoesNotAllocate(t *testing.T) {
 			10: {{Name: "x", Value: "42", Type: "int"}},
 		},
 	})
-	c.debug.focused = true
+	c.FocusTerminal(debugPanelID)
 	var g ui.Grid
 	c.Render(&g)
 	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
@@ -209,11 +210,41 @@ func TestDebugKeys(t *testing.T) {
 		t.Fatalf("S-F5 request %+v, %v", req, ok)
 	}
 	keys(c, " b")
-	if !c.debug.visible || !c.debug.focused {
+	if !c.debugOpen() || !c.debugFocused() {
 		t.Fatal("Space b did not focus the debug panel")
 	}
 	c.Key("q")
-	if c.debug.visible {
+	if c.debugOpen() {
 		t.Fatal("q did not hide the debug panel")
+	}
+}
+
+func TestTileCommandOpensAndClosesDebug(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	keys(c, ":tile debug<CR>")
+	if !c.debugOpen() || !c.debugFocused() {
+		t.Fatal(":tile debug did not open the debug tile")
+	}
+	c.FocusEditor()
+	keys(c, ":tile close debug<CR>")
+	if c.debugOpen() {
+		t.Fatal(":tile close debug did not close the tile")
+	}
+}
+
+func TestDebugCollapsedChipReopens(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.showDebugPanel(true)
+	c.FocusEditor()
+	c.collapseTerminal(debugPanelID)
+	var g ui.Grid
+	c.Render(&g)
+	if len(c.collapsedHits) != 1 || c.collapsedHits[0].id != debugPanelID {
+		t.Fatalf("collapsed hits = %#v", c.collapsedHits)
+	}
+	hit := c.collapsedHits[0]
+	c.Mouse(Mouse{X: hit.start, Y: c.h - 2, Action: Press})
+	if !c.debugOpen() || !c.debugFocused() {
+		t.Fatal("clicking the collapsed debug chip did not reopen it")
 	}
 }

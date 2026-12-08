@@ -156,6 +156,41 @@ func TestClientFakeServer(t *testing.T) {
 	if err != nil || hover == nil || hover.Text != "func main()" {
 		t.Fatalf("hover %+v, %v", hover, err)
 	}
+	sig, err := c.SignatureHelp(ctx, path, []byte("func main() {}\n"), 5)
+	if err != nil || sig == nil || len(sig.Signatures) != 1 {
+		t.Fatalf("signature help %+v, %v", sig, err)
+	}
+	if sig.Signatures[0].Label != "Println(a ...any) (n int, err error)" || len(sig.Signatures[0].Parameters) != 1 || sig.Signatures[0].Parameters[0] != "a ...any" {
+		t.Fatalf("signature %+v", sig.Signatures[0])
+	}
+	hints, err := c.InlayHints(ctx, path, []byte("func main() {}\n"), 0, 14)
+	if err != nil || len(hints) != 1 || hints[0].Label != ": int" || hints[0].Offset != 5 || !hints[0].PaddingLeft {
+		t.Fatalf("inlay hints %+v, %v", hints, err)
+	}
+	syms, err := c.DocumentSymbols(ctx, path)
+	if err != nil || len(syms) != 2 || syms[0].Name != "main" || syms[1].Name != "helper" || syms[1].Container != "main" {
+		t.Fatalf("document symbols %+v, %v", syms, err)
+	}
+	wsyms, err := c.WorkspaceSymbols(ctx, "Println")
+	if err != nil || len(wsyms) != 1 || wsyms[0].Name != "Println" || wsyms[0].Path != path || wsyms[0].Container != "fmt" {
+		t.Fatalf("workspace symbols %+v, %v", wsyms, err)
+	}
+	calls, err := c.PrepareCall(ctx, path, []byte("func main() {}\n"), 5)
+	if err != nil || len(calls) != 1 || calls[0].Name != "main" || calls[0].Data == nil {
+		t.Fatalf("prepare call %+v, %v", calls, err)
+	}
+	incoming, err := c.IncomingCalls(ctx, calls[0])
+	if err != nil || len(incoming) != 1 || incoming[0].Name != "caller" {
+		t.Fatalf("incoming calls %+v, %v", incoming, err)
+	}
+	outgoing, err := c.OutgoingCalls(ctx, calls[0])
+	if err != nil || len(outgoing) != 1 || outgoing[0].Name != "callee" {
+		t.Fatalf("outgoing calls %+v, %v", outgoing, err)
+	}
+	sem, err := c.SemanticTokens(ctx, path)
+	if err != nil || len(sem) != 2 || sem[0].Kind != 4 || sem[1].Kind != 7 || sem[1].Start != 5 {
+		t.Fatalf("semantic tokens %+v, %v", sem, err)
+	}
 	locations, err := c.Definition(ctx, path, []byte("func main() {}\n"), 5)
 	if err != nil || len(locations) != 1 || locations[0].Path != path {
 		t.Fatalf("definition %+v, %v", locations, err)
@@ -209,6 +244,14 @@ func fakeServer() {
 					"hoverProvider":      true, "definitionProvider": true,
 					"referencesProvider": true, "renameProvider": true,
 					"codeActionProvider": true, "documentFormattingProvider": true,
+					"signatureHelpProvider":  map[string]any{},
+					"inlayHintProvider":      map[string]any{},
+					"documentSymbolProvider": true, "workspaceSymbolProvider": true,
+					"callHierarchyProvider": true,
+					"semanticTokensProvider": map[string]any{
+						"legend": map[string]any{"tokenTypes": []string{"keyword", "function", "variable"}},
+						"full":   true,
+					},
 				},
 				"serverInfo": map[string]any{"name": "fake-lsp", "version": "1"},
 			})
@@ -237,6 +280,73 @@ func fakeServer() {
 			}})
 		case "textDocument/hover":
 			reply(msg.ID, map[string]any{"contents": map[string]any{"kind": "plaintext", "value": "func main()"}})
+		case "textDocument/signatureHelp":
+			reply(msg.ID, map[string]any{
+				"signatures": []any{map[string]any{
+					"label": "Println(a ...any) (n int, err error)",
+					"parameters": []any{
+						map[string]any{"label": "a ...any"},
+					},
+				}},
+				"activeSignature": 0,
+				"activeParameter": 0,
+			})
+		case "textDocument/inlayHint":
+			reply(msg.ID, []any{
+				map[string]any{"position": Position{0, 5}, "label": ": int", "paddingLeft": true},
+			})
+		case "textDocument/documentSymbol":
+			reply(msg.ID, []any{
+				map[string]any{
+					"name": "main", "kind": 12,
+					"range":          Range{Start: Position{0, 0}, End: Position{0, 14}},
+					"selectionRange": Range{Start: Position{0, 5}, End: Position{0, 9}},
+					"children": []any{
+						map[string]any{
+							"name": "helper", "kind": 12,
+							"range":          Range{Start: Position{0, 14}, End: Position{0, 14}},
+							"selectionRange": Range{Start: Position{0, 14}, End: Position{0, 14}},
+						},
+					},
+				},
+			})
+		case "workspace/symbol":
+			reply(msg.ID, []any{
+				map[string]any{
+					"name": "Println", "kind": 12, "containerName": "fmt",
+					"location": map[string]any{"uri": PathToURI(path), "range": Range{Start: Position{0, 5}, End: Position{0, 9}}},
+				},
+			})
+		case "textDocument/prepareCallHierarchy":
+			reply(msg.ID, []any{map[string]any{
+				"name": "main", "kind": 12, "uri": PathToURI(path),
+				"range":          Range{Start: Position{0, 0}, End: Position{0, 14}},
+				"selectionRange": Range{Start: Position{0, 5}, End: Position{0, 9}},
+				"data":           map[string]any{"id": 1},
+			}})
+		case "callHierarchy/incomingCalls":
+			reply(msg.ID, []any{map[string]any{
+				"from": map[string]any{
+					"name": "caller", "kind": 12, "uri": PathToURI(path),
+					"range":          Range{Start: Position{1, 0}, End: Position{1, 10}},
+					"selectionRange": Range{Start: Position{1, 0}, End: Position{1, 6}},
+				},
+				"fromRanges": []any{Range{Start: Position{1, 0}, End: Position{1, 6}}},
+			}})
+		case "callHierarchy/outgoingCalls":
+			reply(msg.ID, []any{map[string]any{
+				"to": map[string]any{
+					"name": "callee", "kind": 12, "uri": PathToURI(path),
+					"range":          Range{Start: Position{1, 0}, End: Position{1, 10}},
+					"selectionRange": Range{Start: Position{1, 0}, End: Position{1, 6}},
+				},
+			}})
+		case "textDocument/semanticTokens/full":
+			// "func main() {}": func is a keyword, main a function.
+			reply(msg.ID, map[string]any{"data": []int{
+				0, 0, 4, 0, 0,
+				0, 5, 4, 1, 0,
+			}})
 		case "textDocument/definition":
 			reply(msg.ID, map[string]any{"uri": PathToURI(path), "range": Range{Start: Position{1, 0}, End: Position{1, 4}}})
 		case "textDocument/references":

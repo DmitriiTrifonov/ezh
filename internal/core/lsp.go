@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/DmitriiTrifonov/ezh/internal/buffer"
 	"github.com/DmitriiTrifonov/ezh/internal/edit"
@@ -51,6 +53,39 @@ type CodeActionChoice struct {
 	ID    int
 }
 
+// Signature is one call signature shown by signature help.
+type Signature struct {
+	Label      string
+	Parameters []string
+}
+
+// InlayHint is an inline annotation rendered after a document position.
+type InlayHint struct {
+	Offset       int
+	Label        string
+	Kind         int
+	PaddingLeft  bool
+	PaddingRight bool
+}
+
+// SymbolChoice is a named declaration offered by :symbols.
+type SymbolChoice struct {
+	Name      string
+	Kind      string
+	Path      string
+	Line, Col int
+	Container string
+}
+
+// SemanticToken is one highlighted range from the language server. Start and
+// Length are UTF-16 code units; Kind is a syntax kind.
+type SemanticToken struct {
+	Line   int
+	Start  int
+	Length int
+	Kind   int
+}
+
 // LSPRequestKind is what the editor asks the server-side LSP manager to do.
 type LSPRequestKind uint8
 
@@ -63,6 +98,12 @@ const (
 	LSPCodeAction
 	LSPFormat
 	LSPApplyAction
+	LSPSignature
+	LSPInlayHints
+	LSPDocumentSymbols
+	LSPWorkspaceSymbols
+	LSPCallers
+	LSPDocumentSemantics
 )
 
 // LSPRequest is one asynchronous language-server operation. The core only
@@ -77,6 +118,7 @@ type LSPRequest struct {
 	NewName     string
 	ActionIndex int
 	Generation  int
+	Query       string
 }
 
 type completionState struct {
@@ -94,21 +136,39 @@ type hoverState struct {
 	lines  []string
 }
 
+type signatureState struct {
+	active     bool
+	generation int
+	version    uint64
+	offset     int
+	signatures []Signature
+	selected   int
+	param      int
+}
+
 type lspState struct {
-	status       map[string]string
-	text         string // status line for the active buffer
-	diagText     string // cached E/W summary for the status line
-	diags        map[string][]Diagnostic
-	spans        []diagSpan
-	spansPath    string
-	spansVersion uint64
-	lineSeverity []uint8
-	completion   completionState
-	hover        hoverState
-	locations    []LocationChoice
-	actions      []CodeActionChoice
-	generation   int
-	req          *LSPRequest
+	status          map[string]string
+	text            string // status line for the active buffer
+	diagText        string // cached E/W summary for the status line
+	diags           map[string][]Diagnostic
+	spans           []diagSpan
+	spansPath       string
+	spansVersion    uint64
+	lineSeverity    []uint8
+	completion      completionState
+	hover           hoverState
+	signature       signatureState
+	hints           []InlayHint
+	hintsPath       string
+	hintsVersion    uint64
+	semantic        []SemanticToken
+	semanticPath    string
+	semanticVersion uint64
+	locations       []LocationChoice
+	actions         []CodeActionChoice
+	generation      int
+	reqs            []LSPRequest
+	bgReqs          []LSPRequest
 }
 
 type diagSpan struct {
@@ -116,14 +176,52 @@ type diagSpan struct {
 	severity   int
 }
 
-// TakeLSPRequest returns the pending language-server operation, if any.
+// TakeLSPRequest returns a pending language-server operation, if any. Explicit
+// commands are served before background refreshes.
 func (c *Core) TakeLSPRequest() (LSPRequest, bool) {
-	if c.lsp.req == nil {
+	if req, ok := popLSP(&c.lsp.reqs); ok {
+		return req, true
+	}
+	return popLSP(&c.lsp.bgReqs)
+}
+
+func popLSP(queue *[]LSPRequest) (LSPRequest, bool) {
+	if len(*queue) == 0 {
 		return LSPRequest{}, false
 	}
-	req := *c.lsp.req
-	c.lsp.req = nil
+	req := (*queue)[0]
+	copy(*queue, (*queue)[1:])
+	*queue = (*queue)[:len(*queue)-1]
 	return req, true
+}
+
+// queueLSP appends an explicit request; the session drains them one per turn.
+func (c *Core) queueLSP(req LSPRequest) {
+	c.lsp.reqs = append(c.lsp.reqs, req)
+}
+
+// queueBackgroundLSP coalesces optional refreshes (inlay hints, semantic
+// tokens) so a busy editor never floods the server. They run after explicit
+// requests and are capped.
+func (c *Core) queueBackgroundLSP(req LSPRequest) {
+	for i := range c.lsp.bgReqs {
+		if c.lsp.bgReqs[i].Kind == req.Kind && c.lsp.bgReqs[i].Path == req.Path {
+			c.lsp.bgReqs = append(c.lsp.bgReqs[:i], c.lsp.bgReqs[i+1:]...)
+			break
+		}
+	}
+	if len(c.lsp.bgReqs) >= 8 {
+		c.lsp.bgReqs = c.lsp.bgReqs[1:]
+	}
+	c.lsp.bgReqs = append(c.lsp.bgReqs, req)
+}
+
+// lastLSP is the request just queued, for callers that add a field.
+func (c *Core) lastLSP() *LSPRequest {
+	if len(c.lsp.reqs) == 0 {
+		return nil
+	}
+	return &c.lsp.reqs[len(c.lsp.reqs)-1]
 }
 
 // SetLSPStatus replaces the status line describing the active language
@@ -165,6 +263,9 @@ func (c *Core) SetDiagnostics(path string, diagnostics []Diagnostic) {
 		c.lsp.spansPath = "" // force a recompute in the next frame
 		c.refreshDiagnosticText()
 	}
+	if c.problemsOpen() {
+		c.rebuildProblems()
+	}
 }
 
 // Diagnostics returns the diagnostics of path, or of every open buffer when
@@ -200,10 +301,10 @@ func (c *Core) requestLSP(kind LSPRequestKind) bool {
 		off = edit.ClampNormal(s, off)
 	}
 	c.lsp.generation++
-	c.lsp.req = &LSPRequest{
+	c.queueLSP(LSPRequest{
 		Kind: kind, Path: c.doc.Path, Text: s.String(), Version: c.doc.buf.Version(),
 		Offset: off, Generation: c.lsp.generation,
-	}
+	})
 	return true
 }
 
@@ -217,6 +318,242 @@ func (c *Core) hover() bool {
 	}
 	c.info("hover: waiting for the language server")
 	return true
+}
+
+// requestSignature asks for signature help at the cursor. It stays silent
+// when the buffer has no path, because it fires on every "(" and ",".
+func (c *Core) requestSignature() {
+	if c.doc.Path == "" || c.km.Mode() != vim.Insert {
+		return
+	}
+	s := c.text()
+	c.lsp.generation++
+	c.lsp.signature.generation = c.lsp.generation
+	c.queueLSP(LSPRequest{
+		Kind: LSPSignature, Path: c.doc.Path, Text: s.String(), Version: c.doc.buf.Version(),
+		Offset: c.primary().Head, Generation: c.lsp.generation,
+	})
+}
+
+// ShowSignature displays signature help for the request generation gen. A
+// response for an older buffer version or cursor is ignored.
+func (c *Core) ShowSignature(generation int, version uint64, offset int, signatures []Signature, active, param int) {
+	if generation != c.lsp.signature.generation || version != c.doc.buf.Version() || offset != c.primary().Head {
+		return
+	}
+	if len(signatures) == 0 {
+		c.lsp.signature.active = false
+		return
+	}
+	if active < 0 || active >= len(signatures) {
+		active = 0
+	}
+	if param < 0 || param >= len(signatures[active].Parameters) {
+		param = 0
+	}
+	c.lsp.signature.active = true
+	c.lsp.signature.signatures = signatures
+	c.lsp.signature.selected = active
+	c.lsp.signature.param = param
+}
+
+// requestInlayHints asks for inline hints for the whole buffer. It stays quiet
+// when no language server can answer, because it also runs on tab switches.
+func (c *Core) requestInlayHints() {
+	if c.doc.Path == "" || !c.cfg.InlayHints {
+		return
+	}
+	s := c.text()
+	c.queueBackgroundLSP(LSPRequest{
+		Kind: LSPInlayHints, Path: c.doc.Path, Text: s.String(), Version: c.doc.buf.Version(),
+	})
+}
+
+// ShowInlayHints stores hints for the active buffer. A response for an older
+// version is dropped because its offsets no longer match the text.
+func (c *Core) ShowInlayHints(path string, version uint64, hints []InlayHint) {
+	if path != c.doc.Path || version != c.doc.buf.Version() {
+		return
+	}
+	c.lsp.hints = append(c.lsp.hints[:0], hints...)
+	c.lsp.hintsPath, c.lsp.hintsVersion = path, version
+}
+
+// hintRange returns the hints in [start, end] with a manual binary search, so
+// the render path does not allocate closures.
+func hintRange(hints []InlayHint, start, end int) (lo, hi int) {
+	lo, hi = 0, len(hints)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if hints[mid].Offset < start {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	first := lo
+	lo, hi = first, len(hints)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if hints[mid].Offset <= end {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return first, lo
+}
+
+func hintWidth(h InlayHint) int {
+	w := ui.TextWidth(h.Label)
+	if h.PaddingLeft {
+		w++
+	}
+	if h.PaddingRight {
+		w++
+	}
+	return w
+}
+
+// lineHints returns the hints on the line that starts at start. Hints from an
+// older buffer version are ignored so they never shift the wrong text.
+func (c *Core) lineHints(start, length int) []InlayHint {
+	if !c.cfg.InlayHints || len(c.lsp.hints) == 0 {
+		return nil
+	}
+	if c.lsp.hintsPath != c.doc.Path || c.lsp.hintsVersion != c.doc.buf.Version() {
+		return nil
+	}
+	lo, hi := hintRange(c.lsp.hints, start, start+length)
+	return c.lsp.hints[lo:hi]
+}
+
+// paintInlayHint draws one hint at display column col and returns the next
+// column. It clips to g.W and never allocates.
+func (c *Core) paintInlayHint(g *ui.Grid, h InlayHint, gw, col, y int) int {
+	st := c.theme.Gutter
+	if h.PaddingLeft {
+		if x := gw + col - c.left; x >= 0 && x < g.W {
+			g.Set(x, y, ' ', st)
+		}
+		col++
+	}
+	for _, r := range h.Label {
+		if x := gw + col - c.left; x >= 0 && x < g.W {
+			g.Set(x, y, r, st)
+		}
+		col += ui.RuneWidth(r)
+	}
+	if h.PaddingRight {
+		if x := gw + col - c.left; x >= 0 && x < g.W {
+			g.Set(x, y, ' ', st)
+		}
+		col++
+	}
+	return col
+}
+
+// requestSemanticTokens asks for the whole file's semantic tokens. It stays
+// quiet when no language server can answer.
+func (c *Core) requestSemanticTokens() {
+	if c.doc.Path == "" {
+		return
+	}
+	s := c.text()
+	c.queueBackgroundLSP(LSPRequest{
+		Kind: LSPDocumentSemantics, Path: c.doc.Path, Text: s.String(), Version: c.doc.buf.Version(),
+	})
+}
+
+// documentSwitched refreshes optional language-server data after the active
+// document changes. The split renderer calls loadTab directly and skips this.
+func (c *Core) documentSwitched() {
+	c.doc.syncSyntax()
+	c.requestInlayHints()
+	c.requestSemanticTokens()
+}
+
+// ShowSemanticTokens stores tokens for the active buffer. A response for an
+// older version is dropped because its positions no longer match the text.
+func (c *Core) ShowSemanticTokens(path string, version uint64, tokens []SemanticToken) {
+	if path != c.doc.Path || version != c.doc.buf.Version() {
+		return
+	}
+	c.lsp.semantic = append(c.lsp.semantic[:0], tokens...)
+	c.lsp.semanticPath, c.lsp.semanticVersion = path, version
+}
+
+func (c *Core) semanticActive() bool {
+	return len(c.lsp.semantic) > 0 && c.lsp.semanticPath == c.doc.Path && c.lsp.semanticVersion == c.doc.buf.Version()
+}
+
+// semanticRange returns the tokens whose line is line, using a manual binary
+// search so the render path does not allocate closures.
+func semanticRange(tokens []SemanticToken, line int) (lo, hi int) {
+	lo, hi = 0, len(tokens)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if tokens[mid].Line < line {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	first := lo
+	lo, hi = first, len(tokens)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if tokens[mid].Line <= line {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return first, lo
+}
+
+// byteOffsetForUTF16 maps a UTF-16 column to a byte index inside line.
+func byteOffsetForUTF16(line []byte, units int) int {
+	if units <= 0 {
+		return 0
+	}
+	u := 0
+	for i := 0; i < len(line); {
+		if u >= units {
+			return i
+		}
+		r, n := utf8.DecodeRune(line[i:])
+		if r >= 0x10000 {
+			u += 2
+		} else {
+			u++
+		}
+		i += n
+	}
+	return len(line)
+}
+
+// lineSemantic fills the reused buffers with the byte ranges and kinds of the
+// semantic tokens on line.
+func (c *Core) lineSemantic(line, lineLen int) ([]int, []int, []uint8) {
+	c.semStart = c.semStart[:0]
+	c.semEnd = c.semEnd[:0]
+	c.semKind = c.semKind[:0]
+	if !c.semanticActive() {
+		return nil, nil, nil
+	}
+	lo, hi := semanticRange(c.lsp.semantic, line)
+	for _, tok := range c.lsp.semantic[lo:hi] {
+		start := byteOffsetForUTF16(c.line, tok.Start)
+		end := byteOffsetForUTF16(c.line, tok.Start+tok.Length)
+		if end <= start || start >= lineLen {
+			continue
+		}
+		c.semStart = append(c.semStart, start)
+		c.semEnd = append(c.semEnd, min(end, lineLen))
+		c.semKind = append(c.semKind, uint8(tok.Kind))
+	}
+	return c.semStart, c.semEnd, c.semKind
 }
 
 func (c *Core) definition() bool {
@@ -260,8 +597,63 @@ func (c *Core) rename(newName string) {
 	if !c.requestLSP(LSPRename) {
 		return
 	}
-	c.lsp.req.NewName = newName
+	if req := c.lastLSP(); req != nil {
+		req.NewName = newName
+	}
 	c.info("rename: waiting for the language server")
+}
+
+func (c *Core) documentSymbols() {
+	if !c.requestLSP(LSPDocumentSymbols) {
+		return
+	}
+	c.info("symbols: waiting for the language server")
+}
+
+func (c *Core) workspaceSymbols(query string) {
+	if !c.requestLSP(LSPWorkspaceSymbols) {
+		return
+	}
+	if req := c.lastLSP(); req != nil {
+		req.Query = strings.TrimSpace(query)
+	}
+	c.info("workspace symbols: waiting for the language server")
+}
+
+// calls asks for the callers (incoming) or callees (outgoing) of the symbol
+// under the cursor.
+func (c *Core) calls(outgoing bool) {
+	if !c.requestLSP(LSPCallers) {
+		return
+	}
+	if outgoing {
+		if req := c.lastLSP(); req != nil {
+			req.Query = "out"
+		}
+	}
+	c.info("call hierarchy: waiting for the language server")
+}
+
+// ShowSymbols lists declarations from documentSymbol or workspace/symbol.
+func (c *Core) ShowSymbols(title string, symbols []SymbolChoice) {
+	if len(symbols) == 0 {
+		c.info("no symbols")
+		return
+	}
+	c.palette = paletteState{kind: paletteLocations, width: 72, title: " " + title + " "}
+	for _, sym := range symbols {
+		detail := sym.Kind
+		if sym.Container != "" {
+			detail = sym.Container + " · " + sym.Kind
+		}
+		if sym.Path != "" {
+			detail += "  " + filepath.Base(sym.Path) + ":" + strconv.Itoa(sym.Line)
+		}
+		c.palette.all = append(c.palette.all, paletteItem{
+			label: sym.Name, path: sym.Path, line: sym.Line, col: sym.Col, detail: detail,
+		})
+	}
+	c.palette.items = append(c.palette.items, c.palette.all...)
 }
 
 // ShowCompletion displays suggestions for the request generation gen. A
@@ -381,10 +773,22 @@ func (c *Core) ApplyLSPEdits(path string, version uint64, edits []buffer.Edit) e
 	return nil
 }
 
-// openProblems lists diagnostics of all open buffers.
+// openProblems lists diagnostics of all open buffers in the problems tile.
 func (c *Core) openProblems() {
+	c.problems.selected = 0
+	c.problems.top = 0
+	c.rebuildProblems()
+	if len(c.problems.items) == 0 {
+		c.info("no problems")
+	}
+	c.showProblemsPanel()
+}
+
+// rebuildProblems refreshes the list from the current diagnostics without
+// touching the tile's visibility.
+func (c *Core) rebuildProblems() {
 	c.syncTab()
-	c.palette = paletteState{kind: paletteProblems, width: 72}
+	c.problems.items = c.problems.items[:0]
 	seen := make(map[string]bool, len(c.tabs))
 	for _, t := range c.tabs {
 		if seen[t.doc.Path] {
@@ -393,17 +797,14 @@ func (c *Core) openProblems() {
 		seen[t.doc.Path] = true
 		for _, d := range c.lsp.diags[t.doc.Path] {
 			label := fmt.Sprintf("%s:%d:%d  %s", filepath.Base(t.doc.Path), d.Line+1, d.Col+1, d.Message)
-			c.palette.all = append(c.palette.all, paletteItem{
+			c.problems.items = append(c.problems.items, paletteItem{
 				label: label, path: t.doc.Path, line: d.Line + 1, col: 1,
 				detail: severityName(d.Severity),
 			})
 		}
 	}
-	c.palette.items = append(c.palette.items, c.palette.all...)
-	if len(c.palette.items) == 0 {
-		c.palette.kind = 0
-		c.info("no problems")
-	}
+	c.problems.selected = min(max(c.problems.selected, 0), max(len(c.problems.items)-1, 0))
+	c.problems.top = min(c.problems.top, max(len(c.problems.items)-1, 0))
 }
 
 func severityName(severity int) string {
@@ -678,6 +1079,56 @@ func (c *Core) renderHover(g *ui.Grid) ui.Cursor {
 	return ui.Cursor{Shape: ui.CursorHidden}
 }
 
+// renderSignature draws the call signature below (or above) the cursor line,
+// highlighting the active parameter.
+func (c *Core) renderSignature(g *ui.Grid) ui.Cursor {
+	st := &c.lsp.signature
+	if !st.active || len(st.signatures) == 0 {
+		return ui.Cursor{Shape: ui.CursorHidden}
+	}
+	sig := st.signatures[min(max(st.selected, 0), len(st.signatures)-1)]
+	param := ""
+	if st.param >= 0 && st.param < len(sig.Parameters) {
+		param = sig.Parameters[st.param]
+	}
+	width := ui.TextWidth(sig.Label) + 4
+	if len(st.signatures) > 1 {
+		width += 6
+	}
+	width = min(max(width, 20), max(c.w-4, 20))
+	s := c.text()
+	line := edit.LineOf(s, st.offset)
+	col := c.displayCol(s, st.offset)
+	ox, oy, _, areaHeight := c.editorArea()
+	x := ox + c.editorX() + c.gutterWidth(s) + col - c.left
+	y := oy + c.tabRows() + line - c.top + 1
+	if y >= oy+areaHeight-1 {
+		y = oy + c.tabRows() + line - c.top - 1
+	}
+	y = min(max(y, oy+c.tabRows()), oy+areaHeight-1)
+	x = min(max(x, ox), max(c.w-width, 0))
+	th := &c.theme
+	g.Fill(x, y, width, 1, ' ', th.Status)
+	if idx := strings.Index(sig.Label, param); param != "" && idx >= 0 {
+		cx := g.Text(x+1, y, x+width-1, sig.Label[:idx], th.Status)
+		cx = g.Text(cx, y, x+width-1, param, th.ModeSel)
+		g.Text(cx, y, x+width-1, sig.Label[idx+len(param):], th.Status)
+	} else {
+		g.Text(x+1, y, x+width-1, sig.Label, th.Status)
+	}
+	if len(st.signatures) > 1 {
+		c.num = c.num[:0]
+		c.num = strconv.AppendInt(c.num, int64(st.selected+1), 10)
+		c.num = append(c.num, '/')
+		c.num = strconv.AppendInt(c.num, int64(len(st.signatures)), 10)
+		start := x + width - 1 - len(c.num)
+		for i, b := range c.num {
+			g.Set(start+i, y, rune(b), th.StatusDim)
+		}
+	}
+	return ui.Cursor{Shape: ui.CursorHidden}
+}
+
 // completionMouse selects and accepts an item clicked in the popup.
 func (c *Core) completionMouse(m Mouse) bool {
 	st := &c.lsp.completion
@@ -755,11 +1206,25 @@ func (c *Core) lspCommand(arg string) {
 		}
 		return
 	}
+	if f[0] == "hints" {
+		if !c.cfg.InlayHints {
+			c.info("inlay hints are off: :set inlayhints")
+			return
+		}
+		c.requestInlayHints()
+		c.info("inlay hints: refreshing")
+		return
+	}
+	if f[0] == "tokens" || f[0] == "semantic" {
+		c.requestSemanticTokens()
+		c.info("semantic tokens: refreshing")
+		return
+	}
 	if f[0] == "restart" {
 		c.fail("restart the session to restart language servers")
 		return
 	}
-	c.fail("usage: :lsp [status]")
+	c.fail("usage: :lsp status|hints|tokens")
 }
 
 // lspDiagnosticsText is a one-line summary for the status bar.

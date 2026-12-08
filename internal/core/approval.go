@@ -7,6 +7,10 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
 )
 
+// ApprovalMethodACPTool marks one ACP session/request_permission decision. The
+// approval window can switch such an agent to a new mode while allowing it.
+const ApprovalMethodACPTool = "acp.tool"
+
 // ApprovalInfo is one policy decision an agent is waiting for.
 type ApprovalInfo struct {
 	ID     string
@@ -24,9 +28,10 @@ type approvalState struct {
 }
 
 type approvalDecision struct {
-	id    string
-	allow bool
-	set   bool
+	id          string
+	allow       bool
+	permissions string // ACP mode to switch to after allowing, if any
+	set         bool
 }
 
 // SetApprovals replaces the list of queued decisions. The caller builds it
@@ -75,10 +80,11 @@ func (c *Core) SetAgentStatus(running, waiting int) {
 func (c *Core) Approvals() []ApprovalInfo { return c.approval.list }
 
 // TakeApprovalDecision returns and clears the answer the user just gave.
-func (c *Core) TakeApprovalDecision() (id string, allow bool, ok bool) {
+// permissions is non-empty when an ACP request was allowed with a mode switch.
+func (c *Core) TakeApprovalDecision() (id string, allow bool, permissions string, ok bool) {
 	d := c.approvalDecision
 	c.approvalDecision = approvalDecision{}
-	return d.id, d.allow, d.set
+	return d.id, d.allow, d.permissions, d.set
 }
 
 // approvalKey handles keys while the approvals window is open. It consumes
@@ -109,16 +115,30 @@ func (c *Core) approvalKey(k string) bool {
 		c.decideApproval(true)
 	case "n", "N", "т", "Т", "<Esc>":
 		c.decideApproval(false)
+	case "a", "A", "ф", "Ф":
+		c.decideApprovalMode(true, "auto")
+	case "s", "S", "ы", "Ы":
+		c.decideApprovalMode(true, "semi")
 	}
 	return true
 }
 
 func (c *Core) decideApproval(allow bool) {
+	c.decideApprovalMode(allow, "")
+}
+
+// decideApprovalMode answers one request and asks the server to switch an ACP
+// agent to permissions before it continues. The keys do nothing for a non-ACP
+// policy request, so the modal stays open.
+func (c *Core) decideApprovalMode(allow bool, permissions string) {
 	if len(c.approval.list) == 0 {
 		return
 	}
 	a := c.approval.list[c.approval.selected]
-	c.approvalDecision = approvalDecision{id: a.ID, allow: allow, set: true}
+	if permissions != "" && a.Method != ApprovalMethodACPTool {
+		return
+	}
+	c.approvalDecision = approvalDecision{id: a.ID, allow: allow, permissions: permissions, set: true}
 	// The server sends the new queue after resolving this entry; hiding the
 	// row immediately makes the answer visible even before that round trip.
 	c.approval.list = append(c.approval.list[:c.approval.selected], c.approval.list[c.approval.selected+1:]...)
@@ -129,12 +149,24 @@ func (c *Core) decideApproval(allow bool) {
 	c.approval.active = len(c.approval.list) > 0
 }
 
+const (
+	approvalFooter    = " y allow · n deny · j/k select · Ctrl-q d detach"
+	approvalFooterACP = " y allow · n deny · a auto · s semi · j/k select · Ctrl-q d detach"
+)
+
 // renderApprovals draws a centered modal over the current screen.
 func (c *Core) renderApprovals(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 	if !c.approval.active {
 		return cur
 	}
+	footer := approvalFooter
+	if len(c.approval.list) > 0 && c.approval.list[c.approval.selected].Method == ApprovalMethodACPTool {
+		footer = approvalFooterACP
+	}
 	width := 20
+	if w := ui.TextWidth(footer) + 2; w > width {
+		width = w
+	}
 	for _, line := range c.approval.lines {
 		if w := ui.TextWidth(line) + 4; w > width {
 			width = w
@@ -156,6 +188,6 @@ func (c *Core) renderApprovals(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 		g.Text(x+1, y+1+i, x+width-1, prefix, st)
 		g.Text(x+3, y+1+i, x+width-1, c.approval.lines[i], st)
 	}
-	g.Text(x+1, y+height-2, x+width-1, " y allow · n deny · j/k select · Ctrl-q d detach", c.theme.StatusDim)
+	g.Text(x+1, y+height-2, x+width-1, footer, c.theme.StatusDim)
 	return ui.Cursor{Shape: ui.CursorHidden}
 }

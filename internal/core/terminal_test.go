@@ -205,7 +205,7 @@ func TestTerminalWheelGoesToAppWithMouseMode(t *testing.T) {
 		t.Fatalf("wheel scrolled ezh history while the app handles the mouse: %d", top)
 	}
 	ev, ok := c.TakeTerminalMouse()
-	if !ok || ev.ID != "agent-1" || !ev.Up || !ev.SGR || ev.X != 0 || ev.Y != 2 {
+	if !ok || ev.ID != "agent-1" || !ev.Wheel || ev.Button != 64 || !ev.SGR || ev.X != 0 || ev.Y != 2 {
 		t.Fatalf("forwarded wheel = %+v, ok=%v", ev, ok)
 	}
 
@@ -213,8 +213,173 @@ func TestTerminalWheelGoesToAppWithMouseMode(t *testing.T) {
 	c.ToggleTerminalFull()
 	c.Mouse(Mouse{X: 11, Y: 2, Action: WheelDown})
 	ev, ok = c.TakeTerminalMouse()
-	if !ok || ev.Up || ev.X != 11 || ev.Y != 2 {
+	if !ok || !ev.Wheel || ev.Button != 65 || ev.X != 11 || ev.Y != 2 {
 		t.Fatalf("forwarded full-screen wheel = %+v, ok=%v", ev, ok)
+	}
+}
+
+func TestTerminalClicksGoToAppWithMouseMode(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	frame := markedTerminalFrame('A')
+	frame.Mouse = true
+	frame.MouseSGR = true
+	frame.MouseMotion = true
+	c.ShowTerminal("agent-1", "kimi", frame)
+
+	// A click inside the panel is forwarded to the app, not to the editor.
+	c.Mouse(Mouse{X: 23, Y: 1, Action: Press})
+	ev, ok := c.TakeTerminalMouse()
+	if !ok || ev.Button != 0 || ev.Release || ev.Motion || ev.Wheel || ev.X != 3 || ev.Y != 1 {
+		t.Fatalf("forwarded press = %+v, ok=%v", ev, ok)
+	}
+	c.Mouse(Mouse{X: 25, Y: 3, Action: Drag})
+	ev, ok = c.TakeTerminalMouse()
+	if !ok || !ev.Motion || ev.Button != 0 || ev.X != 5 || ev.Y != 3 {
+		t.Fatalf("forwarded drag = %+v, ok=%v", ev, ok)
+	}
+	c.Mouse(Mouse{X: 25, Y: 3, Action: Release})
+	ev, ok = c.TakeTerminalMouse()
+	if !ok || !ev.Release || ev.X != 5 || ev.Y != 3 {
+		t.Fatalf("forwarded release = %+v, ok=%v", ev, ok)
+	}
+
+	// Without motion tracking the drag is not forwarded.
+	frame.MouseMotion = false
+	c.ShowTerminal("agent-1", "kimi", frame)
+	c.Mouse(Mouse{X: 23, Y: 1, Action: Drag})
+	if _, ok := c.TakeTerminalMouse(); ok {
+		t.Fatal("a drag was forwarded without motion tracking")
+	}
+
+	// With mouse reporting off nothing is forwarded.
+	frame.Mouse = false
+	c.ShowTerminal("agent-1", "kimi", frame)
+	c.Mouse(Mouse{X: 23, Y: 1, Action: Press})
+	if _, ok := c.TakeTerminalMouse(); ok {
+		t.Fatal("a press was forwarded without mouse reporting")
+	}
+}
+
+func TestTerminalCloseButtonRequestsAgentClose(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "kimi", markedTerminalFrame('A'))
+
+	// The close button is the last cell of the status bar.
+	x, y, w, h := c.terminalRect(0)
+	c.Mouse(Mouse{X: x + w - 1, Y: y + h - 1, Action: Press})
+	req, ok := c.TakeAgentRequest()
+	if !ok || req.Action != AgentClose || req.ID != "agent-1" {
+		t.Fatalf("close button did not request AgentClose: %+v, ok=%v", req, ok)
+	}
+}
+
+func TestTerminalCtrlRightClickHidesTile(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "one", markedTerminalFrame('A'))
+	c.ShowTerminal("agent-2", "two", markedTerminalFrame('B'))
+	c.TerminalKey("<F10>") // editor focus, both panels stay visible
+	c.TakeTerminalLayoutChange()
+
+	// Ctrl+right-click on the second tile hides only that tile; the agent
+	// keeps running, so no AgentClose request is made.
+	x, y, _, _ := c.terminalRect(1)
+	c.Mouse(Mouse{X: x + 2, Y: y + 1, Action: Context, Ctrl: true})
+	if sizes := c.TerminalSizes(); len(sizes) != 1 || sizes[0].ID != "agent-1" {
+		t.Fatalf("panels after ctrl+right-click = %#v", sizes)
+	}
+	if _, ok := c.TakeAgentRequest(); ok {
+		t.Fatal("hiding a tile must not stop the agent")
+	}
+}
+
+func TestTerminalCtrlQXClosesFocusedAgent(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "kimi", markedTerminalFrame('A'))
+	if !c.TerminalKey("<C-q>") || !c.TerminalKey("x") {
+		t.Fatal("Ctrl-q x was not handled by the terminal panel")
+	}
+	req, ok := c.TakeAgentRequest()
+	if !ok || req.Action != AgentClose || req.ID != "agent-1" {
+		t.Fatalf("Ctrl-q x did not request AgentClose: %+v, ok=%v", req, ok)
+	}
+}
+
+func TestTerminalHideMovesPanelToCollapsed(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "kimi", markedTerminalFrame('A'))
+	if len(c.collapsed) != 0 {
+		t.Fatal("a visible panel is already collapsed")
+	}
+	c.TerminalKey("<C-q>")
+	c.TerminalKey("a")
+	if _, active := c.ActiveTerminal(); active {
+		t.Fatal("the editor did not regain focus after hide")
+	}
+	if len(c.collapsed) != 1 || c.collapsed[0].id != "agent-1" || c.collapsed[0].title != "kimi" {
+		t.Fatalf("collapsed = %#v", c.collapsed)
+	}
+	// Reopening removes the panel from the collapsed bar.
+	c.ShowTerminal("agent-1", "kimi", markedTerminalFrame('A'))
+	if len(c.collapsed) != 0 {
+		t.Fatalf("collapsed after show = %#v", c.collapsed)
+	}
+}
+
+func TestTerminalExitRemovesCollapsedPanel(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "kimi", markedTerminalFrame('A'))
+	c.TerminalKey("<C-q>")
+	c.TerminalKey("a")
+	if len(c.collapsed) != 1 {
+		t.Fatalf("collapsed = %#v", c.collapsed)
+	}
+	c.TerminalExited("agent-1", 0)
+	if len(c.collapsed) != 0 {
+		t.Fatalf("collapsed after exit = %#v", c.collapsed)
+	}
+}
+
+func TestCloseTerminalRemovesCollapsedPanel(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "kimi", markedTerminalFrame('A'))
+	c.TerminalKey("<C-q>")
+	c.TerminalKey("a")
+	if len(c.collapsed) != 1 {
+		t.Fatalf("collapsed = %#v", c.collapsed)
+	}
+	c.CloseTerminal("agent-1")
+	if len(c.collapsed) != 0 {
+		t.Fatalf("collapsed after CloseTerminal = %#v", c.collapsed)
+	}
+}
+
+func TestTerminalCollapsedChipClickReopens(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "kimi", markedTerminalFrame('A'))
+	c.TerminalKey("<C-q>")
+	c.TerminalKey("a")
+	var g ui.Grid
+	c.Render(&g)
+	if len(c.collapsedHits) != 1 {
+		t.Fatalf("collapsed hits = %#v", c.collapsedHits)
+	}
+	hit := c.collapsedHits[0]
+	c.Mouse(Mouse{X: hit.start, Y: c.h - 2, Action: Press})
+	req, ok := c.TakeAgentRequest()
+	if !ok || req.Action != AgentShow || req.ID != "agent-1" {
+		t.Fatalf("chip click did not request AgentShow: %+v, ok=%v", req, ok)
+	}
+}
+
+func TestCollapsedPanelRenderDoesNotAllocate(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "kimi", markedTerminalFrame('A'))
+	c.TerminalKey("<C-q>")
+	c.TerminalKey("a")
+	var g ui.Grid
+	c.Render(&g) // warm up the reused hit slice
+	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
+		t.Fatalf("Render with a collapsed panel allocated %.2f times per frame", n)
 	}
 }
 

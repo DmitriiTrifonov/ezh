@@ -15,11 +15,16 @@ func TestChatWindowSendsPrompts(t *testing.T) {
 	}
 	var g ui.Grid
 	c.Render(&g)
-	if got := g.At(0, 0).Ch; got != 'k' {
-		t.Fatalf("chat title = %q", got)
+	index := c.terminalIndex("kimi-acp-1")
+	if index < 0 {
+		t.Fatal("chat tile is not open")
 	}
-	if got := g.At(0, 1).Ch; got != 'a' {
-		t.Fatalf("transcript = %q", got)
+	x, y, _, h := c.terminalRect(index)
+	if got := g.At(x, y+h-1).Ch; got != 'k' {
+		t.Fatalf("chat title = %q", got) // "kimi acp · ready"
+	}
+	if got := g.At(x, y).Ch; got != 'a' {
+		t.Fatalf("transcript = %q", got) // "agent: ready"
 	}
 
 	keys(c, "hello world<CR>")
@@ -78,6 +83,32 @@ func TestChatStreamsUpdates(t *testing.T) {
 	}
 }
 
+func TestChatTileCommandAndCollapsedChip(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", []string{"hello"}, false, "ready")
+	c.FocusEditor()
+	keys(c, ":tile chat<CR>")
+	if !c.chatFocused() {
+		t.Fatal(":tile chat did not focus the chat tile")
+	}
+	c.Key("<Esc>")
+	if c.ChatActive() || c.terminalIndex("acp-1") >= 0 {
+		t.Fatal("Esc did not collapse the chat tile")
+	}
+	// The collapsed chip asks the server to reopen the ACP chat.
+	var g ui.Grid
+	c.Render(&g)
+	if len(c.collapsedHits) != 1 || c.collapsedHits[0].id != "acp-1" {
+		t.Fatalf("collapsed hits = %#v", c.collapsedHits)
+	}
+	hit := c.collapsedHits[0]
+	c.Mouse(Mouse{X: hit.start, Y: c.h - 2, Action: Press})
+	req, ok := c.TakeAgentRequest()
+	if !ok || req.Action != AgentShow || req.ID != "acp-1" {
+		t.Fatalf("chip did not request AgentShow: %+v, ok=%v", req, ok)
+	}
+}
+
 func TestChatRenderDoesNotAllocate(t *testing.T) {
 	c, _ := newCore(t, "hello\n")
 	lines := make([]string, 40)
@@ -89,5 +120,61 @@ func TestChatRenderDoesNotAllocate(t *testing.T) {
 	c.Render(&g)
 	if n := testing.AllocsPerRun(20, func() { c.Render(&g) }); n != 0 {
 		t.Errorf("%v allocations per chat frame", n)
+	}
+}
+
+func TestChatCloseActionsStopAgentWithoutCollapsedChip(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", []string{"hello"}, false, "ready")
+
+	// Ctrl-q x requests AgentClose instead of collapsing into the status bar.
+	if !c.TerminalKey("<C-q>") || !c.TerminalKey("x") {
+		t.Fatal("Ctrl-q x was not handled by the chat tile")
+	}
+	req, ok := c.TakeAgentRequest()
+	if !ok || req.Action != AgentClose || req.ID != "acp-1" {
+		t.Fatalf("Ctrl-q x did not request AgentClose: %+v, ok=%v", req, ok)
+	}
+	if len(c.collapsed) != 0 {
+		t.Fatalf("Ctrl-q x left collapsed chip: %#v", c.collapsed)
+	}
+
+	// Clicking the × button also requests AgentClose instead of collapsing.
+	index := c.terminalIndex("acp-1")
+	x, y, w, h := c.terminalRect(index)
+	c.Mouse(Mouse{X: x + w - 1, Y: y + h - 1, Action: Press})
+	req, ok = c.TakeAgentRequest()
+	if !ok || req.Action != AgentClose || req.ID != "acp-1" {
+		t.Fatalf("× click did not request AgentClose: %+v, ok=%v", req, ok)
+	}
+	if len(c.collapsed) != 0 {
+		t.Fatalf("× click left collapsed chip: %#v", c.collapsed)
+	}
+
+	// When the ACP agent has already exited, Ctrl-q x closes the tile directly
+	// without leaving a collapsed chip.
+	c.CloseChat("acp-1", "agent exited")
+	if !c.TerminalKey("<C-q>") || !c.TerminalKey("x") {
+		t.Fatal("Ctrl-q x was not handled on an exited chat tile")
+	}
+	if c.terminalIndex("acp-1") >= 0 || c.ChatActive() || len(c.collapsed) != 0 {
+		t.Fatalf("exited chat tile did not close cleanly: active=%v collapsed=%#v", c.ChatActive(), c.collapsed)
+	}
+	if _, ok := c.TakeAgentRequest(); ok {
+		t.Fatal("closing an already-exited chat tile should not request AgentClose")
+	}
+}
+
+func TestChatExitRemovesCollapsedChip(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", []string{"hello"}, false, "ready")
+	c.TerminalKey("<C-q>")
+	c.TerminalKey("a")
+	if len(c.collapsed) != 1 {
+		t.Fatalf("collapsed = %#v", c.collapsed)
+	}
+	c.CloseChat("acp-1", "agent exited")
+	if len(c.collapsed) != 0 {
+		t.Fatalf("collapsed after chat exit = %#v", c.collapsed)
 	}
 }

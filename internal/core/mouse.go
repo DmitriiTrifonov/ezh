@@ -19,12 +19,14 @@ const (
 	WheelUp
 	WheelDown
 	Context
+	Middle
 )
 
 // Mouse is a mouse event in screen cells.
 type Mouse struct {
 	X, Y   int
 	Action MouseAction
+	Ctrl   bool // Ctrl was held during the event
 }
 
 const (
@@ -62,6 +64,9 @@ func (c *Core) Mouse(m Mouse) {
 	if c.paletteMouse(m) {
 		return
 	}
+	if c.toolStripMouse(m) {
+		return
+	}
 	if c.terminalMouse(m) {
 		return
 	}
@@ -70,6 +75,16 @@ func (c *Core) Mouse(m Mouse) {
 		return
 	}
 	local := Mouse{X: m.X - originX, Y: m.Y - originY, Action: m.Action}
+	if m.Action == Press && local.Y == height-2 {
+		// The bottom row is the status bar: clicking a collapsed panel reopens it.
+		cx := local.X - c.editorX()
+		for _, h := range c.collapsedHits {
+			if cx >= h.start && cx < h.end {
+				c.reopenCollapsed(h.id)
+				return
+			}
+		}
+	}
 	if m.Action == Context {
 		local.Action = Press
 		c.editorMouse(local)
@@ -82,20 +97,17 @@ func (c *Core) Mouse(m Mouse) {
 }
 
 func (c *Core) editorMouse(m Mouse) {
+	if m.Action == Middle {
+		if index, ok := c.tabAt(m.X-c.editorX(), m.Y); ok {
+			c.closeTabIndex(index, false)
+		}
+		return
+	}
 	if m.Action == Press {
 		c.FocusEditor()
 	}
 	if c.splitMouse(m) {
 		return
-	}
-	if c.debugMouse(m) {
-		return
-	}
-	if c.projectMouse(m) {
-		return
-	}
-	if m.Action == Press {
-		c.project.focused = false
 	}
 	switch m.Action {
 	case WheelUp, WheelDown:
@@ -114,6 +126,10 @@ func (c *Core) editorMouse(m Mouse) {
 		c.inCmd = false
 	}
 	if m.Action == Press {
+		if index, ok := c.tabCloseAt(m.X-c.editorX(), m.Y); ok {
+			c.closeTabIndex(index, false)
+			return
+		}
 		if index, ok := c.tabAt(m.X-c.editorX(), m.Y); ok {
 			c.switchTab(index)
 			return
@@ -201,7 +217,17 @@ func (c *Core) hit(x, y int) (int, bool) {
 	}
 	target := c.left + x - gw
 	col := 0
+	hints := c.lineHints(start, len(c.line))
+	hi := 0
 	for i := 0; i < len(c.line); {
+		for hi < len(hints) && hints[hi].Offset == start+i {
+			w := hintWidth(hints[hi])
+			if target < col+w {
+				return start + i, true
+			}
+			col += w
+			hi++
+		}
 		r, n := utf8.DecodeRune(c.line[i:])
 		_, w := ui.Glyph(r, col, c.cfg.TabWidth)
 		if target < col+w {

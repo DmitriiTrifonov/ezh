@@ -17,11 +17,11 @@ const (
 	paletteActions
 	paletteContext
 	paletteLocations
-	paletteProblems
 	paletteCodeActions
 	paletteHelp
 	paletteGitStatus
 	paletteGitBranches
+	paletteAgentChanges
 )
 
 // paletteActionMerge marks a conflicted file in the git status palette.
@@ -44,6 +44,7 @@ type scoredPaletteItem struct {
 
 type paletteState struct {
 	kind     paletteKind
+	title    string
 	query    []rune
 	all      []paletteItem
 	items    []paletteItem
@@ -274,7 +275,7 @@ func (c *Core) paletteActivate() {
 	kind := c.palette.kind
 	c.palette.kind = 0
 	switch kind {
-	case paletteLocations, paletteProblems:
+	case paletteLocations:
 		if item.path == "" {
 			return
 		}
@@ -298,14 +299,19 @@ func (c *Core) paletteActivate() {
 			c.openMerge()
 		}
 		return
+	case paletteAgentChanges:
+		if err := c.openChangesetFile(item.command, item.path); err != nil {
+			c.fail(err.Error())
+		}
+		return
 	case paletteCodeActions:
 		if item.action >= 0 && item.action < len(c.lsp.actions) {
 			c.lsp.generation++
-			c.lsp.req = &LSPRequest{
+			c.queueLSP(LSPRequest{
 				Kind: LSPApplyAction, Path: c.doc.Path, Text: c.text().String(),
 				Version: c.doc.buf.Version(), Offset: c.primary().Head,
 				ActionIndex: item.action, Generation: c.lsp.generation,
-			}
+			})
 			c.info("applying " + c.lsp.actions[item.action].Title)
 		}
 		return
@@ -379,8 +385,6 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 		prompt = ""
 	case paletteLocations:
 		title = " Locations "
-	case paletteProblems:
-		title = " Problems "
 	case paletteCodeActions:
 		title = " Code Actions "
 	case paletteHelp:
@@ -389,6 +393,11 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 		title = " Git Status "
 	case paletteGitBranches:
 		title = " Branches "
+	case paletteAgentChanges:
+		title = " Agent changes "
+	}
+	if c.palette.title != "" {
+		title = c.palette.title
 	}
 	g.Fill(x, y, width, 1, ' ', th.ModeNormal)
 	g.Text(x, y, x+width, title, th.ModeNormal)

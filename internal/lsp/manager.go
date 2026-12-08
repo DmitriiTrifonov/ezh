@@ -277,6 +277,68 @@ func (m *Manager) Hover(ctx context.Context, path, text string, off int) (*Hover
 	return c.Hover(ctx, path, []byte(text), off)
 }
 
+// SignatureHelp asks for the call signature at off.
+func (m *Manager) SignatureHelp(ctx context.Context, path, text string, off int) (*SignatureHelp, error) {
+	c, err := m.client(path)
+	if err != nil {
+		return nil, err
+	}
+	return c.SignatureHelp(ctx, path, []byte(text), off)
+}
+
+// InlayHints asks for inline hints in [start, end).
+func (m *Manager) InlayHints(ctx context.Context, path, text string, start, end int) ([]InlayHint, error) {
+	c, err := m.client(path)
+	if err != nil {
+		return nil, err
+	}
+	return c.InlayHints(ctx, path, []byte(text), start, end)
+}
+
+// DocumentSymbols lists declarations in one file.
+func (m *Manager) DocumentSymbols(ctx context.Context, path string) ([]Symbol, error) {
+	c, err := m.client(path)
+	if err != nil {
+		return nil, err
+	}
+	return c.DocumentSymbols(ctx, path)
+}
+
+// WorkspaceSymbols searches declarations across the workspace.
+func (m *Manager) WorkspaceSymbols(ctx context.Context, path, query string) ([]Symbol, error) {
+	c, err := m.client(path)
+	if err != nil {
+		return nil, err
+	}
+	return c.WorkspaceSymbols(ctx, query)
+}
+
+// Callers prepares the call hierarchy at off and returns incoming or outgoing
+// calls for the first item.
+func (m *Manager) Callers(ctx context.Context, path, text string, off int, outgoing bool) ([]CallItem, error) {
+	c, err := m.client(path)
+	if err != nil {
+		return nil, err
+	}
+	items, err := c.PrepareCall(ctx, path, []byte(text), off)
+	if err != nil || len(items) == 0 {
+		return nil, err
+	}
+	if outgoing {
+		return c.OutgoingCalls(ctx, items[0])
+	}
+	return c.IncomingCalls(ctx, items[0])
+}
+
+// SemanticTokens asks for the file's semantic tokens.
+func (m *Manager) SemanticTokens(ctx context.Context, path string) ([]SemanticToken, error) {
+	c, err := m.client(path)
+	if err != nil {
+		return nil, err
+	}
+	return c.SemanticTokens(ctx, path)
+}
+
 // Definition resolves the symbol at off.
 func (m *Manager) Definition(ctx context.Context, path, text string, off int) ([]Location, error) {
 	c, err := m.client(path)

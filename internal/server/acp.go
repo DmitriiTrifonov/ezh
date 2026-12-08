@@ -13,6 +13,7 @@ import (
 
 	"github.com/DmitriiTrifonov/ezh/internal/acp"
 	"github.com/DmitriiTrifonov/ezh/internal/agent"
+	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
 )
 
@@ -20,14 +21,15 @@ import (
 // kept here, not in the core, so closing and reopening the chat window loses
 // nothing.
 type acpAgent struct {
-	s        *Session
-	id       string
-	title    string
-	command  []string
-	dir      string
-	worktree string
-	cli      *acp.Session
-	log      *os.File
+	s           *Session
+	id          string
+	title       string
+	command     []string
+	dir         string
+	worktree    string
+	permissions string
+	cli         *acp.Session
+	log         *os.File
 
 	mu         sync.Mutex
 	lines      []string
@@ -42,15 +44,56 @@ func (a *acpAgent) info() agent.Info {
 	defer a.mu.Unlock()
 	return agent.Info{
 		ID: a.id, Kind: "acp", Command: append([]string(nil), a.command...),
-		Dir: a.dir, Worktree: a.worktree, PID: a.cli.PID(),
-		Running: !a.closed, ExitCode: a.exitCode,
+		Dir: a.dir, Worktree: a.worktree, Permissions: a.permissions,
+		PID: a.cli.PID(), Running: !a.closed, ExitCode: a.exitCode,
 	}
 }
 
+// permissionMode is safe to call from the ACP permission goroutine while the
+// user switches modes.
+func (a *acpAgent) permissionMode() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.permissions
+}
+
+// setACPPermissions switches a running ACP conversation to a new mode. The
+// next permission request uses it; a request already in the approval queue is
+// left for the human to answer.
+func (s *Session) setACPPermissions(id, permissions string) error {
+	a := s.acpAgent(id)
+	if a == nil {
+		return fmt.Errorf("unknown ACP agent %s", id)
+	}
+	mode, err := config.ParseACPPermissions(permissions)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return fmt.Errorf("ACP agent %s has exited", id)
+	}
+	a.permissions = mode
+	a.mu.Unlock()
+	a.line("permissions: " + mode)
+	s.journal.Append(agent.Entry{Agent: id, Method: "acp.permissions", Detail: mode, Result: "ok"})
+	return nil
+}
+
 // startACPAgent spawns an ACP agent, creates its session and opens the chat.
-func (s *Session) startACPAgent(command []string, worktree string) (agent.Info, error) {
+// permissions is "ask", "semi" or "auto"; empty uses [agents.acp].
+func (s *Session) startACPAgent(command []string, worktree, permissions string) (agent.Info, error) {
+	command = agent.Resolve(command, true)
 	if len(command) == 0 {
 		return agent.Info{}, errors.New("empty ACP agent command")
+	}
+	if permissions == "" {
+		permissions = s.opts.Agents.ACP.Permissions
+	}
+	permissions, err := config.ParseACPPermissions(permissions)
+	if err != nil {
+		return agent.Info{}, err
 	}
 	dir := s.dir
 	if worktree != "" {
@@ -71,7 +114,7 @@ func (s *Session) startACPAgent(command []string, worktree string) (agent.Info, 
 	}
 	a := &acpAgent{
 		s: s, id: id, command: append([]string(nil), command...), dir: dir, worktree: worktree,
-		log: logFile,
+		permissions: permissions, log: logFile,
 	}
 	title := strings.Join(command, " ") + " [" + id + "]"
 	if worktree != "" {
@@ -113,7 +156,7 @@ func (s *Session) startACPAgent(command []string, worktree string) (agent.Info, 
 		_ = cli.Close()
 		hint := ""
 		if acp.IsAuthRequired(err) {
-			hint = " (authenticate the agent outside ezh first)"
+			hint = acpAuthHint(command)
 		}
 		return agent.Info{}, fmt.Errorf("ACP agent %s: %w%s", command[0], err, hint)
 	}
@@ -126,11 +169,24 @@ func (s *Session) startACPAgent(command []string, worktree string) (agent.Info, 
 	if worktree != "" {
 		a.lines = append(a.lines, "worktree: "+dir+" (branch "+worktree+")")
 	}
+	if a.permissions != config.ACPAsk {
+		a.lines = append(a.lines, "permissions: "+a.permissions)
+	}
 	a.mu.Unlock()
 	s.journal.Append(agent.Entry{Agent: id, Method: "acp.session", Detail: strings.Join(command, " "), Result: "ok"})
 	s.showChat(a)
 	s.syncAgentStatus()
 	return a.info(), nil
+}
+
+// acpAuthHint names the command that refreshes cached credentials for a known
+// CLI. Antigravity keeps its ACP sign-in separate from the interactive TUI,
+// and `agy acp --login` is its terminal flow.
+func acpAuthHint(command []string) string {
+	if len(command) > 0 && filepath.Base(command[0]) == "agy" {
+		return " (run `agy acp --login` or sign in with `agy` first)"
+	}
+	return " (authenticate the agent outside ezh first)"
 }
 
 func (s *Session) nextACPID(command string) string {
@@ -201,7 +257,14 @@ func (s *Session) closeACPAgent(id string) error {
 		return fmt.Errorf("unknown agent %s", id)
 	}
 	s.removeACP(id)
-	return a.cli.Close()
+	err := a.cli.Close()
+	s.invalidateClients()
+	s.run(func(c *core.Core) {
+		c.CloseTerminal(id)
+	})
+	s.resizeAgents()
+	s.syncAgentStatus()
+	return err
 }
 
 func (s *Session) closeAllACP() {
@@ -381,22 +444,58 @@ func (a *acpAgent) permission(p acp.PermissionRequest) acp.PermissionOutcome {
 	if title == "" {
 		title = "tool call"
 	}
-	allow, answered := a.s.askApprovalFor(a.s.ctx, a.id, "acp.tool", title)
+	if option, ok := autoPermissionOption(a.permissionMode(), a.s.opts.Agents.ACP, p); ok {
+		a.line("auto-approved: " + title)
+		a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.tool", Detail: title, Result: "auto-approved"})
+		return acp.PermissionOutcome{Outcome: "selected", OptionID: option}
+	}
+	allow, answered := a.s.askApprovalFor(a.s.ctx, a.id, core.ApprovalMethodACPTool, title)
 	if !answered {
 		return acp.PermissionOutcome{Outcome: "cancelled"}
 	}
 	want := "reject"
+	result := "rejected"
 	if allow {
 		want = "allow"
+		result = "allowed"
 	}
-	option := pickPermission(p.Options, want)
+	option := pickPermission(p.Options, want, false)
 	if option == "" {
 		return acp.PermissionOutcome{Outcome: "cancelled"}
 	}
+	a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.tool", Detail: title, Result: result})
 	return acp.PermissionOutcome{Outcome: "selected", OptionID: option}
 }
 
-func pickPermission(options []acp.PermissionOption, kind string) string {
+// autoPermissionOption answers a request without the approvals window when the
+// mode allows it. Auto mode prefers allow_always so the agent stops asking;
+// semi mode takes allow_once and keeps every decision with ezh.
+func autoPermissionOption(mode string, cfg config.ACPAgents, p acp.PermissionRequest) (string, bool) {
+	switch mode {
+	case config.ACPAuto:
+		option := pickPermission(p.Options, "allow", true)
+		return option, option != ""
+	case config.ACPSemi:
+		if !cfg.AutoApproves(p.ToolCall.Kind) {
+			return "", false
+		}
+		option := pickPermission(p.Options, "allow", false)
+		return option, option != ""
+	}
+	return "", false
+}
+
+// pickPermission returns the option for a decision. preferAlways makes an
+// allow_always option win over allow_once; otherwise the agent's option order
+// decides, as before.
+func pickPermission(options []acp.PermissionOption, kind string, preferAlways bool) string {
+	if preferAlways {
+		for _, o := range options {
+			if o.Kind == kind+"_always" {
+				return o.OptionID
+			}
+		}
+	}
 	for _, o := range options {
 		if o.Kind == kind+"_once" || o.Kind == kind+"_always" {
 			return o.OptionID

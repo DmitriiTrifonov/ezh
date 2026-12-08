@@ -27,16 +27,17 @@ type Options struct {
 
 // Info describes an agent for the Core API.
 type Info struct {
-	ID       string   `json:"id"`
-	Kind     string   `json:"kind"` // "pty" or "acp"
-	Command  []string `json:"command"`
-	Dir      string   `json:"dir,omitempty"`
-	Worktree string   `json:"worktree,omitempty"`
-	PID      int      `json:"pid"`
-	Running  bool     `json:"running"`
-	ExitCode int      `json:"exit_code"`
-	Error    string   `json:"error,omitempty"`
-	Log      string   `json:"log"`
+	ID          string   `json:"id"`
+	Kind        string   `json:"kind"` // "pty" or "acp"
+	Command     []string `json:"command"`
+	Dir         string   `json:"dir,omitempty"`
+	Worktree    string   `json:"worktree,omitempty"`
+	Permissions string   `json:"permissions,omitempty"` // ACP: ask, semi or auto
+	PID         int      `json:"pid"`
+	Running     bool     `json:"running"`
+	ExitCode    int      `json:"exit_code"`
+	Error       string   `json:"error,omitempty"`
+	Log         string   `json:"log"`
 }
 
 type record struct {

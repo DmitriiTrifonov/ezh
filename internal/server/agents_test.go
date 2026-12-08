@@ -212,8 +212,8 @@ func TestAgentFullScreenResizesPTY(t *testing.T) {
 	waitForFrame(t, frames, "agent-ready")
 	id := started.Agent.ID
 
-	// Tiled at the right edge: a third of the width and one row for the status.
-	waitForAgentSize(t, sess, id, 33, 19)
+	// Tiled at the right edge: a third of the area beside the 4-cell tool strip.
+	waitForAgentSize(t, sess, id, 32, 19)
 
 	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<F10>"})
 	waitForFrame(t, frames, "NORMAL")
@@ -222,7 +222,7 @@ func TestAgentFullScreenResizesPTY(t *testing.T) {
 
 	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<C-q>"})
 	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "f"})
-	waitForAgentSize(t, sess, id, 33, 19)
+	waitForAgentSize(t, sess, id, 32, 19)
 
 	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<F10>"})
 	waitForFrame(t, frames, "NORMAL")

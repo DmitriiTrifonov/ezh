@@ -96,7 +96,6 @@ func (c *Core) openChangesetFile(agentName, path string) error {
 	if err != nil {
 		return err
 	}
-	c.chat.active = false
 	c.review = reviewState{
 		kind:    reviewChangeset,
 		agent:   agentName,

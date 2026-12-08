@@ -7,43 +7,85 @@ import (
 	"sync"
 )
 
-type treeDocument interface {
-	Update(text []byte) error
-	Line(row int, line []byte) []Span
+// Document owns the highlighting state of one buffer. Spans are produced by
+// the background parser and installed with Apply (or synchronously by Update
+// for tests); Line only reads immutable spans.
+type Document struct {
+	path    string
+	lang    *Lang
+	tree    bool
+	async   asyncParser
+	version uint64
+	pending uint64
+	lines   [][]Span
+	cache   []highlightedLine
+}
+
+// asyncParser is the tree-sitter parser a session worker drives in the
+// background. The core never touches it.
+type asyncParser interface {
+	Rebuild(text []byte) ([][]Span, error)
 	Close()
 }
 
-// Document owns the highlighting state of one buffer. Parsing happens in
-// Update, never in Line, so rendering only reads immutable spans.
-type Document struct {
-	lang    *Lang
-	tree    treeDocument
-	version uint64
+type highlightedLine struct {
+	text  string
+	spans []Span
 }
 
 // NewDocument creates a highlighter for path. A missing or invalid dynamic
-// grammar leaves the regular-expression backend active.
+// grammar leaves the regular-expression backend active. The initial parse is
+// synchronous; later versions are parsed in the background by the session.
 func NewDocument(path string, version uint64, text []byte) *Document {
-	d := &Document{lang: ForPath(path), version: version}
-	if grammar := GrammarForPath(path); grammar != "" {
-		d.tree = openTreeDocument(grammar, text)
+	d := &Document{path: path, lang: ForPath(path), version: version}
+	if parser, lines, ok := newAsyncParser(path, text); ok {
+		d.tree = true
+		d.async = parser
+		d.lines = lines
+		d.cache = make([]highlightedLine, len(lines))
 	}
 	return d
 }
 
-// Update reparses text when the buffer version changed.
+// Update reparses text synchronously when the version changed.
 func (d *Document) Update(version uint64, text []byte) {
 	if d == nil || d.version == version {
 		return
 	}
-	d.version = version
-	if d.tree != nil {
-		if err := d.tree.Update(text); err == nil {
-			return
-		}
-		d.tree.Close()
-		d.tree = nil
+	if !d.tree {
+		d.version = version
+		return
 	}
+	lines, ok := Parse(d.path, text)
+	if !ok {
+		return
+	}
+	d.version = version
+	d.pending = 0
+	d.lines = lines
+	d.cache = make([]highlightedLine, len(lines))
+}
+
+// RequestUpdate marks that version needs a background parse. It reports
+// whether the session should queue a SyntaxRequest for the document.
+func (d *Document) RequestUpdate(version uint64) bool {
+	if d == nil || !d.tree || version == d.version || version == d.pending {
+		return false
+	}
+	d.pending = version
+	return true
+}
+
+// Apply installs spans produced in the background for version. A response for
+// a version that is no longer pending is dropped.
+func (d *Document) Apply(version uint64, lines [][]Span) {
+	if d == nil || !d.tree || version != d.pending {
+		return
+	}
+	d.version = version
+	d.pending = 0
+	d.lines = lines
+	d.cache = make([]highlightedLine, len(lines))
 }
 
 // Line returns highlighted byte ranges of row. The returned slice is immutable.
@@ -51,20 +93,41 @@ func (d *Document) Line(row int, line []byte) []Span {
 	if d == nil {
 		return nil
 	}
-	if d.tree != nil {
-		return d.tree.Line(row, line)
+	if !d.tree {
+		return d.lang.Line(line)
 	}
-	return d.lang.Line(line)
+	if row < 0 || row >= len(d.lines) {
+		return nil
+	}
+	cached := &d.cache[row]
+	if cached.text == string(line) { // no allocation for the comparison
+		return cached.spans
+	}
+	cached.text = string(line)
+	cached.spans = d.lines[row]
+	return cached.spans
 }
 
 // UsingTreeSitter reports whether the document has a working syntax tree.
-func (d *Document) UsingTreeSitter() bool { return d != nil && d.tree != nil }
+func (d *Document) UsingTreeSitter() bool { return d != nil && d.tree }
 
-// Close releases parser resources. Loaded grammars remain shared by documents.
+// Rebuild parses text incrementally with the document's own parser. It runs on
+// the session's syntax worker, never on the core goroutine.
+func (d *Document) Rebuild(text []byte) ([][]Span, bool) {
+	if d == nil || d.async == nil {
+		return nil, false
+	}
+	lines, err := d.async.Rebuild(text)
+	if err != nil {
+		return nil, false
+	}
+	return lines, true
+}
+
+// Close releases highlighting resources.
 func (d *Document) Close() {
-	if d != nil && d.tree != nil {
-		d.tree.Close()
-		d.tree = nil
+	if d != nil && d.async != nil {
+		d.async.Close()
 	}
 }
 

@@ -4,17 +4,98 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/term"
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
+)
+
+// panelKind is what a tile shows: a PTY screen or an IDE component.
+type panelKind uint8
+
+const (
+	panelTerminal panelKind = iota
+	panelProject
+	panelDebug
+	panelGit
+	panelChat
+	panelProblems
+	panelCommit
+	panelKindCount
 )
 
 type terminalState struct {
 	id        string
 	title     string
 	status    string
+	kind      panelKind
+	side      string
 	frame     term.Frame
 	scrolled  bool
 	scrollTop int
+}
+
+const (
+	dockLeft = iota
+	dockRight
+	dockTop
+	dockBottom
+)
+
+func dockIndex(side string) int {
+	switch side {
+	case "left":
+		return dockLeft
+	case "top":
+		return dockTop
+	case "bottom":
+		return dockBottom
+	default:
+		return dockRight
+	}
+}
+
+func defaultTileSides(t config.Tiles) [panelKindCount]string {
+	def := config.DefaultTiles()
+	pick := func(v, fallback string) string {
+		switch v {
+		case "left", "right", "top", "bottom":
+			return v
+		}
+		return fallback
+	}
+	return [panelKindCount]string{
+		panelTerminal: pick(t.Terminal, def.Terminal),
+		panelProject:  pick(t.Project, def.Project),
+		panelDebug:    pick(t.Debug, def.Debug),
+		panelGit:      pick(t.Git, def.Git),
+		panelChat:     pick(t.Chat, def.Chat),
+		panelProblems: pick(t.Problems, def.Problems),
+		panelCommit:   pick(t.Commit, def.Commit),
+	}
+}
+
+func (c *Core) panelSide(panel terminalState) string {
+	switch panel.side {
+	case "left", "right", "top", "bottom":
+		return panel.side
+	}
+	if int(panel.kind) < len(c.tileSides) && c.tileSides[panel.kind] != "" {
+		return c.tileSides[panel.kind]
+	}
+	return terminalDirectionName(c.terminalDirection)
+}
+
+// collapsedPanel is an agent panel the user hid but did not stop. The status
+// bar shows it so it can be reopened with a click.
+type collapsedPanel struct {
+	id    string
+	title string
+}
+
+// collapsedHit is the status-bar cell range of one collapsed panel.
+type collapsedHit struct {
+	start, end int
+	id         string
 }
 
 // TerminalPanelSize is the PTY size of one visible panel.
@@ -26,11 +107,17 @@ type TerminalPanelSize struct {
 
 // ShowTerminal shows an agent beside the editor and focuses its panel.
 func (c *Core) ShowTerminal(id, title string, frame term.Frame) {
-	c.chat.active = false
-	state := terminalState{id: id, title: title, status: " AGENT " + title, frame: frame}
+	c.showPanel(terminalState{id: id, title: title, status: " AGENT " + title, kind: panelTerminal, frame: frame})
+}
+
+// showPanel adds or replaces a visible panel and focuses it.
+func (c *Core) showPanel(state terminalState) {
+	if state.side == "" {
+		state.side = c.panelSide(state)
+	}
 	found := false
 	for i := range c.terminals {
-		if c.terminals[i].id == id {
+		if c.terminals[i].id == state.id {
 			c.terminals[i] = state
 			found = true
 			break
@@ -38,9 +125,11 @@ func (c *Core) ShowTerminal(id, title string, frame term.Frame) {
 	}
 	if !found {
 		c.terminals = append(c.terminals, state)
+		c.terminalLayoutDirty = true
 	}
+	c.collapsed = removeCollapsed(c.collapsed, state.id)
 	c.terminal = state
-	c.lastTerminalID = id
+	c.lastTerminalID = state.id
 	c.detachPrefix = false
 }
 
@@ -61,29 +150,14 @@ func (c *Core) UpdateTerminal(id string, frame term.Frame) {
 	}
 }
 
-// TerminalExited returns focus to the editor when the focused agent finishes.
-// Its final screen remains visible and can be focused again with agent show.
+// TerminalExited closes the agent's panel and returns focus to the editor when
+// it finishes. Its final screen stays reachable with `ezh agent show`. It
+// reports the exit only when it actually closed a visible panel, so an
+// intentional `:agent close` keeps its own "closed" message.
 func (c *Core) TerminalExited(id string, code int) bool {
-	for i := range c.terminals {
-		if c.terminals[i].id == id {
-			switch {
-			case code > 0:
-				c.terminals[i].status = fmt.Sprintf(" AGENT %s [exited %d] ", c.terminals[i].title, code)
-			case code < 0:
-				c.terminals[i].status = " AGENT " + c.terminals[i].title + " [stopped] "
-			default:
-				c.terminals[i].status = " AGENT " + c.terminals[i].title + " [exited] "
-			}
-		}
-	}
-	if c.terminal.id != id {
+	closed := c.CloseTerminal(id)
+	if !closed {
 		return false
-	}
-	c.terminal.id = ""
-	c.detachPrefix = false
-	if c.terminalFull {
-		c.terminalFull = false
-		c.terminalLayoutDirty = true
 	}
 	switch {
 	case code == 0:
@@ -96,29 +170,55 @@ func (c *Core) TerminalExited(id string, code int) bool {
 	return true
 }
 
-// HideTerminal closes the focused panel without stopping its process.
+// HideTerminal collapses the focused panel without stopping its process. It
+// moves into the status bar, from where a click reopens it.
 func (c *Core) HideTerminal() {
-	id := c.terminal.id
-	if id == "" {
-		return
+	c.collapseTerminal(c.terminal.id)
+}
+
+// collapseTerminal moves a visible panel into the collapsed bar. It reports
+// whether the panel was visible.
+func (c *Core) collapseTerminal(id string) bool {
+	index := c.terminalIndex(id)
+	if index < 0 {
+		return false
 	}
-	for i := range c.terminals {
-		if c.terminals[i].id == id {
-			c.terminals = append(c.terminals[:i], c.terminals[i+1:]...)
-			break
+	panel := c.terminals[index]
+	c.collapsed = removeCollapsed(c.collapsed, panel.id)
+	c.collapsed = append(c.collapsed, collapsedPanel{id: panel.id, title: panel.title})
+	if panel.kind == panelChat && c.chat.id == id {
+		c.chat.active = false
+	}
+	c.terminals = append(c.terminals[:index], c.terminals[index+1:]...)
+	if c.terminal.id == id {
+		c.terminal.id = ""
+		c.detachPrefix = false
+		c.terminalFull = false
+	}
+	if c.lastTerminalID == id {
+		c.lastTerminalID = ""
+	}
+	c.terminalLayoutDirty = true
+	return true
+}
+
+func removeCollapsed(list []collapsedPanel, id string) []collapsedPanel {
+	for i := range list {
+		if list[i].id == id {
+			return append(list[:i], list[i+1:]...)
 		}
 	}
-	c.terminal.id = ""
-	c.terminalFull = false
-	c.terminalLayoutDirty = true
-	c.lastTerminalID = ""
-	c.detachPrefix = false
+	return list
 }
 
 // CloseTerminal removes an agent's panel whether or not the editor has focus.
 // :agent close stops the process instead of keeping its final screen, so the
 // freed space returns to the editor even when keys were going to the buffer.
 func (c *Core) CloseTerminal(id string) bool {
+	c.collapsed = removeCollapsed(c.collapsed, id)
+	if c.chat.id == id {
+		c.chat.active = false
+	}
 	index := c.terminalIndex(id)
 	if index < 0 {
 		return false
@@ -251,16 +351,19 @@ func (c *Core) TerminalViewport(id string) (int, bool) {
 	return 0, false
 }
 
-// TerminalMouse is a wheel event the agent's application asked to handle
+// TerminalMouse is a mouse event the agent's application asked to handle
 // itself by enabling mouse reporting.
 type TerminalMouse struct {
-	ID   string
-	X, Y int // zero-based cells inside the PTY
-	Up   bool
-	SGR  bool
+	ID      string
+	X, Y    int  // zero-based cells inside the PTY
+	Button  int  // 0 left, 1 middle, 2 right; a wheel event uses 64 (up) / 65 (down)
+	Release bool // the button was released
+	Motion  bool // the pointer moved while a button was held
+	Wheel   bool // a wheel event
+	SGR     bool
 }
 
-// TakeTerminalMouse returns the wheel event to forward to an agent app, if any.
+// TakeTerminalMouse returns the mouse event to forward to an agent app, if any.
 func (c *Core) TakeTerminalMouse() (TerminalMouse, bool) {
 	if c.terminalMouseReq == nil {
 		return TerminalMouse{}, false
@@ -270,21 +373,36 @@ func (c *Core) TakeTerminalMouse() (TerminalMouse, bool) {
 	return ev, true
 }
 
-// forwardTerminalWheel queues a wheel event for the app instead of scrolling
-// ezh's own history. Apps in the alternate screen have no history to scroll,
-// so their own transcript is the only scrollback there is.
-func (c *Core) forwardTerminalWheel(panel *terminalState, x, y int, action MouseAction) bool {
+// forwardTerminalMouse queues a mouse event for the app instead of handling it
+// in ezh. It reports whether the app consumes the mouse. Apps in the alternate
+// screen have no history to scroll, so their own transcript is the only
+// scrollback there is.
+func (c *Core) forwardTerminalMouse(panel *terminalState, x, y int, action MouseAction) bool {
 	f := panel.frame
 	if !f.Mouse || f.Width <= 0 || f.Height <= 0 {
 		return false
 	}
-	c.terminalMouseReq = &TerminalMouse{
-		ID:  panel.id,
-		X:   min(max(x, 0), f.Width-1),
-		Y:   min(max(y, 0), f.Height-1),
-		Up:  action == WheelUp,
-		SGR: f.MouseSGR,
+	x = min(max(x, 0), f.Width-1)
+	y = min(max(y, 0), f.Height-1)
+	ev := TerminalMouse{ID: panel.id, X: x, Y: y, SGR: f.MouseSGR}
+	switch action {
+	case WheelUp:
+		ev.Wheel, ev.Button = true, 64
+	case WheelDown:
+		ev.Wheel, ev.Button = true, 65
+	case Press:
+		ev.Button = 0
+	case Release:
+		ev.Button, ev.Release = 0, true
+	case Drag:
+		if !f.MouseMotion {
+			return false
+		}
+		ev.Button, ev.Motion = 0, true
+	default:
+		return false
 	}
+	c.terminalMouseReq = &ev
 	return true
 }
 
@@ -309,63 +427,153 @@ func (c *Core) scrollTerminal(id string, delta int) {
 	}
 }
 
+type dockGeo struct {
+	stripW             int
+	hasLeft, hasRight  bool
+	hasTop, hasBottom  bool
+	leftW, rightW      int
+	topH, bottomH      int
+	midX, midW         int
+	edX, edY, edW, edH int
+}
+
 func (c *Core) terminalWidth() int {
-	width := c.terminalExtent
-	if width == 0 {
-		width = max(c.w/3, 20)
-	}
-	return min(max(width, 8), max(c.w-12, 1))
+	return c.sideWidth(terminalDirectionName(c.terminalDirection), max(c.w-c.toolStripWidth(), 1))
 }
 
 func (c *Core) terminalHeight() int {
-	height := c.terminalExtent
-	if height == 0 {
-		height = max(c.h/3, 5)
+	return c.sideHeight(terminalDirectionName(c.terminalDirection), max(c.h, 1))
+}
+
+func (c *Core) sideWidth(side string, avail int) int {
+	width := c.tileExtents[dockIndex(side)]
+	if width == 0 && side == c.terminalDirection {
+		width = c.terminalExtent
 	}
-	return min(max(height, 3), max(c.h-5, 1))
+	if width == 0 {
+		width = max(avail/3, 20)
+	}
+	return min(max(width, 8), max(avail-12, 1))
+}
+
+func (c *Core) sideHeight(side string, avail int) int {
+	height := c.tileExtents[dockIndex(side)]
+	if height == 0 && side == c.terminalDirection {
+		height = c.terminalExtent
+	}
+	if height == 0 {
+		height = max(avail/3, 5)
+	}
+	return min(max(height, 3), max(avail-5, 1))
+}
+
+func (c *Core) dockGeometry() dockGeo {
+	g := dockGeo{stripW: c.toolStripWidth()}
+	cw := max(c.w-g.stripW, 1)
+	ch := max(c.h, 1)
+	for _, panel := range c.terminals {
+		switch c.panelSide(panel) {
+		case "left":
+			g.hasLeft = true
+		case "right":
+			g.hasRight = true
+		case "top":
+			g.hasTop = true
+		case "bottom":
+			g.hasBottom = true
+		}
+	}
+	if g.hasLeft {
+		g.leftW = c.sideWidth("left", cw)
+	}
+	if g.hasRight {
+		g.rightW = c.sideWidth("right", cw)
+	}
+	if g.hasLeft && g.hasRight && g.leftW+g.rightW+14 > cw {
+		half := max((cw-14)/2, 8)
+		if g.leftW > half {
+			g.leftW = half
+		}
+		if g.rightW > half {
+			g.rightW = half
+		}
+	}
+	g.midX = g.stripW
+	g.midW = cw
+	if g.hasLeft {
+		g.midX += g.leftW + 1
+		g.midW = max(g.midW-g.leftW-1, 1)
+	}
+	if g.hasRight {
+		g.midW = max(g.midW-g.rightW-1, 1)
+	}
+	if g.hasTop {
+		g.topH = c.sideHeight("top", ch)
+	}
+	if g.hasBottom {
+		g.bottomH = c.sideHeight("bottom", ch)
+	}
+	if g.hasTop && g.hasBottom && g.topH+g.bottomH+7 > ch {
+		half := max((ch-7)/2, 3)
+		if g.topH > half {
+			g.topH = half
+		}
+		if g.bottomH > half {
+			g.bottomH = half
+		}
+	}
+	g.edX = g.midX
+	g.edW = g.midW
+	g.edY = 0
+	g.edH = ch
+	if g.hasTop {
+		g.edY += g.topH + 1
+		g.edH = max(g.edH-g.topH-1, 1)
+	}
+	if g.hasBottom {
+		g.edH = max(g.edH-g.bottomH-1, 1)
+	}
+	return g
 }
 
 func (c *Core) editorArea() (int, int, int, int) {
-	if len(c.terminals) == 0 {
-		return 0, 0, c.w, c.h
-	}
-	switch c.terminalDirection {
-	case "left":
-		width := c.terminalWidth()
-		return width + 1, 0, max(c.w-width-1, 1), c.h
-	case "top":
-		height := c.terminalHeight()
-		return 0, height + 1, c.w, max(c.h-height-1, 1)
-	case "bottom":
-		height := c.terminalHeight()
-		return 0, 0, c.w, max(c.h-height-1, 1)
-	default:
-		width := c.terminalWidth()
-		return 0, 0, max(c.w-width-1, 1), c.h
-	}
+	g := c.dockGeometry()
+	return g.edX, g.edY, g.edW, g.edH
 }
 
 func (c *Core) terminalRect(index int) (int, int, int, int) {
-	n := len(c.terminals)
-	switch c.terminalDirection {
-	case "left", "right":
-		width := c.terminalWidth()
-		x := 0
-		if c.terminalDirection == "right" {
-			x = c.w - width
+	side := c.panelSide(c.terminals[index])
+	pos, count := 0, 0
+	for i, panel := range c.terminals {
+		if c.panelSide(panel) != side {
+			continue
 		}
-		y := index * c.h / n
-		next := (index + 1) * c.h / n
-		return x, y, width, max(next-y, 1)
+		if i == index {
+			pos = count
+		}
+		count++
+	}
+	if count == 0 {
+		return 0, 0, 1, 1
+	}
+	g := c.dockGeometry()
+	switch side {
+	case "left":
+		y := pos * c.h / count
+		next := (pos + 1) * c.h / count
+		return g.stripW, y, g.leftW, max(next-y, 1)
+	case "right":
+		y := pos * c.h / count
+		next := (pos + 1) * c.h / count
+		return c.w - g.rightW, y, g.rightW, max(next-y, 1)
+	case "top":
+		x := g.midX + pos*g.midW/count
+		next := g.midX + (pos+1)*g.midW/count
+		return x, 0, max(next-x, 1), g.topH
 	default:
-		height := c.terminalHeight()
-		y := 0
-		if c.terminalDirection == "bottom" {
-			y = c.h - height
-		}
-		x := index * c.w / n
-		next := (index + 1) * c.w / n
-		return x, y, max(next-x, 1), height
+		x := g.midX + pos*g.midW/count
+		next := g.midX + (pos+1)*g.midW/count
+		return x, c.h - g.bottomH, max(next-x, 1), g.bottomH
 	}
 }
 
@@ -397,7 +605,8 @@ func (c *Core) TerminalSize() (int, int) {
 	return 80, 24
 }
 
-// SetTerminalDirection moves all agent panels around the editor.
+// SetTerminalDirection moves agent PTY panels to direction and makes it the
+// default side for new agent PTYs.
 func (c *Core) SetTerminalDirection(direction string) error {
 	switch direction {
 	case "left", "right", "top", "bottom":
@@ -405,32 +614,76 @@ func (c *Core) SetTerminalDirection(direction string) error {
 			c.terminalDirection = direction
 			c.terminalLayoutDirty = true
 		}
+		c.tileSides[panelTerminal] = direction
+		for i := range c.terminals {
+			if c.terminals[i].kind == panelTerminal && c.terminals[i].side != direction {
+				c.terminals[i].side = direction
+				c.terminalLayoutDirty = true
+			}
+		}
+		if c.terminal.id != "" && c.terminal.kind == panelTerminal {
+			c.terminal.side = direction
+		}
 		return nil
 	}
 	return fmt.Errorf("agent tile must be left, right, top or bottom")
 }
 
-// ResizeTerminal changes the shared panel width or height by delta cells.
-func (c *Core) ResizeTerminal(delta int) {
-	if c.terminalDirection == "left" || c.terminalDirection == "right" {
-		if c.terminalExtent == 0 {
-			c.terminalExtent = c.terminalWidth()
+// setPanelKindSide sets the dock side for one tool window kind and moves any
+// currently open tiles of that kind.
+func (c *Core) setPanelKindSide(kind panelKind, direction string) error {
+	switch direction {
+	case "left", "right", "top", "bottom":
+		c.tileSides[kind] = direction
+		if kind == panelTerminal {
+			c.terminalDirection = direction
 		}
-	} else if c.terminalExtent == 0 {
-		c.terminalExtent = c.terminalHeight()
+		for i := range c.terminals {
+			if c.terminals[i].kind == kind && c.terminals[i].side != direction {
+				c.terminals[i].side = direction
+				c.terminalLayoutDirty = true
+			}
+		}
+		if c.terminal.id != "" && c.terminal.kind == kind {
+			c.terminal.side = direction
+		}
+		return nil
 	}
-	c.terminalExtent = max(c.terminalExtent+delta, 3)
+	return fmt.Errorf("tile side must be left, right, top or bottom")
+}
+
+// ResizeTerminal changes the width or height of the active dock side by delta
+// cells.
+func (c *Core) ResizeTerminal(delta int) {
+	side := terminalDirectionName(c.terminalDirection)
+	if c.terminal.id != "" {
+		side = c.panelSide(c.terminal)
+	}
+	idx := dockIndex(side)
+	extent := c.tileExtents[idx]
+	if extent == 0 {
+		if side == "left" || side == "right" {
+			extent = c.sideWidth(side, max(c.w-c.toolStripWidth(), 1))
+		} else {
+			extent = c.sideHeight(side, max(c.h, 1))
+		}
+	}
+	c.tileExtents[idx] = max(extent+delta, 3)
+	if side == c.terminalDirection {
+		c.terminalExtent = c.tileExtents[idx]
+	}
 	c.terminalLayoutDirty = true
 }
 
-// TerminalKey handles session-wide keys while an agent terminal is focused.
-// It returns false when the key should be written to the PTY.
+// TerminalKey handles session-wide keys while a tile is focused. It returns
+// false when the key should be written to a PTY.
 func (c *Core) TerminalKey(key string) bool {
 	if key == "<F10>" {
 		c.FocusEditor()
 		return true
 	}
-	if key == "<S-PgUp>" || key == "<S-PgDn>" {
+	// Shift-PgUp/PgDn is the terminal scrollback; components scroll their own.
+	if c.terminal.kind == panelTerminal && (key == "<S-PgUp>" || key == "<S-PgDn>") {
 		delta := max(c.terminal.frame.Height-1, 1)
 		if key == "<S-PgUp>" {
 			delta = -delta
@@ -452,6 +705,8 @@ func (c *Core) TerminalKey(key string) bool {
 			if !c.ToggleTerminalFull() {
 				c.fail("no visible agent panels")
 			}
+		case "x", "X", "ч", "Ч":
+			c.closePanel(c.terminal.id)
 		default:
 			return false
 		}
@@ -461,17 +716,258 @@ func (c *Core) TerminalKey(key string) bool {
 		c.detachPrefix = true
 		return true
 	}
+	if c.terminal.kind != panelTerminal {
+		c.componentKey(key)
+		return true
+	}
 	return false
+}
+
+// closePanel stops an agent (PTY or ACP) or hides a component, matching the
+// tile's kind.
+func (c *Core) closePanel(id string) {
+	if index := c.terminalIndex(id); index >= 0 {
+		switch c.terminals[index].kind {
+		case panelTerminal:
+			c.agentReq = &AgentRequest{Action: AgentClose, ID: id}
+			return
+		case panelChat:
+			if c.chat.id == id && c.chat.closed {
+				c.CloseTerminal(id)
+				return
+			}
+			c.agentReq = &AgentRequest{Action: AgentClose, ID: id}
+			return
+		default:
+			c.collapseTerminal(id)
+			return
+		}
+	}
+	c.agentReq = &AgentRequest{Action: AgentClose, ID: id}
+}
+
+// reopenCollapsed restores a panel from the collapsed bar. Components reopen
+// in core; agents ask the server to show their PTY screen again.
+func (c *Core) reopenCollapsed(id string) {
+	switch id {
+	case projectPanelID:
+		c.showProjectPanel()
+	case debugPanelID:
+		c.showDebugPanel(true)
+	case gitPanelID:
+		if c.git.view.kind != gitViewNone {
+			c.showGitPanel(true)
+		}
+	case problemsPanelID:
+		c.showProblemsPanel()
+	case commitPanelID:
+		if c.git.commit.active {
+			c.showCommitPanel(true)
+		}
+	default:
+		c.agentReq = &AgentRequest{Action: AgentShow, ID: id}
+	}
+}
+
+// tileCommand handles :tile — dock a component, move the dock side, close or
+// list tiles. :agent tile stays an alias for changing the side.
+func (c *Core) tileCommand(arg string) {
+	f := strings.Fields(arg)
+	if len(f) == 0 {
+		c.fail("usage: :tile project [left|right|top|bottom] · close <id> · list")
+		return
+	}
+	switch f[0] {
+	case "close":
+		if len(f) != 2 {
+			c.fail("usage: :tile close <id>")
+			return
+		}
+		c.closePanel(f[1])
+		return
+	case "list":
+		c.info(c.tileSummary())
+		return
+	}
+	if len(f) == 1 {
+		switch f[0] {
+		case "left", "right", "top", "bottom":
+			if err := c.SetTerminalDirection(f[0]); err != nil {
+				c.fail(err.Error())
+			}
+			return
+		}
+	}
+	direction := ""
+	if len(f) == 2 {
+		switch f[1] {
+		case "left", "right", "top", "bottom":
+			direction = f[1]
+		default:
+			c.fail("usage: :tile <component> [left|right|top|bottom]")
+			return
+		}
+	} else if len(f) > 2 {
+		c.fail("usage: :tile <component> [left|right|top|bottom]")
+		return
+	}
+	switch f[0] {
+	case "project", "tree":
+		if direction != "" {
+			if err := c.setPanelKindSide(panelProject, direction); err != nil {
+				c.fail(err.Error())
+				return
+			}
+		}
+		if c.projectOpen() {
+			c.FocusTerminal(projectPanelID)
+			return
+		}
+		c.showProjectPanel()
+	case "debug":
+		if direction != "" {
+			if err := c.setPanelKindSide(panelDebug, direction); err != nil {
+				c.fail(err.Error())
+				return
+			}
+		}
+		if c.debugOpen() {
+			c.FocusTerminal(debugPanelID)
+			return
+		}
+		c.showDebugPanel(true)
+	case "git":
+		if direction != "" {
+			if err := c.setPanelKindSide(panelGit, direction); err != nil {
+				c.fail(err.Error())
+				return
+			}
+		}
+		if c.gitOpen() {
+			c.FocusTerminal(gitPanelID)
+			return
+		}
+		c.openGitLog("")
+	case "chat":
+		if direction != "" {
+			if err := c.setPanelKindSide(panelChat, direction); err != nil {
+				c.fail(err.Error())
+				return
+			}
+		}
+		if c.chat.id == "" {
+			c.fail("no ACP chat: start one with :agent acp -- <command>")
+			return
+		}
+		if c.terminalIndex(c.chat.id) >= 0 {
+			c.FocusTerminal(c.chat.id)
+			return
+		}
+		c.agentReq = &AgentRequest{Action: AgentShow, ID: c.chat.id}
+	case "problems", "diagnostics":
+		if direction != "" {
+			if err := c.setPanelKindSide(panelProblems, direction); err != nil {
+				c.fail(err.Error())
+				return
+			}
+		}
+		if c.problemsOpen() {
+			c.FocusTerminal(problemsPanelID)
+			return
+		}
+		c.openProblems()
+	case "commit":
+		if direction != "" {
+			if err := c.setPanelKindSide(panelCommit, direction); err != nil {
+				c.fail(err.Error())
+				return
+			}
+		}
+		if c.commitOpen() {
+			c.FocusTerminal(commitPanelID)
+			return
+		}
+		c.openCommit("")
+	default:
+		c.fail("unknown tile " + f[0] + ": try project, debug, git, chat, problems or commit")
+	}
+}
+
+func (c *Core) tileSummary() string {
+	if len(c.terminals) == 0 {
+		return "no tiles"
+	}
+	var b strings.Builder
+	b.WriteString("tiles: ")
+	for i, panel := range c.terminals {
+		if i > 0 {
+			b.WriteString(" · ")
+		}
+		b.WriteString(panel.title)
+	}
+	return b.String()
+}
+
+// componentKey forwards a key to the focused IDE component.
+func (c *Core) componentKey(key string) {
+	switch c.terminal.kind {
+	case panelProject:
+		c.projectKey(key)
+	case panelDebug:
+		c.debugKey(key)
+	case panelGit:
+		c.gitTileKey(key)
+	case panelChat:
+		c.chatKey(key)
+	case panelProblems:
+		c.problemsKey(key)
+	case panelCommit:
+		c.commitKey(key)
+	}
+}
+
+// componentMouse forwards a mouse event inside a component tile.
+func (c *Core) componentMouse(panel *terminalState, x, y, w, h int, m Mouse) {
+	switch panel.kind {
+	case panelProject:
+		c.projectTileMouse(panel, x, y, w, h, m)
+	case panelDebug:
+		c.debugTileMouse(panel, x, y, w, h, m)
+	case panelGit:
+		c.gitTileMouse(panel, x, y, w, h, m)
+	case panelChat:
+		c.chatTileMouse(panel, x, y, w, h, m)
+	case panelProblems:
+		c.problemsTileMouse(panel, x, y, w, h, m)
+	case panelCommit:
+		c.commitTileMouse(panel, x, y, w, h, m)
+	}
 }
 
 func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h int, focused bool) ui.Cursor {
 	g.Fill(x, y, w, h, ' ', c.theme.Text)
-	f := &panel.frame
 	rows := max(h-1, 0)
-	for row := 0; row < min(rows, f.Height); row++ {
-		for col := 0; col < min(w, f.Width); col++ {
-			cell := f.Cells[row*f.Width+col]
-			g.Set(x+col, y+row, cell.Ch, cell.Style)
+	cur := ui.Cursor{Shape: ui.CursorHidden}
+	switch panel.kind {
+	case panelProject:
+		c.renderProjectTile(g, x, y, w, rows, focused)
+	case panelDebug:
+		c.renderDebugTile(g, x, y, w, rows, focused)
+	case panelGit:
+		c.renderGitTile(g, x, y, w, rows, focused)
+	case panelChat:
+		cur = c.renderChatTile(g, x, y, w, rows, focused)
+	case panelProblems:
+		c.renderProblemsTile(g, x, y, w, rows, focused)
+	case panelCommit:
+		cur = c.renderCommitTile(g, x, y, w, rows, focused)
+	default:
+		f := &panel.frame
+		for row := 0; row < min(rows, f.Height); row++ {
+			for col := 0; col < min(w, f.Width); col++ {
+				cell := f.Cells[row*f.Width+col]
+				g.Set(x+col, y+row, cell.Ch, cell.Style)
+			}
 		}
 	}
 	statusStyle := c.theme.Status
@@ -479,13 +975,27 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 		statusStyle = c.theme.ModeNormal
 	}
 	g.Fill(x, y+rows, w, 1, ' ', statusStyle)
-	statusEnd := g.Text(x, y+rows, x+w, panel.status, statusStyle)
+	var statusEnd int
+	switch panel.kind {
+	case panelDebug:
+		statusEnd = g.Text(x, y+rows, x+w, c.debugStatusLine(), statusStyle)
+	case panelGit:
+		statusEnd = g.Text(x, y+rows, x+w, c.git.view.title, statusStyle)
+	case panelChat:
+		statusEnd = g.Text(x, y+rows, x+w, panel.title, statusStyle)
+		statusEnd = g.Text(statusEnd, y+rows, x+w, " · ", statusStyle)
+		statusEnd = g.Text(statusEnd, y+rows, x+w, c.chatStatusLine(), statusStyle)
+	default:
+		statusEnd = g.Text(x, y+rows, x+w, panel.status, statusStyle)
+	}
 	if panel.scrolled {
 		statusEnd = g.Text(x, y+rows, x+w, " SCROLLBACK ", statusStyle)
 		statusEnd = g.Text(statusEnd, y+rows, x+w, panel.title, statusStyle)
 	}
+	// Close button in the last status cell.
+	g.Set(x+w-1, y+rows, '×', c.theme.Error)
 	if focused {
-		hint := "F10 editor · Ctrl-q a hide · Ctrl-q f full "
+		hint := "F10 editor · Ctrl-q a hide · x close · f full "
 		if c.terminalFull {
 			hint = "F10 editor · Ctrl-q f tile "
 		}
@@ -493,12 +1003,12 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 			hint = "Shift-PgDn live · F10 editor "
 		}
 		hintWidth := ui.TextWidth(hint)
-		if statusEnd-x+hintWidth+1 <= w {
-			g.Text(x+w-hintWidth, y+rows, x+w, hint, statusStyle)
+		if statusEnd-x+hintWidth+1 <= w-1 {
+			g.Text(x+w-1-hintWidth, y+rows, x+w-1, hint, statusStyle)
 		}
 	}
-	cur := ui.Cursor{Shape: ui.CursorHidden}
-	if focused && !panel.scrolled && f.CursorVisible && f.CursorX >= 0 && f.CursorX < w && f.CursorY >= 0 && f.CursorY < rows {
+	f := &panel.frame
+	if panel.kind == panelTerminal && focused && !panel.scrolled && f.CursorVisible && f.CursorX >= 0 && f.CursorX < w && f.CursorY >= 0 && f.CursorY < rows {
 		cur = ui.Cursor{X: x + f.CursorX, Y: y + f.CursorY, Shape: ui.CursorBar}
 	}
 	return cur
@@ -513,64 +1023,111 @@ func (c *Core) terminalMouse(m Mouse) bool {
 			c.terminalFull = false
 		} else {
 			panel := &c.terminals[index]
-			if m.Action == WheelUp || m.Action == WheelDown {
-				if !c.forwardTerminalWheel(panel, m.X, m.Y, m.Action) {
-					delta := wheelStep
-					if m.Action == WheelUp {
-						delta = -delta
-					}
-					c.scrollTerminal(panel.id, delta)
+			// Ctrl+right-click collapses the tile, the process keeps running.
+			if m.Action == Context && m.Ctrl {
+				c.collapseTerminal(panel.id)
+				return true
+			}
+			// The bottom row is the status bar: only its close button reacts.
+			if m.Y == c.h-1 {
+				if m.Action == Press && m.X == c.w-1 {
+					c.closePanel(panel.id)
 				}
+				return true
+			}
+			if panel.kind != panelTerminal {
+				c.componentMouse(panel, 0, 0, c.w, c.h, m)
+				return true
+			}
+			if c.forwardTerminalMouse(panel, m.X, m.Y, m.Action) {
+				return true
+			}
+			if m.Action == WheelUp || m.Action == WheelDown {
+				delta := wheelStep
+				if m.Action == WheelUp {
+					delta = -delta
+				}
+				c.scrollTerminal(panel.id, delta)
 			}
 			return true
 		}
 	}
-	if c.resizingTerminal {
+	geo := c.dockGeometry()
+	if c.resizingSide != "" {
 		if m.Action == Release {
-			c.resizingTerminal = false
+			c.resizingSide = ""
 			return true
 		}
 		if m.Action == Drag {
-			switch c.terminalDirection {
+			idx := dockIndex(c.resizingSide)
+			switch c.resizingSide {
 			case "left":
-				c.terminalExtent = m.X
+				c.tileExtents[idx] = max(m.X-geo.stripW, 3)
 			case "right":
-				c.terminalExtent = c.w - m.X
+				c.tileExtents[idx] = max(c.w-m.X, 3)
 			case "top":
-				c.terminalExtent = m.Y
+				c.tileExtents[idx] = max(m.Y, 3)
 			case "bottom":
-				c.terminalExtent = c.h - m.Y
+				c.tileExtents[idx] = max(c.h-m.Y, 3)
 			}
+			if c.resizingSide == c.terminalDirection {
+				c.terminalExtent = c.tileExtents[idx]
+			}
+			c.terminalLayoutDirty = true
 			return true
 		}
 	}
-	separatorX, separatorY := -1, -1
-	switch c.terminalDirection {
-	case "left":
-		separatorX = c.terminalWidth()
-	case "right":
-		separatorX = c.w - c.terminalWidth() - 1
-	case "top":
-		separatorY = c.terminalHeight()
-	case "bottom":
-		separatorY = c.h - c.terminalHeight() - 1
-	}
-	if m.Action == Press && (m.X == separatorX || m.Y == separatorY) {
-		c.resizingTerminal = true
-		return true
+	if m.Action == Press {
+		switch {
+		case geo.hasLeft && m.X == geo.stripW+geo.leftW:
+			c.resizingSide = "left"
+			return true
+		case geo.hasRight && m.X == c.w-geo.rightW-1:
+			c.resizingSide = "right"
+			return true
+		case geo.hasTop && m.Y == geo.topH && m.X >= geo.midX && m.X < geo.midX+geo.midW:
+			c.resizingSide = "top"
+			return true
+		case geo.hasBottom && m.Y == c.h-geo.bottomH-1 && m.X >= geo.midX && m.X < geo.midX+geo.midW:
+			c.resizingSide = "bottom"
+			return true
+		}
 	}
 	for i := range c.terminals {
 		panel := &c.terminals[i]
 		x, y, w, h := c.terminalRect(i)
 		if m.X >= x && m.X < x+w && m.Y >= y && m.Y < y+h {
+			// Ctrl+right-click collapses the tile, the process keeps running.
+			if m.Action == Context && m.Ctrl {
+				c.collapseTerminal(panel.id)
+				return true
+			}
+			// The bottom row is the status bar: only its close button reacts,
+			// but a click still focuses the panel.
+			if m.Y == y+h-1 {
+				if m.Action == Press {
+					if m.X == x+w-1 {
+						c.closePanel(panel.id)
+					} else {
+						c.FocusTerminal(panel.id)
+					}
+				}
+				return true
+			}
+			if panel.kind != panelTerminal {
+				c.componentMouse(panel, x, y, w, h, m)
+				return true
+			}
 			if m.Action == Press || m.Action == Context {
 				c.FocusTerminal(panel.id)
 			}
 			if m.Action == WheelUp || m.Action == WheelDown {
 				c.FocusTerminal(panel.id)
-				if c.forwardTerminalWheel(panel, m.X-x, m.Y-y, m.Action) {
-					return true
-				}
+			}
+			if c.forwardTerminalMouse(panel, m.X-x, m.Y-y, m.Action) {
+				return true
+			}
+			if m.Action == WheelUp || m.Action == WheelDown {
 				delta := wheelStep
 				if m.Action == WheelUp {
 					delta = -delta

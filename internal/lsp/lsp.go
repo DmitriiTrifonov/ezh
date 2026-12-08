@@ -6,6 +6,7 @@ package lsp
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -64,6 +65,78 @@ type CompletionItem struct {
 type Hover struct {
 	Text  string
 	Range *Range
+}
+
+// Signature is one call signature for signature help. Parameters are the
+// parameter labels in order.
+type Signature struct {
+	Label      string   `json:"label"`
+	Parameters []string `json:"parameters,omitempty"`
+}
+
+// SignatureHelp is the active call signature at the cursor.
+type SignatureHelp struct {
+	Signatures []Signature `json:"signatures"`
+	Active     int         `json:"active"`
+	Parameter  int         `json:"parameter"`
+}
+
+// InlayHint is an inline annotation such as a type or a parameter name.
+type InlayHint struct {
+	Offset       int    `json:"offset"`
+	Label        string `json:"label"`
+	Kind         int    `json:"kind"`
+	PaddingLeft  bool   `json:"paddingLeft"`
+	PaddingRight bool   `json:"paddingRight"`
+}
+
+// Symbol is one named declaration from documentSymbol or workspace/symbol.
+type Symbol struct {
+	Name      string `json:"name"`
+	Kind      int    `json:"kind"`
+	Path      string `json:"path"`
+	Range     Range  `json:"range"`
+	Container string `json:"containerName,omitempty"`
+}
+
+// CallItem is one function or method in a call hierarchy.
+type CallItem struct {
+	Name           string
+	Kind           int
+	Path           string
+	Range          Range
+	SelectionRange Range
+	Data           json.RawMessage
+}
+
+// SemanticToken is one highlighted range. Start and Length are UTF-16 code
+// units on Line; Kind is an editor syntax kind (0 plain .. 7 function).
+type SemanticToken struct {
+	Line   int
+	Start  int
+	Length int
+	Kind   int
+}
+
+// SemanticKind maps an LSP semantic token type to the editor's syntax kind.
+func SemanticKind(name string) int {
+	switch name {
+	case "comment":
+		return 1
+	case "string":
+		return 2
+	case "number":
+		return 3
+	case "keyword", "modifier", "operator":
+		return 4
+	case "type", "class", "struct", "interface", "enum", "namespace", "typeParameter", "enumMember":
+		return 5
+	case "constant", "boolean", "regexp":
+		return 6
+	case "function", "method", "macro", "decorator":
+		return 7
+	}
+	return 0
 }
 
 // CodeAction is a fix offered by a server. Raw is sent back for resolve.
