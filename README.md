@@ -8,6 +8,8 @@
   A terminal IDE that combines vim keys with IntelliJ IDEA tooling and is built for AI agents.
 </p>
 
+![ezh terminal IDE with tiled AI agents](docs/screenshot.png)
+
 > Early stage: the multi-file IDE shell, detachable server sessions, remote sessions over SSH, tree-sitter highlighting, language servers, a DAP debugger, git integration, MCP, ACP, tiled agent terminals and git-installed plugins are implemented.
 
 - **vim + select.** Modal editing on one selection-based core, with mouse support and external-file reloads for every open buffer.
