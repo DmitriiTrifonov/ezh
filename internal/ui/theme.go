@@ -30,6 +30,9 @@ type Theme struct {
 	// Agent* mark the lines an agent changed relative to its baseline, in a
 	// dedicated gutter column so they stay distinct from git signs.
 	AgentAdded, AgentModified, AgentDeleted Style
+	ChatUser, ChatAgent, ChatThought        Style
+	ChatTool, ChatPlan, ChatSystem          Style
+	ChatInput                               Style
 	// Syntax is indexed by syntax.Kind.
 	Syntax [8]Style
 }
@@ -58,6 +61,13 @@ func DefaultTheme() Theme {
 		AgentAdded:      Style{Fg: Palette(171)},
 		AgentModified:   Style{Fg: Palette(140)},
 		AgentDeleted:    Style{Fg: Palette(132)},
+		ChatUser:        Style{Fg: Palette(110), Attr: Bold},
+		ChatAgent:       Style{Fg: Palette(114)},
+		ChatThought:     Style{Fg: Palette(244), Attr: Italic},
+		ChatTool:        Style{Fg: Palette(180)},
+		ChatPlan:        Style{Fg: Palette(140)},
+		ChatSystem:      Style{Fg: Palette(245), Attr: Dim},
+		ChatInput:       Style{Fg: Palette(252), Bg: Palette(237)},
 	}
 	t.Syntax = [8]Style{
 		{},                               // plain

@@ -23,7 +23,7 @@ func TestChatWindowSendsPrompts(t *testing.T) {
 	if got := g.At(x, y+h-1).Ch; got != 'k' {
 		t.Fatalf("chat title = %q", got) // "kimi acp · ready"
 	}
-	if got := g.At(x, y).Ch; got != 'a' {
+	if got := g.At(x+1, y).Ch; got != 'a' {
 		t.Fatalf("transcript = %q", got) // "agent: ready"
 	}
 
@@ -83,6 +83,88 @@ func TestChatStreamsUpdates(t *testing.T) {
 	}
 }
 
+func TestChatTranscriptWrapsLongLines(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", nil, false, "ready")
+	index := c.terminalIndex("acp-1")
+	x, _, w, _ := c.terminalRect(index)
+	c.ChatLine("acp-1", strings.Repeat("я", chatRowWidth(w, 0))+"конец")
+	var g ui.Grid
+	c.Render(&g)
+	if got := g.At(x+1, 0).Ch; got != 'я' {
+		t.Fatalf("first wrapped row starts with %q", got)
+	}
+	secondRow := make([]rune, 0, 4)
+	for col := x + 3; col < x+7; col++ {
+		secondRow = append(secondRow, g.At(col, 1).Ch)
+	}
+	if got := string(secondRow); got != "коне" {
+		t.Fatalf("second wrapped row = %q", got)
+	}
+}
+
+func TestChatColorsRolesAndShowsInputHints(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", []string{
+		"you: hello",
+		"agent: hi",
+		"thinking: checking",
+		"tool: read main.go",
+		"plan:",
+		"  [pending] answer",
+	}, true, "")
+	var g ui.Grid
+	cursor := c.Render(&g)
+	index := c.terminalIndex("acp-1")
+	x, y, _, h := c.terminalRect(index)
+	styles := []ui.Style{c.theme.ChatUser, c.theme.ChatAgent, c.theme.ChatThought, c.theme.ChatTool, c.theme.ChatPlan, c.theme.ChatPlan}
+	for i, want := range styles {
+		got := g.At(x+1, y+i).Style
+		if i != 5 {
+			want.Attr |= ui.Bold
+		}
+		if got != want {
+			t.Errorf("line %d style = %+v, want %+v", i, got, want)
+		}
+	}
+	inputY := y + h - 2
+	if got := g.At(x+1, inputY).Ch; got != '›' {
+		t.Fatalf("input prompt = %q", got)
+	}
+	if got := g.At(x+3, inputY).Ch; got != 'W' {
+		t.Fatalf("busy input hint = %q", got)
+	}
+	if cursor.X != x+3 || cursor.Y != inputY {
+		t.Fatalf("empty input cursor = %+v", cursor)
+	}
+}
+
+func TestChatLongInputScrollsHorizontally(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", nil, false, "ready")
+	keys(c, "a very long prompt whose end must stay visible")
+	var g ui.Grid
+	c.Render(&g)
+	index := c.terminalIndex("acp-1")
+	x, y, w, h := c.terminalRect(index)
+	inputRow := make([]rune, 0, w)
+	for col := x; col < x+w; col++ {
+		inputRow = append(inputRow, g.At(col, y+h-2).Ch)
+	}
+	if got := string(inputRow); !strings.Contains(got, "stay visible") || strings.Contains(got, "a very long") {
+		t.Fatalf("scrolled input row = %q", got)
+	}
+	cursor := c.Render(&g)
+	if cursor.X != x+w-1 || cursor.Y != y+h-2 {
+		t.Fatalf("input cursor = %+v, tile = (%d, %d, %d, %d)", cursor, x, y, w, h)
+	}
+	keys(c, "<CR>")
+	req, ok := c.TakeChatRequest()
+	if !ok || req.Text != "a very long prompt whose end must stay visible" {
+		t.Fatalf("long prompt request = %+v, ok=%v", req, ok)
+	}
+}
+
 func TestChatTileCommandAndCollapsedChip(t *testing.T) {
 	c, _ := newCore(t, "hello\n")
 	c.ShowChat("acp-1", "agent", []string{"hello"}, false, "ready")
@@ -116,6 +198,7 @@ func TestChatRenderDoesNotAllocate(t *testing.T) {
 		lines[i] = "agent: a long enough transcript line to fill the window"
 	}
 	c.ShowChat("acp-1", "agent", lines, true, "")
+	c.chat.input = "a long enough input line to require horizontal scrolling"
 	var g ui.Grid
 	c.Render(&g)
 	if n := testing.AllocsPerRun(20, func() { c.Render(&g) }); n != 0 {

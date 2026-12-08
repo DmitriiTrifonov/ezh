@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"unicode/utf8"
 
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
@@ -214,27 +215,144 @@ func (c *Core) chatStatusLine() string {
 // tile's content rect. It runs on the render path, so it must not allocate.
 func (c *Core) renderChatTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Cursor {
 	transcript := max(h-1, 0)
-	maxTop := max(len(c.chat.lines)-transcript, 0)
+	maxTop := max(c.chatDisplayRows(w)-transcript, 0)
 	if c.chat.follow {
 		c.chat.top = maxTop
 	}
 	c.chat.top = min(max(c.chat.top, 0), maxTop)
-	for row := 0; row < transcript && c.chat.top+row < len(c.chat.lines); row++ {
-		g.Text(x, y+row, x+w, c.chat.lines[c.chat.top+row], c.theme.Text)
-	}
+	c.renderChatLines(g, x, y, w, transcript)
 
 	iy := y + h - 1
-	g.Fill(x, iy, w, 1, ' ', c.theme.Status)
-	g.Text(x, iy, x+w, "> ", c.theme.ModeSel)
-	g.Text(x+2, iy, x+w, c.chat.input, c.theme.Text)
+	g.Fill(x, iy, w, 1, ' ', c.theme.ChatInput)
+	promptStyle := c.theme.ChatUser
+	promptStyle.Bg = c.theme.ChatInput.Bg
+	g.Text(x+1, iy, x+w, "›", promptStyle)
+	start := 0
+	width := ui.TextWidth(c.chat.input)
+	visible := max(w-4, 0)
+	for i, r := range c.chat.input {
+		if width <= visible {
+			break
+		}
+		start = i + utf8.RuneLen(r)
+		width -= ui.RuneWidth(r)
+	}
+	if c.chat.input == "" {
+		hintStyle := c.theme.ChatInput
+		hintStyle.Fg = ui.Palette(244)
+		hint := "Type a message"
+		switch {
+		case c.chat.closed:
+			hint = "Agent exited"
+		case c.chat.busy:
+			hint = "Working…  Ctrl-C to cancel"
+		}
+		g.Text(x+3, iy, x+w-1, hint, hintStyle)
+	} else {
+		g.Text(x+3, iy, x+w, c.chat.input[start:], c.theme.ChatInput)
+	}
 	if !focused {
 		return ui.Cursor{Shape: ui.CursorHidden}
 	}
-	cx := 2 + ui.TextWidth(c.chat.input)
-	if cx > w-1 {
-		cx = max(w-1, 0)
-	}
+	cx := min(3+width, max(w-1, 0))
 	return ui.Cursor{X: x + cx, Y: iy, Shape: ui.CursorBar}
+}
+
+func chatRowWidth(w, row int) int {
+	return max(w-2-min(row, 1)*2, 1)
+}
+
+func chatLineRows(s string, w int) int {
+	rows, col := 1, 0
+	for _, r := range s {
+		rw := ui.RuneWidth(r)
+		if col > 0 && col+rw > chatRowWidth(w, rows-1) {
+			rows++
+			col = 0
+		}
+		col += rw
+	}
+	return rows
+}
+
+func (c *Core) chatDisplayRows(w int) int {
+	rows := 0
+	for _, line := range c.chat.lines {
+		rows += chatLineRows(line, w)
+	}
+	return rows
+}
+
+func (c *Core) chatLineStyles(line string) (ui.Style, ui.Style, int) {
+	prefix, body := c.theme.Text, c.theme.Text
+	prefixLen := 0
+	switch {
+	case strings.HasPrefix(line, "you: "):
+		prefix, prefixLen = c.theme.ChatUser, len("you: ")
+	case strings.HasPrefix(line, "agent: "):
+		prefix, body, prefixLen = c.theme.ChatAgent, c.theme.ChatAgent, len("agent: ")
+	case strings.HasPrefix(line, "thinking: "):
+		prefix, body, prefixLen = c.theme.ChatThought, c.theme.ChatThought, len("thinking: ")
+	case strings.HasPrefix(line, "tool: "):
+		prefix, body, prefixLen = c.theme.ChatTool, c.theme.ChatTool, len("tool: ")
+	case line == "plan:":
+		prefix, body, prefixLen = c.theme.ChatPlan, c.theme.ChatPlan, len(line)
+	case strings.HasPrefix(line, "  ["):
+		prefix, body = c.theme.ChatPlan, c.theme.ChatPlan
+	case strings.HasPrefix(line, "auto-approved: "):
+		prefix, body = c.theme.ChatAgent, c.theme.ChatAgent
+	case line == "agent exited":
+		prefix, body = c.theme.Error, c.theme.Error
+	default:
+		prefix, body = c.theme.ChatSystem, c.theme.ChatSystem
+	}
+	prefix.Attr |= ui.Bold
+	return prefix, body, prefixLen
+}
+
+func (c *Core) drawChatLineRow(g *ui.Grid, x, y, w int, line string, start, end, row int) {
+	prefix, body, prefixLen := c.chatLineStyles(line)
+	limit := x + w
+	x += 1 + min(row, 1)*2
+	if start < prefixLen {
+		x = g.Text(x, y, limit, line[start:min(end, prefixLen)], prefix)
+	}
+	if end > prefixLen {
+		g.Text(x, y, limit, line[max(start, prefixLen):end], body)
+	}
+}
+
+func (c *Core) renderChatLines(g *ui.Grid, x, y, w, h int) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	skip, drawn := c.chat.top, 0
+	for _, line := range c.chat.lines {
+		start, col, row := 0, 0, 0
+		for i, r := range line {
+			rw := ui.RuneWidth(r)
+			if col > 0 && col+rw > chatRowWidth(w, row) {
+				if skip > 0 {
+					skip--
+				} else {
+					c.drawChatLineRow(g, x, y+drawn, w, line, start, i, row)
+					drawn++
+				}
+				row++
+				start, col = i, 0
+			}
+			col += rw
+		}
+		if drawn >= h {
+			return
+		}
+		if skip > 0 {
+			skip--
+		} else {
+			c.drawChatLineRow(g, x, y+drawn, w, line, start, len(line), row)
+			drawn++
+		}
+	}
 }
 
 // chatTileMouse handles clicks and the wheel inside the chat tile.
