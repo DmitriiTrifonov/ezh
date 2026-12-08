@@ -25,9 +25,27 @@
 - **Plugins from git.** Capability-checked Lua plugins and Core API process plugins pinned in `plugins.lock`.
 - **Small and tidy.** One Go binary for macOS and Linux. State lives in `~/.ezh` (or `$EZH_HOME`).
 
-## Build and run
+## Install
 
-Requires Go 1.27+. The default tree-sitter build also needs a C compiler.
+Requires Go 1.27+. The default tree-sitter build also needs a C compiler:
+
+```sh
+go install github.com/DmitriiTrifonov/ezh/cmd/ezh@latest
+```
+
+For a pure-Go install without CGO (regex highlighting only):
+
+```sh
+CGO_ENABLED=0 go install -tags notreesitter github.com/DmitriiTrifonov/ezh/cmd/ezh@latest
+```
+
+Run it on a file or project directory:
+
+```sh
+ezh path/to/file
+```
+
+### Build from source
 
 ```sh
 make build          # bin/ezh
@@ -35,7 +53,7 @@ make check          # go vet + CGO and pure-Go test matrices
 bin/ezh path/to/file
 ```
 
-For a pure-Go build with regex highlighting only:
+For a pure-Go build from source:
 
 ```sh
 CGO_ENABLED=0 go build -tags notreesitter -o bin/ezh ./cmd/ezh

@@ -25,4 +25,4 @@
 - Remote (M9): `internal/remote` builds the shell-quoted remote command for `ezh start` and `ezh bridge`; `ezh ssh` attaches the ordinary client to the ssh process's stdio, so the session stays on the remote host and detach only closes ssh. Never pass a remote path unquoted on the command line: ssh joins its command arguments with spaces. `[remote] ssh`, `args` and `ezh` choose the local ssh binary, extra options and the remote executable.
 - Modules: `proxy.golang.org` is unreachable from `go` on the dev machine; fetch with `GOPROXY=direct`.
 - Keymaps: every editing behaviour gets a scenario in `internal/vim/scenario_test.go` (start text + keys → expected text, with `|` for a cursor and `«»` for a selection) that runs under both `vim` and `select`. `TestRandomKeys` must stay green: it feeds random keys, checks for panics and selection invariants, and prints a minimized reproducer when it fails.
-- Before finishing: `make check` and `gofmt -l .` must be clean.
+- Before finishing: `make check` and `gofmt -l .` must be clean. Always ask the user whether to commit and push the changes after every completed task.
