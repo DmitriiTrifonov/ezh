@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -18,7 +19,29 @@ type agentChange struct {
 
 type changesetState struct {
 	files map[string]map[string]*agentChange // agent -> path -> change
+	rev   uint64                             // bumped whenever files changes
+
+	// Cached per-line marks for the active document, rebuilt when the
+	// document, its buffer or the changeset changes.
+	marks        []agentMark
+	marksPath    string
+	marksVersion uint64
+	marksRev     uint64
 }
+
+// agentMark is one line's agent-diff state against the changeset baseline.
+type agentMark uint8
+
+const (
+	agentMarkNone agentMark = iota
+	agentMarkAdded
+	agentMarkModified
+	agentMarkDeleted
+)
+
+// bumpChangeset invalidates the cached gutter marks after the changeset map or
+// a review baseline changed.
+func (c *Core) bumpChangeset() { c.changeset.rev++ }
 
 // NoteAgentEdit records (or refreshes) the changeset entry after an agent edit
 // in propose mode. baseline and baseVersion describe the text before the
@@ -37,9 +60,11 @@ func (c *Core) NoteAgentEdit(agentName, path, baseline string, baseVersion, vers
 	}
 	if ch := files[path]; ch != nil {
 		ch.version = version
+		c.bumpChangeset()
 		return
 	}
 	files[path] = &agentChange{agent: agentName, path: path, baseline: baseline, baseVersion: baseVersion, version: version}
+	c.bumpChangeset()
 }
 
 // ChangesetAgent returns the first agent with pending changes.
@@ -66,6 +91,99 @@ func (c *Core) ChangesetPending(agentName string) bool {
 	return len(c.changeset.files[agentName]) > 0
 }
 
+// changesetForPath returns the first pending change for path across all
+// agents, or nil.
+func (c *Core) changesetForPath(path string) *agentChange {
+	for _, files := range c.changeset.files {
+		if ch := files[path]; ch != nil {
+			return ch
+		}
+	}
+	return nil
+}
+
+// agentSigns reports whether the active document has a pending changeset, so
+// the gutter reserves a column for agent-diff marks.
+func (c *Core) agentSigns() bool {
+	return c.changesetForPath(c.doc.Path) != nil
+}
+
+// rebuildAgentMarks computes the active document's per-line agent-diff marks
+// when the document, its buffer or the changeset changed. It is the agent-diff
+// counterpart of buildGitMarks and runs only on those changes, not per frame.
+func (c *Core) rebuildAgentMarks() {
+	path, version := c.doc.Path, c.doc.buf.Version()
+	if c.changeset.marksPath == path && c.changeset.marksVersion == version && c.changeset.marksRev == c.changeset.rev {
+		return
+	}
+	c.changeset.marksPath, c.changeset.marksVersion, c.changeset.marksRev = path, version, c.changeset.rev
+	ch := c.changesetForPath(path)
+	if ch == nil {
+		c.changeset.marks = c.changeset.marks[:0]
+		return
+	}
+	_, current, err := c.BufferTextPath(path)
+	if err != nil {
+		c.changeset.marks = c.changeset.marks[:0]
+		return
+	}
+	c.changeset.marks = buildAgentMarks(ch.baseline, current)
+}
+
+// agentMarkAt returns the agent-diff mark for a zero-based line of the active
+// document.
+func (c *Core) agentMarkAt(line int) agentMark {
+	if c.changeset.marksPath != c.doc.Path || line < 0 || line >= len(c.changeset.marks) {
+		return agentMarkNone
+	}
+	return c.changeset.marks[line]
+}
+
+// buildAgentMarks maps a line diff from the changeset baseline to the current
+// text into one agentMark per current line, following git's gutter convention:
+// a replacement shows as modified on its first new line, extra additions as
+// added, and a pure deletion on the line that follows it.
+func buildAgentMarks(oldText, newText string) []agentMark {
+	ops := lineDiff(oldText, newText)
+	newLines := 0
+	for _, op := range ops {
+		if op.kind != '-' {
+			newLines++
+		}
+	}
+	marks := make([]agentMark, newLines)
+	for _, h := range hunkRanges(ops) {
+		oldCount := h.oldEnd - h.oldStart
+		newCount := h.newEnd - h.newStart
+		if newCount == 0 {
+			// Pure deletion: mark the line after the removed block.
+			idx := h.newStart
+			if idx >= len(marks) {
+				idx = len(marks) - 1
+			}
+			if idx >= 0 && idx < len(marks) {
+				if marks[idx] == agentMarkAdded {
+					marks[idx] = agentMarkModified
+				} else {
+					marks[idx] = agentMarkDeleted
+				}
+			}
+			continue
+		}
+		if h.newStart >= 0 && h.newStart < len(marks) {
+			if oldCount > 0 {
+				marks[h.newStart] = agentMarkModified
+			} else {
+				marks[h.newStart] = agentMarkAdded
+			}
+		}
+		for nl := h.newStart + 1; nl < h.newEnd && nl < len(marks); nl++ {
+			marks[nl] = agentMarkAdded
+		}
+	}
+	return marks
+}
+
 // OpenChangeset opens the review diff of one agent's changes. An empty agent
 // picks the first pending changeset. It returns the selected file.
 func (c *Core) OpenChangeset(agentName string) (string, error) {
@@ -85,6 +203,53 @@ func (c *Core) OpenChangeset(agentName string) (string, error) {
 		return "", err
 	}
 	return path, nil
+}
+
+// openChangesetList opens the review of pending changes. A single file opens
+// directly; several show a palette listing every agent and file so the user
+// can pick one.
+func (c *Core) openChangesetList(agentName string) error {
+	type entry struct{ agent, path string }
+	var entries []entry
+	agents := make([]string, 0, len(c.changeset.files))
+	for a := range c.changeset.files {
+		agents = append(agents, a)
+	}
+	sort.Strings(agents)
+	for _, a := range agents {
+		if agentName != "" && agentName != a {
+			continue
+		}
+		paths := make([]string, 0, len(c.changeset.files[a]))
+		for p := range c.changeset.files[a] {
+			paths = append(paths, p)
+		}
+		sort.Strings(paths)
+		for _, p := range paths {
+			entries = append(entries, entry{agent: a, path: p})
+		}
+	}
+	if len(entries) == 0 {
+		if agentName == "" {
+			return fmt.Errorf("no proposed changes")
+		}
+		return fmt.Errorf("no proposed changes from %q", agentName)
+	}
+	if len(entries) == 1 {
+		return c.openChangesetFile(entries[0].agent, entries[0].path)
+	}
+	c.palette = paletteState{kind: paletteAgentChanges, title: " Agent changes ", width: 72}
+	c.palette.all = c.palette.all[:0]
+	for _, e := range entries {
+		c.palette.all = append(c.palette.all, paletteItem{
+			label:   e.path,
+			detail:  e.agent,
+			path:    e.path,
+			command: e.agent,
+		})
+	}
+	c.palette.items = append(c.palette.items[:0], c.palette.all...)
+	return nil
 }
 
 func (c *Core) openChangesetFile(agentName, path string) error {
@@ -126,6 +291,7 @@ func (c *Core) versionOf(path string) uint64 {
 // display. When they become equal the changeset is resolved and the review
 // closes.
 func (c *Core) rebuildChangesetReview(current string) error {
+	c.bumpChangeset()
 	ops := lineDiff(c.review.base, current)
 	hunks := hunkRanges(ops)
 	c.review.hunks = hunks

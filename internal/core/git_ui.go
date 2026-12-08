@@ -654,3 +654,17 @@ func (c *Core) gitMarkGlyph(line int) (rune, ui.Style) {
 	}
 	return 0, ui.Style{}
 }
+
+// agentMarkGlyph returns the gutter sign for a zero-based line changed by an
+// agent, drawn in its own column so it stays distinct from git signs.
+func (c *Core) agentMarkGlyph(line int) (rune, ui.Style) {
+	switch c.agentMarkAt(line) {
+	case agentMarkAdded:
+		return '+', c.theme.AgentAdded
+	case agentMarkModified:
+		return '~', c.theme.AgentModified
+	case agentMarkDeleted:
+		return '-', c.theme.AgentDeleted
+	}
+	return 0, ui.Style{}
+}

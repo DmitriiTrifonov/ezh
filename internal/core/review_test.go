@@ -91,6 +91,23 @@ func TestReviewKeys(t *testing.T) {
 	}
 }
 
+func TestReviewRendersInlineBesidePanel(t *testing.T) {
+	c, _ := newCore(t, "a\n")
+	c.ShowTerminal("agent-1", "kimi", markedTerminalFrame('A'))
+	c.ShowReview("tab", "main.go", "a\n", "b\n")
+	var g ui.Grid
+	c.Render(&g)
+
+	// The diff draws inside the editor area, not over the whole screen.
+	if got := g.At(0, 0).Ch; got != '@' {
+		t.Fatalf("review diff not inline in the editor area: %q", got)
+	}
+	// The agent panel stays visible beside the editor.
+	if got := g.At(20, 0).Ch; got != 'A' {
+		t.Fatalf("agent panel hidden by the review: %q", got)
+	}
+}
+
 func TestPanelRenderDoesNotAllocate(t *testing.T) {
 	c, _ := newCore(t, "a\n")
 	frame := term.Frame{Width: 40, Height: 9, Cells: make([]ui.Cell, 40*9)}

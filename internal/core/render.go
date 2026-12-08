@@ -23,6 +23,9 @@ func (c *Core) gutterWidth(s edit.Text) int {
 	if c.gitSigns() {
 		width++ // one column for +, ~ and -
 	}
+	if c.agentSigns() {
+		width++ // one column for an agent's +, ~ and -
+	}
 	return width
 }
 
@@ -44,11 +47,21 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 	}
 
 	rows := c.textRows()
+	c.rebuildAgentMarks()
 	gw := c.gutterWidth(s)
 	gitSigns := c.gitSigns()
+	agentSigns := c.agentSigns()
 	numWidth := gw - 1
 	if gitSigns {
-		numWidth = gw - 2
+		numWidth--
+	}
+	if agentSigns {
+		numWidth--
+	}
+	gitCol := numWidth
+	agentCol := numWidth
+	if gitSigns {
+		agentCol++
 	}
 	tab := c.cfg.TabWidth
 	lines := edit.LastLine(s) + 1
@@ -75,7 +88,12 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 			}
 			if gitSigns {
 				if mark, style := c.gitMarkGlyph(line); mark != 0 {
-					g.Set(numWidth, y0+y, mark, style)
+					g.Set(gitCol, y0+y, mark, style)
+				}
+			}
+			if agentSigns {
+				if mark, style := c.agentMarkGlyph(line); mark != 0 {
+					g.Set(agentCol, y0+y, mark, style)
 				}
 			}
 			if showDiags && line < len(c.lsp.lineSeverity) {

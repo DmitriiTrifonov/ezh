@@ -257,6 +257,9 @@ The session opens the worktree once a buffer is inside a git repository.
 Gutter signs show worktree changes against HEAD: + added, ~ modified,
 - deleted. Status shows the branch, ahead/behind and the changed-file count.
 
+When an agent's proposed changes are pending for the active file, a second
+gutter column shows the same +, ~ and - signs against the agent's baseline.
+
   ]c / [c            next / previous change
   Space g s          stage the hunk under the cursor
   Space g r          revert the hunk under the cursor

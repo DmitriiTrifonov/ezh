@@ -137,12 +137,19 @@ func (c *Core) ReviewKey(key string) ReviewDecision {
 	return ReviewNone
 }
 
+// renderReview draws the active review diff inside the editor area so the tab
+// strip, status line and any surrounding tool windows stay visible. It does
+// not allocate in steady state.
 func (c *Core) renderReview(g *ui.Grid) ui.Cursor {
-	rows := max(g.H-1, 0)
+	th := &c.theme
+	g.Fill(0, 0, g.W, g.H, ' ', th.Text)
+	c.renderTabs(g)
+	y0 := c.tabRows()
+	rows := c.textRows()
 	for y := 0; y < rows && c.review.top+y < len(c.review.lines); y++ {
 		lineNo := c.review.top + y
 		line := c.review.lines[lineNo]
-		st := c.theme.Text
+		st := th.Text
 		if strings.HasPrefix(line, "+") {
 			st.Fg = ui.Palette(2)
 		} else if strings.HasPrefix(line, "-") {
@@ -161,11 +168,16 @@ func (c *Core) renderReview(g *ui.Grid) ui.Cursor {
 				}
 			}
 		}
-		g.Text(0, y, g.W, line, st)
+		g.Text(0, y0+y, g.W, line, st)
 	}
-	g.Fill(0, rows, g.W, 1, ' ', c.theme.Status)
-	g.Text(0, rows, g.W, c.review.status, c.theme.Status)
-	return ui.Cursor{Shape: ui.CursorHidden}
+	statusRow := g.H - 2
+	if statusRow >= 0 {
+		g.Fill(0, statusRow, g.W, 1, ' ', th.Status)
+		g.Text(0, statusRow, g.W, c.review.status, th.Status)
+	}
+	cur := ui.Cursor{Shape: ui.CursorHidden}
+	c.renderMessage(g, &cur)
+	return cur
 }
 
 // hunkAtLine returns the hunk whose display range contains line, or nil.

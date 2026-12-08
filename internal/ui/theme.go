@@ -27,6 +27,9 @@ type Theme struct {
 	DiagnosticError, DiagnosticWarn   Style
 	DiagnosticInfo, DiagnosticHint    Style
 	GitAdded, GitModified, GitDeleted Style
+	// Agent* mark the lines an agent changed relative to its baseline, in a
+	// dedicated gutter column so they stay distinct from git signs.
+	AgentAdded, AgentModified, AgentDeleted Style
 	// Syntax is indexed by syntax.Kind.
 	Syntax [8]Style
 }
@@ -52,6 +55,9 @@ func DefaultTheme() Theme {
 		GitAdded:        Style{Fg: Palette(107)},
 		GitModified:     Style{Fg: Palette(173)},
 		GitDeleted:      Style{Fg: Palette(167)},
+		AgentAdded:      Style{Fg: Palette(171)},
+		AgentModified:   Style{Fg: Palette(140)},
+		AgentDeleted:    Style{Fg: Palette(132)},
 	}
 	t.Syntax = [8]Style{
 		{},                               // plain

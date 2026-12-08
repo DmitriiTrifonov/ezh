@@ -848,7 +848,7 @@ func (c *Core) exec(line string) {
 	case "task":
 		c.taskCommand(arg)
 	case "review", "changeset":
-		if _, err := c.OpenChangeset(arg); err != nil {
+		if err := c.openChangesetList(arg); err != nil {
 			c.fail(err.Error())
 		}
 	case "git":

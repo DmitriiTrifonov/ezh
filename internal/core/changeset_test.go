@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/DmitriiTrifonov/ezh/internal/buffer"
+	"github.com/DmitriiTrifonov/ezh/internal/ui"
 )
 
 // agentEdit applies text on behalf of an agent and records a proposed
@@ -99,6 +100,56 @@ func TestChangesetRejectAllAndClose(t *testing.T) {
 	}
 	if !c.ChangesetPending("mcp") {
 		t.Fatal("closing the review discarded the changeset")
+	}
+}
+
+func TestAgentGutterMarks(t *testing.T) {
+	c, path := newCore(t, "a\nb\nc\n")
+	agentEdit(t, c, path, "kimi", "a\nB\nc\nd\n")
+
+	current, _ := c.BufferText()
+	marks := buildAgentMarks("a\nb\nc\n", current)
+	if len(marks) != 4 {
+		t.Fatalf("marks = %d lines, want 4", len(marks))
+	}
+	if marks[1] != agentMarkModified || marks[3] != agentMarkAdded {
+		t.Fatalf("marks = %v, want line 1 modified and line 3 added", marks)
+	}
+
+	var g ui.Grid
+	c.Render(&g)
+	if got := g.At(3, 1).Ch; got != '~' {
+		t.Fatalf("line 2 gutter = %q, want ~", got)
+	}
+	if got := g.At(3, 3).Ch; got != '+' {
+		t.Fatalf("line 4 gutter = %q, want +", got)
+	}
+}
+
+func TestChangesetListPalette(t *testing.T) {
+	// Several files across agents: :agent review lists them.
+	c, path := newCore(t, "a\n")
+	agentEdit(t, c, path, "kimi", "b\n")
+	c.NoteAgentEdit("kimi", "/elsewhere/other.go", "x\n", 0, 1)
+	c.NoteAgentEdit("mcp", "/tmp/third.go", "y\n", 0, 1)
+	if err := c.openChangesetList(""); err != nil {
+		t.Fatal(err)
+	}
+	if c.palette.kind != paletteAgentChanges {
+		t.Fatalf("palette kind = %d, want agent changes", c.palette.kind)
+	}
+	if len(c.palette.all) != 3 {
+		t.Fatalf("palette has %d entries, want 3", len(c.palette.all))
+	}
+
+	// A single file opens directly.
+	c2, path2 := newCore(t, "a\n")
+	agentEdit(t, c2, path2, "kimi", "b\n")
+	if err := c2.openChangesetList(""); err != nil {
+		t.Fatal(err)
+	}
+	if _, active := c2.ActiveReview(); !active {
+		t.Fatal("a single-file changeset did not open directly")
 	}
 }
 

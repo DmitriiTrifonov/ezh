@@ -103,7 +103,7 @@ func (c *Core) agentCommand(arg string) {
 		if len(f) == 2 {
 			id = f[1]
 		}
-		if _, err := c.OpenChangeset(id); err != nil {
+		if err := c.openChangesetList(id); err != nil {
 			c.fail(err.Error())
 		}
 	case "close", "stop":
