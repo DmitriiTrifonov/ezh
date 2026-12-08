@@ -1,0 +1,25 @@
+# IDE shell & syntax highlighting
+
+The command line accepts one initial file; open more inside the session:
+
+```
+:tabnew [file]       :tabnext       :tabprev       :tabclose
+:vsplit [file]       :only          :wincmd h|l|w|c
+:project             :search        :actions
+:set number          :set nonumber
+:help [topic]        # full manual; F1 / Space ? open a quick reference
+```
+
+`gt` and `gT` switch to the next and previous tab from Normal mode.
+
+`Space e` toggles the project tree, `Space Space` opens Search Everywhere, and `Space a` opens Find Action. `Ctrl-w h/l/w/c` switches or closes editor splits. Tabs, the tree, palettes and split borders also work with the mouse; right-click opens a context menu. `F1` or `Space ?` opens a filterable quick reference, and `:help [topic]` opens the full manual in a scratch tab (`:q` closes it).
+
+## Tree-sitter grammars
+
+Install a grammar with `git` and a C compiler available in `PATH`:
+
+```sh
+bin/ezh grammar fetch go
+```
+
+Supported names are `go`, `rust`, `python`, `javascript`, `typescript`, `tsx`, `json`, `c`, `cpp` and `lua`. Sources go to `$EZH_HOME/cache/grammars`, temporary compiler files to `$EZH_HOME/cache/tmp`, and the dynamic library and highlight query to `$EZH_HOME/grammars`. Nothing is installed globally.

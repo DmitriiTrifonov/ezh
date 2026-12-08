@@ -1,0 +1,106 @@
+# Agents, MCP, ACP and tasks
+
+## MCP bridge
+
+To let Kimi Code access the editor, print the MCP configuration for the running session:
+
+```sh
+bin/ezh mcp config --session myproj
+```
+
+Merge the printed `mcpServers` entry into `~/.kimi-code/mcp.json` (or `$KIMI_CODE_HOME/mcp.json`). ezh never modifies Kimi's configuration. Start a new Kimi session after changing this file.
+
+For Antigravity CLI, ask ezh for the ready-to-run registration command (`--client agy` is an alias):
+
+```sh
+bin/ezh mcp config --session myproj --client antigravity
+```
+
+It prints `agy mcp add ezh -- ezh mcp --session myproj --agent antigravity`; run it, and Antigravity stores the server in `~/.gemini/config/mcp_config.json`. A workspace can use `.agents/mcp_config.json` with the same `mcpServers` entry instead. ezh never edits Antigravity's configuration itself.
+
+The bridge exposes `session_info`, `buffer_list`/`buffer_read`/`buffer_edit`/`buffer_save`, `ui_reveal`/`ui_notify`/`ui_ask`, `diagnostics_get`, `lsp_hover`/`lsp_definition`/`lsp_references`/`lsp_rename`, `lsp_code_actions`/`lsp_apply_code_action`, `git_status`/`git_diff`/`git_stage`/`git_commit`, `task_list`/`task_run`/`task_output`, and the `debug_*` tools. LSP tools work on buffers that are open in the session; `diagnostics_get` with an empty path returns problems for every open buffer. `ui_ask` blocks until a human answers and survives client detach; `ezh mcp --agent kimi` names the connection for policies and the action log.
+
+## Running agents in tiled panels
+
+Start and manage an agent from inside ezh:
+
+```
+:agent                 # run agents.default
+:agent kimi            # shorthand for :agent run -- kimi
+:agent antigravity     # shorthand for :agent run -- agy
+:agent agy             # same, using the binary name
+:agent list
+:agent show kimi-1
+:agent close kimi-1
+:agent tile left|right|top|bottom
+:agent resize <cells>
+:agent full            # expand the focused panel to the whole screen
+:agent hide
+:agent focus
+```
+
+`ezh agent antigravity`/`ezh agent agy` and `ezh agent acp antigravity`/`ezh agent acp agy` do the same from a shell. Install Antigravity CLI (`agy`) and sign in once with `agy` or `agy acp --login`; `agy acp` reuses those cached credentials.
+
+`ezh agent run -- kimi` from another terminal in the same project starts the same kind of server-owned panel. Multiple visible panels share the selected side of the editor, so code and agents remain on screen together.
+
+You can set a default command with arguments in `~/.ezh/config/config.toml`:
+
+```toml
+[agents]
+default = ["kimi", "--continue"]
+```
+
+Then `ezh agent run` and `:agent run` use that command. There is no built-in default, and an explicit command after `--` overrides the setting. The CLI must be installed and available in `PATH`.
+
+## ACP chat
+
+`:agent acp kimi` (or the explicit `:agent acp -- kimi acp`) starts an ACP agent in a chat window instead of a PTY. `:agent acp antigravity` (or `:agent acp agy`) is the same for Antigravity CLI (`agy acp`), and `:agent acp opencode` for OpenCode (`opencode acp`). `Enter` sends a prompt, `Ctrl-c` cancels the turn, `Esc` hides the window while the agent keeps running, and `:agent show <id>` reopens it. Permission requests appear in the same approvals window as MCP policies (`y` allows, `n` rejects). `EZH_AGY_REAL=1 go test ./internal/acp -run TestRealAntigravity` checks a signed-in Antigravity CLI.
+
+## Policies and edit review
+
+MCP edits use the `propose` mode by default: `:agent review kimi` opens the accumulated changes, `y`/`n` accept or revert a hunk, `]h`/`[h` move between hunks, `Y`/`N` handle the whole file and `Ctrl-s` saves. Set `mode = "direct"` in the policy to apply edits immediately.
+
+```toml
+[agents]
+mode = "propose"
+allow = ["buffer.read", "lsp.*", "diagnostics.*", "search.*", "git.status", "git.diff"]
+ask   = ["buffer.edit", "task.run", "git.stage"]
+deny  = ["git.push", "git.commit"]
+
+[agents.policies.kimi]
+mode = "direct"
+deny = ["git.push"]
+```
+
+The same table can live in a project's `.ezh.toml`; project values win. `ask` requests wait in a queue when no client is attached, and the status bar shows `⚙ 2 agents · 1 waiting`.
+
+## Isolated worktrees
+
+Give an agent an isolated worktree and leave the branch for review:
+
+```sh
+ezh agent run --worktree feature-x -- kimi
+ezh agent acp --worktree feature-y -- kimi acp
+:agent run --worktree feature-z -- opencode
+```
+
+The worktree is created under `$EZH_HOME/state/worktrees/<session>/`; the original checkout stays on its branch. Review the result with ordinary git commands (`git diff main...feature-x`) or a second ezh session.
+
+## Project tasks
+
+Project tasks come from `.ezh.toml` and run in the server:
+
+```toml
+[tasks.test]
+command = ["go", "test", "./..."]
+
+[tasks.lint]
+command = ["go", "vet", "./..."]
+dir = "internal"
+```
+
+`:task run test`, `:task list` and `:task output` control them from the editor; agents use the `task_run`/`task_output` MCP tools.
+
+## Panel navigation and logs
+
+`F10` returns keyboard focus to the editor without hiding agent panels; from a full-screen panel it restores the tiled layout. `:agent full` (or `Ctrl-q f` in a panel) expands the focused panel to the whole screen, and repeating the command tiles it back. The wheel and `Shift-PgUp`/`Shift-PgDn` scroll the panel history; when the agent app enables mouse reporting, wheel events are forwarded to it so full-screen TUIs scroll their own transcript. `Space i` focuses or cycles visible panels, or opens the agent list when none are visible. In a focused panel, `Ctrl-q i` cycles panels, `Ctrl-q a` hides the panel without stopping its process, and `Ctrl-q d` detaches the TUI. When an agent exits, focus returns to the editor but its final screen remains visible; `ezh agent show <id>` can reopen it from a shell. `:agent log <id>` opens the structured action log written to `$EZH_HOME/state/agents/`.
