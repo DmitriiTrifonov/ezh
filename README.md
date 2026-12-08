@@ -1,6 +1,12 @@
-# ezh
+<p align="center">
+  <img src="docs/logo.png" alt="ezh logo" width="180" />
+</p>
 
-A terminal IDE that combines vim keys with IntelliJ IDEA tooling and is built for AI agents.
+<h1 align="center">ezh</h1>
+
+<p align="center">
+  A terminal IDE that combines vim keys with IntelliJ IDEA tooling and is built for AI agents.
+</p>
 
 > Early stage: the multi-file IDE shell, detachable server sessions, remote sessions over SSH, tree-sitter highlighting, language servers, a DAP debugger, git integration, MCP, ACP, tiled agent terminals and git-installed plugins are implemented.
 
