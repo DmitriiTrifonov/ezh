@@ -64,6 +64,21 @@ func rows(c *Core) ([]string, ui.Cursor) {
 	return out, cur
 }
 
+func TestSetMouseCapture(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	if !c.MouseCapture() {
+		t.Fatal("mouse capture is off by default")
+	}
+	keys(c, ":set mouse=off<CR>")
+	if c.MouseCapture() {
+		t.Fatal(":set mouse=off did not release the mouse")
+	}
+	keys(c, ":set mouse=on<CR>")
+	if !c.MouseCapture() {
+		t.Fatal(":set mouse=on did not capture the mouse")
+	}
+}
+
 func TestEditSaveQuit(t *testing.T) {
 	c, path := newCore(t, "package main\n")
 	keys(c, "Afoo<Esc>")

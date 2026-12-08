@@ -33,9 +33,6 @@ func attach(scr tcell.Screen, rw io.ReadWriteCloser, opt Options) error {
 		return err
 	}
 	defer scr.Fini()
-	if opt.Mouse {
-		scr.EnableMouse(tcell.MouseDragEvents)
-	}
 	scr.EnablePaste()
 
 	cli := rpc.NewClient(rw)
@@ -47,6 +44,10 @@ func attach(scr tcell.Screen, rw io.ReadWriteCloser, opt Options) error {
 		frames:   make(chan proto.Frame, 1),
 		detached: make(chan struct{}),
 		quit:     make(chan struct{}),
+	}
+	if opt.Mouse {
+		scr.EnableMouse(tcell.MouseDragEvents)
+		r.mouseOn = true
 	}
 	r.register()
 
@@ -129,7 +130,8 @@ type remote struct {
 	detached chan struct{}
 	quit     chan struct{}
 
-	mouse mouseState
+	mouse   mouseState
+	mouseOn bool // the screen currently captures the mouse
 
 	detachOnce sync.Once
 	quitOnce   sync.Once
@@ -214,6 +216,14 @@ func (r *remote) resize() {
 func (r *remote) apply(f proto.Frame) {
 	if f.Width <= 0 || f.Height <= 0 {
 		return
+	}
+	if f.Mouse != r.mouseOn {
+		if f.Mouse {
+			r.scr.EnableMouse(tcell.MouseDragEvents)
+		} else {
+			r.scr.DisableMouse()
+		}
+		r.mouseOn = f.Mouse
 	}
 	if f.Full || f.Width != r.p.g.W || f.Height != r.p.g.H {
 		r.p.g.Resize(f.Width, f.Height)

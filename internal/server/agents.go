@@ -266,6 +266,11 @@ func (s *Session) resizeAgents() {
 		return
 	}
 	for _, size := range sizes {
+		// A hidden or collapsed panel has no size; never turn that into a
+		// zero-dimension resize, because terminal applications reject it.
+		if size.Width <= 0 || size.Height <= 0 {
+			continue
+		}
 		p, info, ok := s.agents.Get(size.ID)
 		if !ok || !info.Running {
 			continue

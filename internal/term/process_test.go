@@ -37,6 +37,40 @@ func TestProcessInputAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestProcessResizeKeepsPositiveSize(t *testing.T) {
+	p, err := Start(Options{Command: []string{"/bin/cat"}, Width: 0, Height: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if w, h := p.Size(); w != 80 || h != 24 {
+		t.Fatalf("default size = %dx%d, want 80x24", w, h)
+	}
+	for _, size := range []struct {
+		name string
+		w, h int
+	}{
+		{"zero width", 0, 24},
+		{"zero height", 80, 0},
+		{"negative", -1, 24},
+		{"wrapped width", 1 << 16, 24},
+		{"wrapped height", 80, 1 << 16},
+	} {
+		if err := p.Resize(size.w, size.h); err == nil {
+			t.Fatalf("%s: Resize(%d, %d) succeeded", size.name, size.w, size.h)
+		}
+		if w, h := p.Size(); w != 80 || h != 24 {
+			t.Fatalf("%s: size changed to %dx%d", size.name, w, h)
+		}
+	}
+	if err := p.Resize(100, 30); err != nil {
+		t.Fatal(err)
+	}
+	if w, h := p.Size(); w != 100 || h != 30 {
+		t.Fatalf("valid resize left %dx%d", w, h)
+	}
+}
+
 func waitForText(t *testing.T, p *Process, output <-chan struct{}, want string) {
 	t.Helper()
 	deadline := time.After(3 * time.Second)

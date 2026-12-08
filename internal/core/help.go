@@ -340,7 +340,8 @@ Click puts the cursor, drag selects, double/triple click selects a word or
 line, the wheel scrolls under the pointer. In an agent panel that enables
 mouse reporting the wheel goes to the agent app instead, so full-screen TUIs
 scroll their own transcript. Right-click opens the context menu, split borders
-resize by dragging. Shift+drag gives the mouse to the terminal.
+resize by dragging. :set mouse=off hands the pointer back to the terminal
+for native text selection; :set mouse=on captures it again.
 
 ## Commands
 ----------

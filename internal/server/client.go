@@ -67,8 +67,9 @@ func (cc *clientConn) close() {
 	})
 }
 
-// writer sends the latest frame. Frames are dropped rather than queued: a
-// slow client gets the next full state, not a backlog.
+// writer sends the pending frame. A frame that has not been sent yet is
+// merged by sendFrame, so a slow client gets every change in one diff instead
+// of a backlog or a full repaint.
 func (cc *clientConn) writer() {
 	for {
 		select {
@@ -92,9 +93,25 @@ func (cc *clientConn) writer() {
 	}
 }
 
+// sendFrame queues a frame. If the writer has not sent the previous one yet,
+// the new cells are merged into it. That keeps every change while the client
+// still receives diffs: replacing a dropped diff with a full frame would make
+// a busy agent repaint the whole screen on every update.
 func (cc *clientConn) sendFrame(f *proto.Frame) {
 	cc.mu.Lock()
-	cc.pending = f
+	if prev := cc.pending; prev != nil {
+		if prev.Full || f.Full || prev.Width != f.Width || prev.Height != f.Height {
+			prev.Full = true
+		}
+		prev.Width, prev.Height = f.Width, f.Height
+		prev.Cells = append(prev.Cells, f.Cells...)
+		prev.Seq = f.Seq
+		prev.Cursor = f.Cursor
+		prev.Title = f.Title
+		prev.Mouse = f.Mouse
+	} else {
+		cc.pending = f
+	}
 	cc.mu.Unlock()
 	select {
 	case cc.wake <- struct{}{}:
@@ -169,7 +186,7 @@ func (cc *clientConn) render(c *core.Core) {
 		return
 	}
 	w, h := cc.w, cc.h
-	full := cc.full || cc.pending != nil || cc.grid.W != w || cc.grid.H != h
+	full := cc.full || cc.grid.W != w || cc.grid.H != h
 	cc.mu.Unlock()
 
 	c.Resize(w, h)
@@ -205,6 +222,7 @@ func (cc *clientConn) render(c *core.Core) {
 		Cells:  cells,
 		Cursor: proto.Cursor{X: cur.X, Y: cur.Y, Shape: uint8(cur.Shape)},
 		Title:  c.Title(),
+		Mouse:  c.MouseCapture(),
 	})
 }
 

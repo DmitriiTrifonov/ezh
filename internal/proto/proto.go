@@ -203,6 +203,10 @@ type Frame struct {
 	Cells  []Cell `json:"cells,omitempty"`
 	Cursor Cursor `json:"cursor"`
 	Title  string `json:"title,omitempty"`
+	// Mouse tells the client whether to capture the mouse. It mirrors
+	// `:set mouse=on|off`, so a client can give the pointing device back to
+	// the surrounding terminal for native text selection.
+	Mouse bool `json:"mouse,omitempty"`
 }
 
 // BufferInfo describes the session buffer for buffer.list and events.

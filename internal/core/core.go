@@ -192,6 +192,11 @@ func (c *Core) Warn(s string) { c.fail(s) }
 // Info shows a status message from the server or a subsystem.
 func (c *Core) Info(s string) { c.info(s) }
 
+// MouseCapture reports whether clients should capture the mouse. `:set
+// mouse=off` hands the pointer back to the surrounding terminal, where native
+// text selection works even when an agent enables mouse reporting.
+func (c *Core) MouseCapture() bool { return c.cfg.Mouse }
+
 // Title is the terminal window title.
 func (c *Core) Title() string {
 	if c.merge.active {
@@ -818,8 +823,12 @@ func (c *Core) exec(line string) {
 		case "notoolstrip":
 			c.cfg.ToolStrip = false
 			c.terminalLayoutDirty = true
+		case "mouse", "mouse=on", "mouse=1":
+			c.cfg.Mouse = true
+		case "nomouse", "mouse=off", "mouse=0":
+			c.cfg.Mouse = false
 		default:
-			c.fail("usage: :set number|nonumber|inlayhints|noinlayhints|toolstrip|notoolstrip")
+			c.fail("usage: :set number|nonumber|inlayhints|noinlayhints|toolstrip|notoolstrip|mouse=on|mouse=off")
 		}
 	case "buffer", "b":
 		t, err := c.buffer(arg)

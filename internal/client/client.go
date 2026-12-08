@@ -46,7 +46,7 @@ func run(scr tcell.Screen, c *core.Core, opt Options) error {
 		return err
 	}
 	defer scr.Fini()
-	t := &term{scr: scr, core: c}
+	t := &term{scr: scr, core: c, mouseOn: opt.Mouse}
 	if opt.Mouse {
 		scr.EnableMouse(tcell.MouseDragEvents)
 	}
@@ -113,10 +113,11 @@ func run(scr tcell.Screen, c *core.Core, opt Options) error {
 }
 
 type term struct {
-	scr   tcell.Screen
-	core  *core.Core
-	p     painter
-	mouse mouseState
+	scr     tcell.Screen
+	core    *core.Core
+	p       painter
+	mouse   mouseState
+	mouseOn bool // the screen currently captures the mouse
 }
 
 // painter owns the screen-side state of a frame. Both the in-process client
@@ -173,6 +174,14 @@ func suspend(scr tcell.Screen) bool {
 
 // paint renders a frame and sends only the cells that changed.
 func (t *term) paint() {
+	if on := t.core.MouseCapture(); on != t.mouseOn {
+		if on {
+			t.scr.EnableMouse(tcell.MouseDragEvents)
+		} else {
+			t.scr.DisableMouse()
+		}
+		t.mouseOn = on
+	}
 	cur := t.core.Render(&t.p.g)
 	t.p.paint(t.scr, cur, t.core.Title())
 }

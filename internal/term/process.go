@@ -48,16 +48,21 @@ type Process struct {
 	waitErr  error
 }
 
+// maxWinsize is the largest PTY size: pty.Winsize stores columns and rows in
+// uint16, so a bigger value would wrap to zero and send a 0x0 resize to the
+// application.
+const maxWinsize = 1<<16 - 1
+
 // Start launches a command in a new terminal session.
 func Start(opt Options) (*Process, error) {
 	if len(opt.Command) == 0 {
 		return nil, errors.New("term: empty command")
 	}
 	w, h := opt.Width, opt.Height
-	if w <= 0 {
+	if w <= 0 || w > maxWinsize {
 		w = 80
 	}
-	if h <= 0 {
+	if h <= 0 || h > maxWinsize {
 		h = 24
 	}
 	cmd := exec.Command(opt.Command[0], opt.Command[1:]...)
@@ -153,10 +158,15 @@ func (p *Process) Size() (int, int) {
 	return p.vt.Size()
 }
 
-// Resize changes both the PTY and virtual screen dimensions.
+// Resize changes both the PTY and virtual screen dimensions. Columns and rows
+// outside 1..65535 are rejected: a zero or wrapped size would crash terminal
+// applications that must render a positive window.
 func (p *Process) Resize(w, h int) error {
 	if w <= 0 || h <= 0 {
 		return errors.New("term: dimensions must be positive")
+	}
+	if w > maxWinsize || h > maxWinsize {
+		return errors.New("term: dimensions are too large")
 	}
 	p.viewMu.Lock()
 	p.vt.Resize(w, h)

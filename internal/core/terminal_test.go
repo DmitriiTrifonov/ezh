@@ -500,6 +500,31 @@ func TestVisibleTerminalsUpdateAndCycleFocus(t *testing.T) {
 	}
 }
 
+func TestTerminalSizesStayPositiveWhenScreenIsTiny(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowTerminal("agent-1", "kimi", markedTerminalFrame('A'))
+	for _, size := range [][2]int{{0, 0}, {1, 1}, {2, 1}, {1, 2}, {5, 3}, {80, 24}} {
+		c.Resize(size[0], size[1])
+		for _, s := range c.TerminalSizes() {
+			if s.Width <= 0 || s.Height <= 0 {
+				t.Fatalf("screen %dx%d: PTY size %dx%d is not positive", size[0], size[1], s.Width, s.Height)
+			}
+		}
+		if w, h := c.TerminalSize(); w <= 0 || h <= 0 {
+			t.Fatalf("screen %dx%d: focused PTY size %dx%d is not positive", size[0], size[1], w, h)
+		}
+	}
+	c.Resize(1, 1)
+	if !c.ToggleTerminalFull() {
+		t.Fatal("full-screen panel did not open at 1x1")
+	}
+	for _, s := range c.TerminalSizes() {
+		if s.Width <= 0 || s.Height <= 0 {
+			t.Fatalf("full-screen PTY size %dx%d is not positive", s.Width, s.Height)
+		}
+	}
+}
+
 func TestTerminalDirectionsAndResize(t *testing.T) {
 	for _, direction := range []string{"left", "right", "top", "bottom"} {
 		t.Run(direction, func(t *testing.T) {
