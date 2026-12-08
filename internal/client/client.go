@@ -288,6 +288,8 @@ func keyName(ev *tcell.EventKey) string {
 			return "<S-F5>"
 		case tcell.KeyF11:
 			return "<S-F11>"
+		case tcell.KeyEnter:
+			return "<S-CR>"
 		}
 	}
 	if mod&tcell.ModAlt != 0 && k == tcell.KeyEnter {

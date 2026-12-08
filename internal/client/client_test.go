@@ -48,6 +48,7 @@ func TestKeyName(t *testing.T) {
 		{tcell.NewEventKey(tcell.KeyF1, 0, 0), "<F1>"},
 		{tcell.NewEventKey(tcell.KeyCtrlSpace, 0, 0), "<C-Space>"},
 		{tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModAlt), "<A-CR>"},
+		{tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModShift), "<S-CR>"},
 		// Ghostty with a Russian layout sends the Cyrillic codepoint with
 		// ModCtrl instead of a control byte.
 		{tcell.NewEventKey(tcell.KeyRune, 'й', tcell.ModCtrl), "<C-q>"},

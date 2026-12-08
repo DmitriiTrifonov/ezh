@@ -239,8 +239,9 @@ Diagnostics appear as gutter markers, underlines and an E/W counter.
   F10                   return to the editor, panel stays visible
   Ctrl-q i/a/f/d        cycle / hide / full screen / detach client
 
-In an ACP chat window Enter sends the prompt, Ctrl-c cancels the turn and
-Esc closes the window while the agent keeps running. Permission requests use
+In an ACP chat window Enter sends the prompt, Shift-Enter or Alt-Enter inserts
+a newline, Ctrl-c cancels the turn and Esc closes the window while the agent keeps running.
+Permission requests use
 the same approvals window as MCP agents: y allows, n rejects. Set
 [agents.acp] permissions = "ask" (default), "semi" or "auto" in config.toml,
 or pass --permissions on :agent acp. Semi mode approves read-only tool kinds

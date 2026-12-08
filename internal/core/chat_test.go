@@ -139,29 +139,38 @@ func TestChatColorsRolesAndShowsInputHints(t *testing.T) {
 	}
 }
 
-func TestChatLongInputScrollsHorizontally(t *testing.T) {
+func TestChatInputWrapsAndShowsEveryLine(t *testing.T) {
 	c, _ := newCore(t, "hello\n")
 	c.ShowChat("acp-1", "agent", nil, false, "ready")
-	keys(c, "a very long prompt whose end must stay visible")
+	keys(c, "a very long prompt whose beginning and end must stay visible<S-CR>вторая строка")
 	var g ui.Grid
-	c.Render(&g)
+	cursor := c.Render(&g)
 	index := c.terminalIndex("acp-1")
 	x, y, w, h := c.terminalRect(index)
-	inputRow := make([]rune, 0, w)
-	for col := x; col < x+w; col++ {
-		inputRow = append(inputRow, g.At(col, y+h-2).Ch)
+	inputRows := chatInputRows(c.chat.input, w)
+	if inputRows < 3 {
+		t.Fatalf("input rows = %d, want wrapped text and an explicit newline", inputRows)
 	}
-	if got := string(inputRow); !strings.Contains(got, "stay visible") || strings.Contains(got, "a very long") {
-		t.Fatalf("scrolled input row = %q", got)
+	var input strings.Builder
+	for row := 0; row < inputRows; row++ {
+		for col := x + 3; col < x+w; col++ {
+			input.WriteRune(g.At(col, y+h-1-inputRows+row).Ch)
+		}
+		input.WriteByte('\n')
 	}
-	cursor := c.Render(&g)
-	if cursor.X != x+w-1 || cursor.Y != y+h-2 {
+	for _, want := range []string{"a very long", "ng and end must", "stay visible", "вторая строка"} {
+		if !strings.Contains(input.String(), want) {
+			t.Errorf("input rows do not contain %q:\n%s", want, input.String())
+		}
+	}
+	if cursor.X != x+3+ui.TextWidth("вторая строка") || cursor.Y != y+h-2 {
 		t.Fatalf("input cursor = %+v, tile = (%d, %d, %d, %d)", cursor, x, y, w, h)
 	}
 	keys(c, "<CR>")
 	req, ok := c.TakeChatRequest()
-	if !ok || req.Text != "a very long prompt whose end must stay visible" {
-		t.Fatalf("long prompt request = %+v, ok=%v", req, ok)
+	want := "a very long prompt whose beginning and end must stay visible\nвторая строка"
+	if !ok || req.Text != want {
+		t.Fatalf("multiline prompt request = %+v, ok=%v", req, ok)
 	}
 }
 

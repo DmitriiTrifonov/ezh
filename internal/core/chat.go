@@ -156,6 +156,10 @@ func (c *Core) chatKey(k string) {
 		c.chat.input = ""
 		c.chat.follow = true
 		c.chat.top = max(len(c.chat.lines)-1, 0)
+	case "<S-CR>", "<A-CR>":
+		if !c.chat.closed {
+			c.chat.input += "\n"
+		}
 	case "<BS>":
 		if c.chat.input != "" {
 			_, size := utf8.DecodeLastRuneInString(c.chat.input)
@@ -191,8 +195,8 @@ func (c *Core) chatKey(k string) {
 func (c *Core) chatRows() int {
 	if c.chat.id != "" {
 		if index := c.terminalIndex(c.chat.id); index >= 0 {
-			_, _, _, h := c.terminalRect(index)
-			return max(h-2, 1)
+			_, _, w, h := c.terminalRect(index)
+			return max(h-chatInputRows(c.chat.input, w)-1, 1)
 		}
 	}
 	return max(c.h-3, 1)
@@ -211,10 +215,31 @@ func (c *Core) chatStatusLine() string {
 	return "ready"
 }
 
-// renderChatTile draws the conversation, input line and cursor inside the chat
-// tile's content rect. It runs on the render path, so it must not allocate.
+// chatInputRows is the number of rows needed to show the whole input.
+func chatInputRows(s string, w int) int {
+	rows, col := 1, 0
+	visible := max(w-4, 1)
+	for _, r := range s {
+		if r == '\n' {
+			rows++
+			col = 0
+			continue
+		}
+		rw := ui.RuneWidth(r)
+		if col > 0 && col+rw > visible {
+			rows++
+			col = 0
+		}
+		col += rw
+	}
+	return rows
+}
+
+// renderChatTile draws the conversation, wrapped input and cursor inside the
+// chat tile's content rect. It runs on the render path, so it must not allocate.
 func (c *Core) renderChatTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Cursor {
-	transcript := max(h-1, 0)
+	inputRows := chatInputRows(c.chat.input, w)
+	transcript := max(h-inputRows, 0)
 	maxTop := max(c.chatDisplayRows(w)-transcript, 0)
 	if c.chat.follow {
 		c.chat.top = maxTop
@@ -222,21 +247,11 @@ func (c *Core) renderChatTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Curso
 	c.chat.top = min(max(c.chat.top, 0), maxTop)
 	c.renderChatLines(g, x, y, w, transcript)
 
-	iy := y + h - 1
-	g.Fill(x, iy, w, 1, ' ', c.theme.ChatInput)
+	iy := y + transcript
+	g.Fill(x, iy, w, min(inputRows, h), ' ', c.theme.ChatInput)
 	promptStyle := c.theme.ChatUser
 	promptStyle.Bg = c.theme.ChatInput.Bg
 	g.Text(x+1, iy, x+w, "›", promptStyle)
-	start := 0
-	width := ui.TextWidth(c.chat.input)
-	visible := max(w-4, 0)
-	for i, r := range c.chat.input {
-		if width <= visible {
-			break
-		}
-		start = i + utf8.RuneLen(r)
-		width -= ui.RuneWidth(r)
-	}
 	if c.chat.input == "" {
 		hintStyle := c.theme.ChatInput
 		hintStyle.Fg = ui.Palette(244)
@@ -249,13 +264,35 @@ func (c *Core) renderChatTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Curso
 		}
 		g.Text(x+3, iy, x+w-1, hint, hintStyle)
 	} else {
-		g.Text(x+3, iy, x+w, c.chat.input[start:], c.theme.ChatInput)
+		start, col, row := 0, 0, 0
+		visible := max(w-4, 1)
+		for i, r := range c.chat.input {
+			rw := ui.RuneWidth(r)
+			if r == '\n' || col > 0 && col+rw > visible {
+				g.Text(x+3, iy+row, x+w, c.chat.input[start:i], c.theme.ChatInput)
+				row++
+				start, col = i, 0
+				if r == '\n' {
+					start = i + 1
+					continue
+				}
+			}
+			col += rw
+		}
+		g.Text(x+3, iy+row, x+w, c.chat.input[start:], c.theme.ChatInput)
 	}
 	if !focused {
 		return ui.Cursor{Shape: ui.CursorHidden}
 	}
-	cx := min(3+width, max(w-1, 0))
-	return ui.Cursor{X: x + cx, Y: iy, Shape: ui.CursorBar}
+	lastBreak := strings.LastIndexByte(c.chat.input, '\n')
+	lastLine := c.chat.input[lastBreak+1:]
+	lastRows := chatInputRows(lastLine, w)
+	lastWidth := ui.TextWidth(lastLine)
+	if lastRows > 1 {
+		lastWidth -= (lastRows - 1) * max(w-4, 1)
+	}
+	cx := min(3+lastWidth, max(w-1, 0))
+	return ui.Cursor{X: x + cx, Y: iy + inputRows - 1, Shape: ui.CursorBar}
 }
 
 func chatRowWidth(w, row int) int {
