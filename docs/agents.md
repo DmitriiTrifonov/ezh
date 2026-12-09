@@ -54,7 +54,7 @@ Then `ezh agent run` and `:agent run` use that command. There is no built-in def
 
 ## ACP chat
 
-`:agent acp kimi` (or the explicit `:agent acp -- kimi acp`) starts an ACP agent in a chat window instead of a PTY. `:agent acp antigravity` (or `:agent acp agy`) is the same for Antigravity CLI (`agy acp`), and `:agent acp opencode` for OpenCode (`opencode acp`). `Enter` sends a prompt, `Shift-Enter` or `Alt-Enter` inserts a newline, `Ctrl-c` cancels the turn, `Esc` hides the window while the agent keeps running, and `:agent show <id>` reopens it. Responses preserve newlines and format Markdown headings, bold text and inline code; slash-command responses start after a blank line. Permission requests appear in the same approvals window as MCP policies (`y` allows, `n` rejects). `EZH_AGY_REAL=1 go test ./internal/acp -run TestRealAntigravity` checks a signed-in Antigravity CLI.
+`:agent acp kimi` (or the explicit `:agent acp -- kimi acp`) starts an ACP agent in a chat window instead of a PTY. `:agent acp antigravity` (or `:agent acp agy`) is the same for Antigravity CLI (`agy acp`), and `:agent acp opencode` for OpenCode (`opencode acp`). `Enter` sends a prompt, `Shift-Enter` or `Alt-Enter` inserts a newline, `Ctrl-c` cancels the turn, `Esc` hides the window while the agent keeps running, and `:agent show <id>` reopens it. Responses preserve newlines and format Markdown headings, bold text and inline code; slash-command responses start after a blank line. `/clear` clears both the agent context and the visible transcript. Permission requests appear in the same approvals window as MCP policies (`y` allows, `n` rejects). `EZH_AGY_REAL=1 go test ./internal/acp -run TestRealAntigravity` checks a signed-in Antigravity CLI.
 
 ## Policies and edit review
 

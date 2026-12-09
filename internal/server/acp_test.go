@@ -204,6 +204,29 @@ func TestACPChatWindow(t *testing.T) {
 	}
 }
 
+func TestACPClearPromptClearsTranscript(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	_, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := s.acpAgent(info.ID)
+	a.prompt("first message")
+	if len(a.lines) == 0 {
+		t.Fatal("first prompt produced no transcript")
+	}
+	a.prompt(" /clear ")
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, line := range a.lines {
+		if strings.HasPrefix(line, "connected to") || strings.HasPrefix(line, "you:") {
+			t.Fatalf("/clear left old transcript lines: %q", a.lines)
+		}
+	}
+}
+
 func TestACPPermissionUsesApprovalWindow(t *testing.T) {
 	t.Setenv("GO_WANT_SERVER_ACP", "1")
 	opt, s, _, cleanup := newTestSession(t, "package main\n")

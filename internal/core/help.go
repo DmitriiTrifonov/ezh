@@ -241,8 +241,8 @@ Diagnostics appear as gutter markers, underlines and an E/W counter.
 
 In an ACP chat window Enter sends the prompt, Shift-Enter or Alt-Enter inserts
 a newline, Ctrl-c cancels the turn and Esc closes the window while the agent keeps running.
-Permission requests use
-the same approvals window as MCP agents: y allows, n rejects. Set
+The /clear command clears the agent context and visible transcript. Permission
+requests use the same approvals window as MCP agents: y allows, n rejects. Set
 [agents.acp] permissions = "ask" (default), "semi" or "auto" in config.toml,
 or pass --permissions on :agent acp. Semi mode approves read-only tool kinds
 (auto_approve, by default read, search and think) without asking; auto mode

@@ -84,6 +84,16 @@ func (c *Core) ChatAppend(id, text string) {
 	c.chat.lines[len(c.chat.lines)-1] += text
 }
 
+// ClearChat removes the visible transcript while keeping the conversation open.
+func (c *Core) ClearChat(id string) {
+	if !c.chat.active || c.chat.id != id {
+		return
+	}
+	c.chat.lines = c.chat.lines[:0]
+	c.chat.top = 0
+	c.chat.follow = true
+}
+
 // SetChatBusy updates the running state and status line of the chat.
 func (c *Core) SetChatBusy(id string, busy bool, status string) {
 	if !c.chat.active || c.chat.id != id {

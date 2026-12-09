@@ -10,16 +10,17 @@ const (
 type toolStripItem struct {
 	name string
 	icon rune
+	dx   int
 	kind panelKind
 	id   string
 }
 
-// toolStripItems uses narrow, non-emoji BMP runes (East Asian Width N/Na) so
-// every terminal font renders them at a single cell width with uniform weight.
+// toolStripItems uses non-emoji BMP runes. The project sandwich is the sole
+// East Asian Ambiguous exception; ezh measures it as one cell.
 var toolStripItems = [toolStripCount]toolStripItem{
-	{name: "project", icon: '⊞', kind: panelProject, id: projectPanelID},
+	{name: "project", icon: '≡', kind: panelProject, id: projectPanelID},
 	{name: "commit", icon: '✓', kind: panelCommit, id: commitPanelID},
-	{name: "git", icon: '⇄', kind: panelGit, id: gitPanelID},
+	{name: "git", icon: '⇄', dx: -1, kind: panelGit, id: gitPanelID},
 	{name: "problems", icon: '!', kind: panelProblems, id: problemsPanelID},
 	{name: "debug", icon: '▸', kind: panelDebug, id: debugPanelID},
 	{name: "agent", icon: '✦', kind: panelChat},
@@ -69,18 +70,19 @@ func (c *Core) renderToolStrip(g *ui.Grid) {
 			continue
 		}
 		open, focused := c.toolStripItemState(item)
+		iconX := 1 + item.dx
 		switch {
 		case focused:
 			g.Set(0, y, '▎', accent)
-			g.Set(1, y, item.icon, accent)
+			g.Set(iconX, y, item.icon, accent)
 		case open:
 			g.Set(0, y, '▎', c.theme.StatusDim)
-			g.Set(1, y, item.icon, c.theme.Status)
+			g.Set(iconX, y, item.icon, c.theme.Status)
 		case c.toolStripItemCollapsed(item):
 			g.Set(0, y, '·', c.theme.StatusDim)
-			g.Set(1, y, item.icon, c.theme.StatusDim)
+			g.Set(iconX, y, item.icon, c.theme.StatusDim)
 		default:
-			g.Set(1, y, item.icon, c.theme.StatusDim)
+			g.Set(iconX, y, item.icon, c.theme.StatusDim)
 		}
 	}
 }

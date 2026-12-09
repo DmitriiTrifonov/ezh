@@ -63,6 +63,12 @@ func TestToolStripClickTogglesTiles(t *testing.T) {
 	if cell := g.At(toolStripWidthCells-1, 0); cell.Ch != '│' {
 		t.Fatalf("tool strip right border = %q, want '│'", cell.Ch)
 	}
+	if cell := g.At(1, c.toolStripY[0]); cell.Ch != '≡' {
+		t.Fatalf("project icon = %q, want '≡'", cell.Ch)
+	}
+	if cell := g.At(0, c.toolStripY[2]); cell.Ch != '⇄' {
+		t.Fatalf("left-aligned git icon = %q, want '⇄'", cell.Ch)
+	}
 
 	// Clicking the Project icon opens Project on the left, clicking again collapses it.
 	projY := c.toolStripY[0]
@@ -128,8 +134,10 @@ func TestToolStripIconsSingleWidthAndFocusedStyle(t *testing.T) {
 		if w := runewidth.RuneWidth(item.icon); w != 1 {
 			t.Errorf("icon %q (%U) for %s has width %d, want 1", item.icon, item.icon, item.name, w)
 		}
-		if w := ambiguous.RuneWidth(item.icon); w != 1 {
-			t.Errorf("icon %q (%U) for %s is East-Asian ambiguous (width %d)", item.icon, item.icon, item.name, w)
+		if item.icon != '≡' {
+			if w := ambiguous.RuneWidth(item.icon); w != 1 {
+				t.Errorf("icon %q (%U) for %s is East-Asian ambiguous (width %d)", item.icon, item.icon, item.name, w)
+			}
 		}
 	}
 

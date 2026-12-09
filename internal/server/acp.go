@@ -321,12 +321,23 @@ func (a *acpAgent) prompt(text string) {
 		return
 	}
 	a.busy = true
-	a.lines = append(a.lines, "you: "+text)
-	if strings.HasPrefix(text, "/") {
-		a.lines = append(a.lines, "")
+	clear := strings.TrimSpace(text) == "/clear"
+	if clear {
+		a.lines = a.lines[:0]
+		a.messageKey = ""
+	} else {
+		a.lines = append(a.lines, "you: "+text)
+		if strings.HasPrefix(text, "/") {
+			a.lines = append(a.lines, "")
+		}
 	}
 	a.mu.Unlock()
-	a.s.run(func(c *core.Core) { c.SetChatBusy(a.id, true, "working") })
+	a.s.run(func(c *core.Core) {
+		if clear {
+			c.ClearChat(a.id)
+		}
+		c.SetChatBusy(a.id, true, "working")
+	})
 	a.s.invalidateClients()
 
 	ctx := a.s.ctx
