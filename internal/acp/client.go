@@ -38,10 +38,12 @@ type Options struct {
 	OnExit       func(error)
 }
 
-// Implementation identifies the client or the agent.
+// Implementation identifies the client or the agent. Version is always
+// serialized: some agents reject initialize when clientInfo.version is missing
+// or empty, so Initialize fills a default before sending.
 type Implementation struct {
 	Name    string `json:"name"`
-	Version string `json:"version,omitempty"`
+	Version string `json:"version"`
 }
 
 // AuthMethod is one authentication method advertised by the agent.
@@ -227,8 +229,16 @@ func (s *Session) PID() int {
 	return s.cmd.Process.Pid
 }
 
-// Initialize negotiates the protocol version and capabilities.
+// Initialize negotiates the protocol version and capabilities. An empty
+// client version falls back to Options.Version and finally "dev", because
+// agents such as Nessy reject a clientInfo without a non-empty version.
 func (s *Session) Initialize(ctx context.Context, client Implementation) (InitializeResult, error) {
+	if client.Version == "" {
+		client.Version = s.opt.Version
+	}
+	if client.Version == "" {
+		client.Version = "dev"
+	}
 	var out InitializeResult
 	err := s.request(ctx, "initialize", map[string]any{
 		"protocolVersion":    ProtocolVersion,

@@ -38,6 +38,36 @@ func TestACPServerHelperProcess(t *testing.T) {
 		}
 		switch m.Method {
 		case "initialize":
+			// Nessy v0.14.4 and similar agents require a non-empty
+			// clientInfo.version; reject the handshake without it so the tests
+			// catch a regression.
+			var p struct {
+				ClientInfo struct {
+					Name    string `json:"name"`
+					Version string `json:"version"`
+				} `json:"clientInfo"`
+			}
+			_ = json.Unmarshal(m.Params, &p)
+			if p.ClientInfo.Version == "" {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "id": m.ID,
+					"error": map[string]any{
+						"code":    -32602,
+						"message": `Invalid params: clientInfo.version._errors: ["Invalid input: expected string, received undefined"]`,
+					},
+				})
+				continue
+			}
+			if want := os.Getenv("EZH_TEST_ACP_VERSION"); want != "" && p.ClientInfo.Version != want {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "id": m.ID,
+					"error": map[string]any{
+						"code":    -32602,
+						"message": "Invalid params: clientInfo.version is " + p.ClientInfo.Version + ", want " + want,
+					},
+				})
+				continue
+			}
 			_ = enc.Encode(map[string]any{
 				"jsonrpc": "2.0", "id": m.ID,
 				"result": map[string]any{
@@ -143,6 +173,23 @@ func TestACPPresetAntigravity(t *testing.T) {
 	}
 	if info.Kind != "acp" || !info.Running {
 		t.Fatalf("preset info = %+v", info)
+	}
+	if err := s.closeACPAgent(info.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestACPClientVersion(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	t.Setenv("EZH_TEST_ACP_VERSION", "9.9.9")
+	_, s, _, cleanup := newTestSessionWith(t, "package main\n", func(o *Options) {
+		o.Version = "9.9.9"
+	})
+	defer cleanup()
+
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := s.closeACPAgent(info.ID); err != nil {
 		t.Fatal(err)

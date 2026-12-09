@@ -38,6 +38,9 @@ type Options struct {
 	Agents    config.Agents
 	Languages map[string]config.Language
 	Debuggers map[string]config.Debugger // DAP adapters by name; defaults when nil
+	// Version is the ezh version ACP agents see in clientInfo; empty means
+	// "dev", so an agent that requires the field still connects.
+	Version string
 	// Notify shows a desktop notification; nil disables it (tests).
 	Notify func(title, body string)
 }

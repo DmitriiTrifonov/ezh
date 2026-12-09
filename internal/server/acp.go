@@ -126,6 +126,7 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 		Dir:          dir,
 		Env:          []string{"EZH_SESSION=" + s.opts.Name, "EZH_AGENT_ID=" + id},
 		Log:          logFile,
+		Version:      s.clientVersion(),
 		OnUpdate:     a.update,
 		OnPermission: a.permission,
 		OnExit:       a.exit,
@@ -147,7 +148,7 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	hello, err := cli.Initialize(ctx, acp.Implementation{Name: "ezh"})
+	hello, err := cli.Initialize(ctx, acp.Implementation{Name: "ezh", Version: s.clientVersion()})
 	if err == nil {
 		_, err = cli.NewSession(ctx, dir)
 	}
@@ -177,6 +178,16 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 	s.showChat(a)
 	s.syncAgentStatus()
 	return a.info(), nil
+}
+
+// clientVersion is the ezh version reported to ACP agents in clientInfo. Some
+// agents (Nessy v0.14.4) reject initialize with an empty or missing version, so
+// a direct embedder that does not set Options.Version still gets a usable one.
+func (s *Session) clientVersion() string {
+	if s.opts.Version != "" {
+		return s.opts.Version
+	}
+	return "dev"
 }
 
 // acpAuthHint names the command that refreshes cached credentials for a known

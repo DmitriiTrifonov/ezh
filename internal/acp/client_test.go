@@ -36,6 +36,33 @@ func TestACPHelperProcess(t *testing.T) {
 		}
 		switch m.Method {
 		case "initialize":
+			var p struct {
+				ClientInfo struct {
+					Name    string `json:"name"`
+					Version string `json:"version"`
+				} `json:"clientInfo"`
+			}
+			_ = json.Unmarshal(m.Params, &p)
+			if p.ClientInfo.Version == "" {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "id": m.ID,
+					"error": map[string]any{
+						"code":    -32602,
+						"message": `Invalid params: clientInfo.version._errors: ["Invalid input: expected string, received undefined"]`,
+					},
+				})
+				continue
+			}
+			if want := os.Getenv("GO_WANT_ACP_VERSION"); want != "" && p.ClientInfo.Version != want {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "id": m.ID,
+					"error": map[string]any{
+						"code":    -32602,
+						"message": "Invalid params: clientInfo.version is " + p.ClientInfo.Version + ", want " + want,
+					},
+				})
+				continue
+			}
 			_ = enc.Encode(map[string]any{
 				"jsonrpc": "2.0", "id": m.ID,
 				"result": map[string]any{
@@ -117,6 +144,25 @@ func startTestSession(t *testing.T, updates *[]SessionUpdate, perms *[]Permissio
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	return s
+}
+
+func TestInitializeFillsClientVersion(t *testing.T) {
+	t.Setenv("GO_WANT_ACP_VERSION", "2.3.4")
+	s, err := Start(Options{
+		Command: []string{os.Args[0], "-test.run=TestACPHelperProcess"},
+		Env:     []string{"GO_WANT_ACP_HELPER=1"},
+		Version: "2.3.4",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := s.Initialize(ctx, Implementation{Name: "ezh"}); err != nil {
+		t.Fatalf("initialize without an explicit client version: %v", err)
+	}
 }
 
 func TestInitializePromptAndPermission(t *testing.T) {
