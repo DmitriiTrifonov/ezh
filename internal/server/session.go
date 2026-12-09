@@ -542,7 +542,17 @@ func (s *Session) loop() {
 		case <-reload:
 			reload = nil
 			for path := range pending {
+				agentID := s.externalReviewAgent()
+				before, oldText, beforeErr := s.core.BufferTextPath(path)
 				s.core.DiskChangedPath(path)
+				if agentID != "" && beforeErr == nil {
+					if after, newText, err := s.core.BufferTextPath(path); err == nil && after.Version != before.Version && newText != oldText {
+						s.core.NoteAgentEdit(agentID, path, oldText, before.Version, after.Version)
+						if _, active := s.core.ActiveReview(); !active {
+							_, _ = s.core.OpenChangeset(agentID)
+						}
+					}
+				}
 				delete(pending, path)
 			}
 			s.collectLSP(s.core)

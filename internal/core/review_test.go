@@ -99,8 +99,17 @@ func TestReviewRendersInlineBesidePanel(t *testing.T) {
 	c.Render(&g)
 
 	// The diff draws inside the editor area, not over the whole screen.
-	if got := g.At(0, 0).Ch; got != '@' {
-		t.Fatalf("review diff not inline in the editor area: %q", got)
+	diffY := c.tabRows()
+	if diffY != 0 {
+		if got := g.At(0, 0).Ch; got != ' ' {
+			t.Fatalf("review tab not inline in the editor area: %q", got)
+		}
+	}
+	if got := g.At(0, diffY).Ch; got != '@' {
+		t.Fatalf("review diff not inline below its tab: %q", got)
+	}
+	if !strings.Contains(gridText(&g), reviewAcceptLabel) || !strings.Contains(gridText(&g), reviewDeclineLabel) {
+		t.Fatalf("review actions are not visible:\n%s", gridText(&g))
 	}
 	// The agent panel stays visible beside the editor.
 	if got := g.At(20, 0).Ch; got != 'A' {

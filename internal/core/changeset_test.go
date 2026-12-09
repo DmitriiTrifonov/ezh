@@ -153,6 +153,37 @@ func TestChangesetListPalette(t *testing.T) {
 	}
 }
 
+func TestChangesetMouseAcceptAndDecline(t *testing.T) {
+	c, path := newCore(t, "a\nb\n")
+	c.Resize(80, 20)
+	agentEdit(t, c, path, "kimi", "a\nB\n")
+	if _, err := c.OpenChangeset("kimi"); err != nil {
+		t.Fatal(err)
+	}
+	x, y, w, h := c.editorArea()
+	_, declineX := reviewButtonPositions(w)
+	c.ReviewMouse(Mouse{X: x + declineX + 1, Y: y + h - 2, Action: Press})
+	if _, active := c.ActiveReview(); active {
+		t.Fatal("decline left the review open")
+	}
+	if got := readFile(t, path); got != "a\nb\n" {
+		t.Fatalf("decline did not save the baseline: %q", got)
+	}
+
+	agentEdit(t, c, path, "kimi", "a\nB\n")
+	if _, err := c.OpenChangeset("kimi"); err != nil {
+		t.Fatal(err)
+	}
+	acceptX, _ := reviewButtonPositions(w)
+	c.ReviewMouse(Mouse{X: x + acceptX + 1, Y: y + h - 2, Action: Press})
+	if _, active := c.ActiveReview(); active {
+		t.Fatal("accept left the review open")
+	}
+	if got := text(c); got != "a\nB\n" {
+		t.Fatalf("accept changed the proposed text: %q", got)
+	}
+}
+
 func TestChangesetRejectStale(t *testing.T) {
 	c, path := newCore(t, "a\n")
 	agentEdit(t, c, path, "kimi", "b\n")

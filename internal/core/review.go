@@ -15,6 +15,11 @@ const (
 	ReviewReject
 )
 
+const (
+	reviewAcceptLabel  = "[Accept]"
+	reviewDeclineLabel = "[Decline]"
+)
+
 type reviewKind uint8
 
 const (
@@ -137,13 +142,53 @@ func (c *Core) ReviewKey(key string) ReviewDecision {
 	return ReviewNone
 }
 
-// renderReview draws the active review diff inside the editor area so the tab
-// strip, status line and any surrounding tool windows stay visible. It does
-// not allocate in steady state.
+// ReviewMouse handles the review's buttons and scrolling. Declining a
+// whole-file changeset also saves the restored text.
+func (c *Core) ReviewMouse(m Mouse) ReviewDecision {
+	if c.review.kind == reviewNone {
+		return ReviewNone
+	}
+	x, y, width, height := c.editorArea()
+	m.X -= x
+	m.Y -= y
+	switch m.Action {
+	case WheelUp:
+		return c.ReviewKey("k")
+	case WheelDown:
+		return c.ReviewKey("j")
+	case Press:
+	default:
+		return ReviewNone
+	}
+	if m.Y != height-2 {
+		return ReviewNone
+	}
+	acceptX, declineX := reviewButtonPositions(width)
+	if m.X >= acceptX && m.X < acceptX+len(reviewAcceptLabel) {
+		return c.ReviewKey("Y")
+	}
+	if m.X >= declineX && m.X < declineX+len(reviewDeclineLabel) {
+		return c.ReviewKey("N")
+	}
+	return ReviewNone
+}
+
+func reviewButtonPositions(width int) (acceptX, declineX int) {
+	declineX = max(width-len(reviewDeclineLabel), 0)
+	acceptX = max(declineX-len(reviewAcceptLabel)-2, 0)
+	return acceptX, declineX
+}
+
+// renderReview draws the active review diff inside the editor area so any
+// surrounding tool windows stay visible. It does not allocate in steady state.
 func (c *Core) renderReview(g *ui.Grid) ui.Cursor {
 	th := &c.theme
 	g.Fill(0, 0, g.W, g.H, ' ', th.Text)
-	c.renderTabs(g)
+	if c.tabRows() != 0 {
+		x := g.Text(0, 0, g.W, " REVIEW ", th.ModeNormal)
+		x = g.Text(x, 0, g.W, c.review.title, th.ModeNormal)
+		g.Text(x, 0, g.W, " ", th.ModeNormal)
+	}
 	y0 := c.tabRows()
 	rows := c.textRows()
 	for y := 0; y < rows && c.review.top+y < len(c.review.lines); y++ {
@@ -174,6 +219,11 @@ func (c *Core) renderReview(g *ui.Grid) ui.Cursor {
 	if statusRow >= 0 {
 		g.Fill(0, statusRow, g.W, 1, ' ', th.Status)
 		g.Text(0, statusRow, g.W, c.review.status, th.Status)
+		acceptX, declineX := reviewButtonPositions(g.W)
+		acceptStyle := ui.Style{Fg: c.theme.Status.Bg, Bg: ui.Palette(2), Attr: ui.Bold}
+		declineStyle := ui.Style{Fg: c.theme.Status.Bg, Bg: ui.Palette(1), Attr: ui.Bold}
+		g.Text(acceptX, statusRow, g.W, reviewAcceptLabel, acceptStyle)
+		g.Text(declineX, statusRow, g.W, reviewDeclineLabel, declineStyle)
 	}
 	cur := ui.Cursor{Shape: ui.CursorHidden}
 	c.renderMessage(g, &cur)

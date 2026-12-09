@@ -332,7 +332,7 @@ func (c *Core) rebuildChangesetReview(current string) error {
 	if c.review.selected < 0 {
 		c.review.selected = 0
 	}
-	c.review.status = fmt.Sprintf(" REVIEW %s  hunk %d/%d  y accept · n revert · ]h/[h · Y all · N none · Ctrl-s save · q close",
+	c.review.status = fmt.Sprintf(" REVIEW %s  hunk %d/%d  y accept · n revert · ]h/[h · Y accept all · N decline+save · Ctrl-s save · q close",
 		c.review.title, c.review.selected+1, len(hunks))
 	return nil
 }
@@ -387,7 +387,7 @@ func (c *Core) changesetKey(key string) ReviewDecision {
 		return ReviewNone
 	case "n", "N", "т", "Т":
 		if key == "N" || key == "Т" {
-			c.revertAllHunks()
+			c.declineAllHunks()
 		} else {
 			c.revertChangesetHunk()
 		}
@@ -489,6 +489,16 @@ func (c *Core) revertAllHunks() {
 	}
 	c.review.version = c.versionOf(c.review.path)
 	c.rebuildChangesetReview(ch.baseline)
+}
+
+func (c *Core) declineAllHunks() {
+	path := c.review.path
+	c.revertAllHunks()
+	if c.review.kind == reviewNone {
+		if _, _, err := c.SaveBufferPath(path); err != nil {
+			c.fail("save declined changes: " + err.Error())
+		}
+	}
 }
 
 func (c *Core) replaceFile(path string, version uint64, text string) error {

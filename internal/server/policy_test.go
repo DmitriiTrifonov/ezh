@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -115,13 +116,45 @@ func TestChangesetReviewFromEditor(t *testing.T) {
 	defer tui.Close()
 	initialize(t, tui)
 	frames := attachTUI(t, tui, 100, 14, "")
-	typeCommand(t, tui, ":review")
 	waitForFrame(t, frames, "hunk 1/1")
 	notify(t, tui, proto.MethodInputKey, proto.InputKey{Key: "n"})
 	waitForFrame(t, frames, "NORMAL")
 	read = callT[proto.BufferReadResult](t, agent, proto.MethodBufferRead, proto.BufferReadParams{})
 	if read.Text != "a\nb\n" {
 		t.Fatalf("reject did not restore the baseline: %q", read.Text)
+	}
+}
+
+func TestPTYExternalEditOpensReview(t *testing.T) {
+	opt, sess, _, cleanup := newTestSessionWith(t, "a\nb\n", nil)
+	defer cleanup()
+	started, err := sess.startAgent([]string{"sh", "-c", "sleep 30"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if p, _, ok := sess.agents.Get(started.ID); ok {
+			_ = p.Close()
+		}
+	}()
+
+	tui := dialSession(t, opt.Paths, opt.Name)
+	defer tui.Close()
+	initialize(t, tui)
+	frames := attachTUI(t, tui, 100, 14, "")
+	read := callT[proto.BufferReadResult](t, tui, proto.MethodBufferRead, proto.BufferReadParams{})
+	if err := os.WriteFile(read.Buffer.Path, []byte("a\nB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "hunk 1/1")
+	notify(t, tui, proto.MethodInputKey, proto.InputKey{Key: "N"})
+	waitForFrame(t, frames, "NORMAL")
+	data, err := os.ReadFile(read.Buffer.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "a\nb\n" {
+		t.Fatalf("decline did not restore the external edit: %q", data)
 	}
 }
 

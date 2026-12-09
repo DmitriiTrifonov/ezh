@@ -185,6 +185,9 @@ func (s *Session) register(cc *clientConn) {
 			file = b.Path
 			if propose && file != "" {
 				c.NoteAgentEdit(cc.agentID, file, baseline, baseVer, version)
+				if _, active := c.ActiveReview(); !active {
+					_, _ = c.OpenChangeset(cc.agentID)
+				}
 			}
 		}) {
 			return nil, rpc.Internal(errors.New("session is stopping"))
@@ -400,16 +403,30 @@ func (s *Session) register(cc *clientConn) {
 		}
 		var terminalID string
 		var forward *core.TerminalMouse
+		var reviewID string
+		var decision core.ReviewDecision
+		var resolvedAgent, resolvedPath string
+		var changesetResolved bool
 		s.input(cc, func(c *core.Core) {
-			if _, review := c.ActiveReview(); !review {
-				c.Mouse(core.Mouse{X: in.X, Y: in.Y, Action: action, Ctrl: in.Ctrl})
-				if ev, ok := c.TakeTerminalMouse(); ok {
-					forward = &ev
-				} else if action == core.WheelUp || action == core.WheelDown {
-					terminalID, _ = c.ActiveTerminal()
-				}
+			if id, review := c.ActiveReview(); review {
+				reviewID = id
+				decision = c.ReviewMouse(core.Mouse{X: in.X, Y: in.Y, Action: action})
+				resolvedAgent, resolvedPath, changesetResolved = c.TakeChangesetResolved()
+				return
+			}
+			c.Mouse(core.Mouse{X: in.X, Y: in.Y, Action: action, Ctrl: in.Ctrl})
+			if ev, ok := c.TakeTerminalMouse(); ok {
+				forward = &ev
+			} else if action == core.WheelUp || action == core.WheelDown {
+				terminalID, _ = c.ActiveTerminal()
 			}
 		})
+		if changesetResolved {
+			s.journal.Append(agent.Entry{Agent: resolvedAgent, Method: "changeset.review", Detail: resolvedPath, Result: "ok"})
+		}
+		if decision != core.ReviewNone {
+			s.finishReview(reviewID, decision)
+		}
 		if forward != nil {
 			if p, _, ok := s.agents.Get(forward.ID); ok {
 				_ = p.Write(term.MouseBytes(term.MouseReport{

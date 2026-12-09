@@ -237,6 +237,23 @@ func (s *Session) allAgents() []agent.Info {
 	return append(list, s.acpList()...)
 }
 
+// externalReviewAgent identifies the only running agent that can change the
+// project directly. With several such agents the writer cannot be attributed
+// reliably from a filesystem event, so no automatic review is opened.
+func (s *Session) externalReviewAgent() string {
+	id := ""
+	for _, info := range s.allAgents() {
+		if !info.Running || info.Dir != s.dir || info.Worktree != "" || info.Kind == "acp" && info.Permissions == config.ACPAuto {
+			continue
+		}
+		if id != "" {
+			return ""
+		}
+		id = info.ID
+	}
+	return id
+}
+
 // showChat renders an ACP conversation, keeping the server's transcript as
 // the source of truth.
 func (s *Session) showChat(a *acpAgent) {
