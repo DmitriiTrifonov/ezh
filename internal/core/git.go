@@ -136,6 +136,7 @@ func (c *Core) SetGitRepo(root string) {
 	c.git.summary = ""
 	c.git.status = c.git.status[:0]
 	c.git.byPath = nil
+	c.project.statuses = nil
 	c.git.diffPath = ""
 	c.git.headHunks = nil
 	c.git.workHunks = nil
@@ -273,6 +274,7 @@ func (c *Core) SetGitStatus(st git.Status) {
 	for _, f := range st.Files {
 		c.git.byPath[c.gitAbsolute(f.Path)] = f
 	}
+	c.updateProjectGitStatus()
 	if c.git.commit.active {
 		c.syncCommitFiles()
 	}

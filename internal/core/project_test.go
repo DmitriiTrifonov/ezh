@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DmitriiTrifonov/ezh/internal/git"
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
 )
 
@@ -72,6 +73,108 @@ func TestProjectMouse(t *testing.T) {
 	c.Mouse(Mouse{X: x + 2, Y: y + index, Action: Press})
 	if c.doc.Path != other || c.projectFocused() {
 		t.Fatalf("mouse opened %q, tile focus %v", c.doc.Path, c.projectFocused())
+	}
+}
+
+func TestProjectGitStatusColors(t *testing.T) {
+	c, path := newCore(t, "one\n")
+	root := filepath.Dir(path)
+	for _, name := range []string{"new.go", "ignored.go", "pkg/other.go", "vendor/ignored.go"} {
+		target := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.SetGitRepo(root)
+	c.showProjectPanel()
+	c.SetGitStatus(git.Status{Files: []git.FileStatus{
+		{Path: "main.go", Worktree: 'M', Unstaged: true},
+		{Path: "new.go", Index: 'A', Staged: true},
+		{Path: "ignored.go", Ignored: true},
+		{Path: "pkg/other.go", Untracked: true},
+		{Path: "vendor/", Ignored: true},
+	}})
+	projectSelect(t, c, "vendor")
+	c.projectActivate()
+	for _, test := range []struct {
+		name  string
+		style ui.Style
+	}{
+		{"main.go", c.theme.GitModified},
+		{"new.go", c.theme.GitAdded},
+		{"ignored.go", c.theme.GitIgnored},
+		{"pkg", c.theme.GitAdded},
+		{"vendor", c.theme.GitIgnored},
+	} {
+		index := projectSelect(t, c, test.name)
+		if got := c.projectEntryStyle(&c.project.entries[index]); got != test.style {
+			t.Errorf("%s style = %+v, want %+v", test.name, got, test.style)
+		}
+	}
+}
+
+func TestProjectContextMenuFileOperations(t *testing.T) {
+	c, path := newCore(t, "one\n")
+	root := filepath.Dir(path)
+	other := filepath.Join(root, "other.txt")
+	if err := os.WriteFile(other, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c.toggleProject()
+	rows(c)
+	index := projectSelect(t, c, "other.txt")
+	x, y, _, _ := c.terminalRect(c.terminalIndex(projectPanelID))
+	c.Mouse(Mouse{X: x + 2, Y: y + index, Action: Context})
+	if c.palette.kind != paletteProject {
+		t.Fatal("right click did not open the project menu")
+	}
+	keys(c, "<Down><CR>") // New File
+	keys(c, "created.txt<CR>")
+	if c.doc.Path != filepath.Join(root, "created.txt") || c.projectFocused() {
+		t.Fatalf("new file opened %q, project focus %v", c.doc.Path, c.projectFocused())
+	}
+	if got := readFile(t, c.doc.Path); got != "" {
+		t.Fatalf("new file contents %q", got)
+	}
+
+	keys(c, " e")
+	projectSelect(t, c, "other.txt")
+	c.openProjectContext(2, 2)
+	keys(c, "<Down><Down><Down><CR>") // Rename
+	keys(c, "<C-u>renamed.txt<CR>")
+	if _, err := os.Stat(filepath.Join(root, "renamed.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(other); !os.IsNotExist(err) {
+		t.Fatalf("old path still exists: %v", err)
+	}
+
+	projectSelect(t, c, "renamed.txt")
+	c.openProjectContext(2, 2)
+	keys(c, "<Down><Down><Down><Down><CR>") // Delete opens confirmation
+	if c.palette.kind != paletteProjectDelete {
+		t.Fatal("delete did not ask for confirmation")
+	}
+	keys(c, "<Up><CR>")
+	if _, err := os.Stat(filepath.Join(root, "renamed.txt")); !os.IsNotExist(err) {
+		t.Fatalf("deleted path still exists: %v", err)
+	}
+}
+
+func TestProjectContextMenuCreatesDirectory(t *testing.T) {
+	c, path := newCore(t, "one\n")
+	root := filepath.Dir(path)
+	c.toggleProject()
+	projectSelect(t, c, "main.go")
+	c.openProjectContext(2, 2)
+	keys(c, "<Down><Down><CR>")
+	keys(c, "pkg<CR>")
+	info, err := os.Stat(filepath.Join(root, "pkg"))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("new directory: info=%v err=%v", info, err)
 	}
 }
 

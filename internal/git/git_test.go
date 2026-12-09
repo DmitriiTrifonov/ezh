@@ -119,6 +119,22 @@ func TestStatusDiffStageAndCommit(t *testing.T) {
 	}
 }
 
+func TestStatusIncludesIgnoredFiles(t *testing.T) {
+	repo := testRepo(t)
+	writeFile(t, repo.Root, ".gitignore", "ignored.txt\n")
+	writeFile(t, repo.Root, "ignored.txt", "secret\n")
+	status, err := repo.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range status.Files {
+		if file.Path == "ignored.txt" && file.Ignored {
+			return
+		}
+	}
+	t.Fatalf("ignored file missing from status: %+v", status.Files)
+}
+
 func TestAmendKeepsOneCommit(t *testing.T) {
 	repo := testRepo(t)
 	ctx := context.Background()

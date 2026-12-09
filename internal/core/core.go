@@ -293,6 +293,15 @@ func (c *Core) Key(k string) {
 			return
 		}
 	}
+	if c.inCmd {
+		c.msg = ""
+		c.cmdKey(k)
+		return
+	}
+	if c.palette.kind != 0 {
+		c.paletteKey(k)
+		return
+	}
 	if c.terminal.id != "" && c.terminal.kind != panelTerminal {
 		c.componentKey(k)
 		return
@@ -675,8 +684,13 @@ func (c *Core) cmdKey(k string) {
 	switch k {
 	case "<Esc>", "<C-c>":
 		c.inCmd = false
+		c.project.input = projectInputNone
 	case "<CR>":
 		c.inCmd = false
+		if c.project.input != projectInputNone {
+			c.applyProjectInput(string(c.cmd))
+			return
+		}
 		c.exec(string(c.cmd))
 	case "<BS>":
 		if len(c.cmd) == 0 {

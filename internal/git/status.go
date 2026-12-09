@@ -40,11 +40,12 @@ type Status struct {
 	Files    []FileStatus
 }
 
-// Status reads `git status --porcelain=v2 --branch -z`. It takes the write
+// Status reads `git status --porcelain=v2 --branch --ignored=matching -z`.
+// It takes the write
 // lock because git may refresh and lock the index while reading the worktree,
 // which would otherwise race with a concurrent stage or commit.
 func (r *Repo) Status(ctx context.Context) (Status, error) {
-	out, err := r.write(ctx, "status", "--porcelain=v2", "--branch", "--untracked-files=normal", "-z")
+	out, err := r.write(ctx, "status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignored=matching", "-z")
 	if err != nil {
 		return Status{}, err
 	}

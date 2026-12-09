@@ -19,14 +19,14 @@ type Cursor struct {
 // own colors so ezh fits light and dark terminals; accents use the 256-color
 // palette, which every terminal ezh targets supports.
 type Theme struct {
-	Text, Gutter, GutterCur, Tilde    Style
-	Selection, Cursor                 Style
-	Status, StatusDim                 Style
-	ModeNormal, ModeInsert, ModeSel   Style
-	Message, Error                    Style
-	DiagnosticError, DiagnosticWarn   Style
-	DiagnosticInfo, DiagnosticHint    Style
-	GitAdded, GitModified, GitDeleted Style
+	Text, Gutter, GutterCur, Tilde                Style
+	Selection, Cursor                             Style
+	Status, StatusDim                             Style
+	ModeNormal, ModeInsert, ModeSel               Style
+	Message, Error                                Style
+	DiagnosticError, DiagnosticWarn               Style
+	DiagnosticInfo, DiagnosticHint                Style
+	GitAdded, GitModified, GitDeleted, GitIgnored Style
 	// Agent* mark the lines an agent changed relative to its baseline, in a
 	// dedicated gutter column so they stay distinct from git signs.
 	AgentAdded, AgentModified, AgentDeleted Style
@@ -59,6 +59,7 @@ func DefaultTheme() Theme {
 		GitAdded:        Style{Fg: Palette(107)},
 		GitModified:     Style{Fg: Palette(173)},
 		GitDeleted:      Style{Fg: Palette(167)},
+		GitIgnored:      Style{Fg: Palette(240)},
 		AgentAdded:      Style{Fg: Palette(171)},
 		AgentModified:   Style{Fg: Palette(140)},
 		AgentDeleted:    Style{Fg: Palette(132)},

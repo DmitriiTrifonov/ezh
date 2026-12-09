@@ -263,7 +263,7 @@ auto_approve = ["read", "search", "think", "edit"]
 
 **Ограничения.** Render-путь остаётся без аллокаций; содержимое (git, LSP-диагностика, чат, debug) по-прежнему готовится вне core-горутины. Merge-вид и review-диф остаются полноэкранными (отдельно).
 
-**Порядок внедрения.** Реализованы все компоненты: `project`, `debug`, `git`, `chat`, `problems` и `commit` открываются как тайлы (`Space e`/`Space b`/`Space g l`/`Space g c`/`Space p`, `:tile project|debug|git|chat|problems|commit [left|right|top|bottom]`).
+**Порядок внедрения.** Реализованы все компоненты: `project`, `debug`, `git`, `chat`, `problems` и `commit` открываются как тайлы (`Space e`/`Space b`/`Space g l`/`Space g c`/`Space p`, `:tile project|debug|git|chat|problems|commit [left|right|top|bottom]`). Дерево проекта окрашивает новые, изменённые, неотслеживаемые и игнорируемые файлы по `git status --ignored=matching`; ПКМ открывает меню создания файла/папки, переименования и удаления с подтверждением.
 
 ## 8. LSP и DAP
 

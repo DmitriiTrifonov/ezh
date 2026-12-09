@@ -22,6 +22,8 @@ const (
 	paletteGitStatus
 	paletteGitBranches
 	paletteAgentChanges
+	paletteProject
+	paletteProjectDelete
 )
 
 // paletteActionMerge marks a conflicted file in the git status palette.
@@ -238,7 +240,7 @@ func (c *Core) paletteKey(key string) {
 		c.palette.query = c.palette.query[:0]
 		c.filterPalette()
 	default:
-		if r := keyText(key); r != 0 && r != '\n' && c.palette.kind != paletteContext {
+		if r := keyText(key); r != 0 && r != '\n' && c.palette.kind != paletteContext && c.palette.kind != paletteProject && c.palette.kind != paletteProjectDelete {
 			c.palette.query = append(c.palette.query, r)
 			c.filterPalette()
 		}
@@ -304,6 +306,14 @@ func (c *Core) paletteActivate() {
 			c.fail(err.Error())
 		}
 		return
+	case paletteProject:
+		c.projectContextAction(item)
+		return
+	case paletteProjectDelete:
+		if item.action == projectActionConfirmDelete {
+			c.deleteProjectPath(item.path)
+		}
+		return
 	case paletteCodeActions:
 		if item.action >= 0 && item.action < len(c.lsp.actions) {
 			c.lsp.generation++
@@ -360,7 +370,7 @@ func (c *Core) paletteRect() (int, int, int, int) {
 	height := min(11, c.h)
 	x, y := (c.w-width)/2, 1
 	switch c.palette.kind {
-	case paletteContext:
+	case paletteContext, paletteProject, paletteProjectDelete:
 		height = min(len(c.palette.items)+2, c.h)
 		x = min(c.palette.x, max(c.w-width, 0))
 		y = min(c.palette.y, max(c.h-height, 0))
@@ -380,7 +390,7 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 	switch c.palette.kind {
 	case paletteActions:
 		title = " Find Action "
-	case paletteContext:
+	case paletteContext, paletteProject, paletteProjectDelete:
 		title = " Actions "
 		prompt = ""
 	case paletteLocations:
