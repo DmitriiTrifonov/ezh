@@ -238,6 +238,26 @@ func TestGitCommitWindowValidation(t *testing.T) {
 	}
 }
 
+func TestCommitRefreshesRepositoryWithoutNamedDocument(t *testing.T) {
+	c, _ := newCore(t, "one\n")
+	setTestGit(t, c, git.Status{Branch: "main"}, nil, nil)
+	for {
+		if _, ok := c.TakeGitRequest(); !ok {
+			break
+		}
+	}
+	c.doc.Path = ""
+	c.openCommit("")
+	req, ok := c.TakeGitRequest()
+	if !ok || req.Kind != GitRefresh || req.Path != "" {
+		t.Fatalf("commit refresh = %+v, ok=%v", req, ok)
+	}
+	c.SetGitStatus(git.Status{Files: []git.FileStatus{{Path: "main.go", Worktree: 'M', Unstaged: true}}})
+	if len(c.git.commit.files) != 1 || c.git.commit.files[0].path != "main.go" {
+		t.Fatalf("commit files = %#v", c.git.commit.files)
+	}
+}
+
 func TestTileCommandOpensCommit(t *testing.T) {
 	c, _ := newCore(t, "one\n")
 	setTestGit(t, c, git.Status{Branch: "main"}, nil, nil)

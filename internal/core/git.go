@@ -182,11 +182,15 @@ func (c *Core) RequestGitRefresh(path string) {
 }
 
 func (c *Core) requestGitRefresh() {
-	if c.git.root == "" || c.doc.Path == "" || !c.gitContains(c.doc.Path) {
+	if c.git.root == "" {
 		return
 	}
-	line := edit.LineOf(c.text(), c.primary().Head) + 1
-	c.git.req = &GitRequest{Kind: GitRefresh, Path: c.doc.Path, Line: line}
+	req := GitRequest{Kind: GitRefresh}
+	if c.doc.Path != "" && c.gitContains(c.doc.Path) {
+		req.Path = c.doc.Path
+		req.Line = edit.LineOf(c.text(), c.primary().Head) + 1
+	}
+	c.git.req = &req
 }
 
 func (c *Core) requestGitBlame() {

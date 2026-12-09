@@ -32,6 +32,7 @@ type Theme struct {
 	AgentAdded, AgentModified, AgentDeleted Style
 	ChatUser, ChatAgent, ChatThought        Style
 	ChatTool, ChatPlan, ChatSystem          Style
+	ChatHeading, ChatCode                   Style
 	ChatInput                               Style
 	// Syntax is indexed by syntax.Kind.
 	Syntax [8]Style
@@ -67,6 +68,8 @@ func DefaultTheme() Theme {
 		ChatTool:        Style{Fg: Palette(180)},
 		ChatPlan:        Style{Fg: Palette(140)},
 		ChatSystem:      Style{Fg: Palette(245), Attr: Dim},
+		ChatHeading:     Style{Fg: Palette(140), Attr: Bold},
+		ChatCode:        Style{Fg: Palette(180), Bg: Palette(236)},
 		ChatInput:       Style{Fg: Palette(252), Bg: Palette(237)},
 	}
 	t.Syntax = [8]Style{

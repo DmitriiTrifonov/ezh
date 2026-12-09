@@ -322,6 +322,9 @@ func (a *acpAgent) prompt(text string) {
 	}
 	a.busy = true
 	a.lines = append(a.lines, "you: "+text)
+	if strings.HasPrefix(text, "/") {
+		a.lines = append(a.lines, "")
+	}
 	a.mu.Unlock()
 	a.s.run(func(c *core.Core) { c.SetChatBusy(a.id, true, "working") })
 	a.s.invalidateClients()

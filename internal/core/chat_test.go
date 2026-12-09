@@ -59,6 +59,19 @@ func TestChatWindowSendsPrompts(t *testing.T) {
 	}
 }
 
+func TestChatSlashCommandStartsResponseOnNewLine(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", nil, false, "ready")
+	keys(c, "/help<CR>")
+	if got := c.chat.lines; len(got) != 2 || got[0] != "you: /help" || got[1] != "" {
+		t.Fatalf("slash command lines = %q", got)
+	}
+	c.ChatLine("acp-1", "agent: # Commands")
+	if got := c.chat.lines[len(c.chat.lines)-1]; got != "agent: # Commands" {
+		t.Fatalf("response line = %q", got)
+	}
+}
+
 func TestChatStreamsUpdates(t *testing.T) {
 	c, _ := newCore(t, "hello\n")
 	c.ShowChat("acp-1", "agent", nil, true, "")
@@ -100,6 +113,39 @@ func TestChatTranscriptWrapsLongLines(t *testing.T) {
 	}
 	if got := string(secondRow); got != "коне" {
 		t.Fatalf("second wrapped row = %q", got)
+	}
+}
+
+func TestChatFormatsMarkdownAndNewlines(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", []string{"agent: # Commands\n- `/help` — **show help**"}, false, "ready")
+	var g ui.Grid
+	c.Render(&g)
+	index := c.terminalIndex("acp-1")
+	x, y, w, _ := c.terminalRect(index)
+	row := func(row int) string {
+		var text strings.Builder
+		for col := x; col < x+w; col++ {
+			text.WriteRune(g.At(col, y+row).Ch)
+		}
+		return strings.TrimSpace(text.String())
+	}
+	if got := row(0); got != "agent: # Commands" {
+		t.Fatalf("heading row = %q", got)
+	}
+	if got := row(1) + row(2); got != "- /help — show help" {
+		t.Fatalf("command rows = %q", got)
+	}
+	if got := g.At(x+8, y).Style; got != c.theme.ChatHeading {
+		t.Fatalf("heading style = %+v", got)
+	}
+	if got := g.At(x+5, y+1).Style; got != c.theme.ChatCode {
+		t.Fatalf("code style = %+v", got)
+	}
+	bold := c.theme.ChatAgent
+	bold.Attr |= ui.Bold
+	if got := g.At(x+13, y+1).Style; got != bold {
+		t.Fatalf("bold style = %+v, want %+v", got, bold)
 	}
 }
 

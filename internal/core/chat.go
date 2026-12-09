@@ -152,6 +152,9 @@ func (c *Core) chatKey(k string) {
 			return
 		}
 		c.chat.lines = append(c.chat.lines, "you: "+c.chat.input)
+		if strings.HasPrefix(c.chat.input, "/") {
+			c.chat.lines = append(c.chat.lines, "")
+		}
 		c.chatReq = &ChatRequest{Kind: ChatPrompt, ID: c.chat.id, Text: c.chat.input}
 		c.chat.input = ""
 		c.chat.follow = true
@@ -302,6 +305,11 @@ func chatRowWidth(w, row int) int {
 func chatLineRows(s string, w int) int {
 	rows, col := 1, 0
 	for _, r := range s {
+		if r == '\n' {
+			rows++
+			col = 0
+			continue
+		}
 		rw := ui.RuneWidth(r)
 		if col > 0 && col+rw > chatRowWidth(w, rows-1) {
 			rows++
@@ -328,6 +336,9 @@ func (c *Core) chatLineStyles(line string) (ui.Style, ui.Style, int) {
 		prefix, prefixLen = c.theme.ChatUser, len("you: ")
 	case strings.HasPrefix(line, "agent: "):
 		prefix, body, prefixLen = c.theme.ChatAgent, c.theme.ChatAgent, len("agent: ")
+		if strings.HasPrefix(line[prefixLen:], "#") {
+			body = c.theme.ChatHeading
+		}
 	case strings.HasPrefix(line, "thinking: "):
 		prefix, body, prefixLen = c.theme.ChatThought, c.theme.ChatThought, len("thinking: ")
 	case strings.HasPrefix(line, "tool: "):
@@ -349,13 +360,52 @@ func (c *Core) chatLineStyles(line string) (ui.Style, ui.Style, int) {
 
 func (c *Core) drawChatLineRow(g *ui.Grid, x, y, w int, line string, start, end, row int) {
 	prefix, body, prefixLen := c.chatLineStyles(line)
+	if row > 0 && body == c.theme.ChatHeading {
+		body = c.theme.ChatAgent
+	}
 	limit := x + w
 	x += 1 + min(row, 1)*2
 	if start < prefixLen {
 		x = g.Text(x, y, limit, line[start:min(end, prefixLen)], prefix)
 	}
 	if end > prefixLen {
-		g.Text(x, y, limit, line[max(start, prefixLen):end], body)
+		start = max(start, prefixLen)
+		code, bold := false, false
+		for i := prefixLen; i < start; {
+			switch {
+			case line[i] == '`':
+				code = !code
+				i++
+			case strings.HasPrefix(line[i:start], "**"):
+				bold = !bold
+				i += 2
+			default:
+				_, size := utf8.DecodeRuneInString(line[i:start])
+				i += size
+			}
+		}
+		for start < end {
+			size := 1
+			switch {
+			case line[start] == '`':
+				code = !code
+			case strings.HasPrefix(line[start:end], "**"):
+				bold = !bold
+				size = 2
+			default:
+				style := body
+				if code {
+					style = c.theme.ChatCode
+				}
+				if bold {
+					style.Attr |= ui.Bold
+				}
+				_, size = utf8.DecodeRuneInString(line[start:end])
+				g.Text(x, y, limit, line[start:start+size], style)
+				x += ui.TextWidth(line[start : start+size])
+			}
+			start += size
+		}
 	}
 }
 
@@ -368,7 +418,7 @@ func (c *Core) renderChatLines(g *ui.Grid, x, y, w, h int) {
 		start, col, row := 0, 0, 0
 		for i, r := range line {
 			rw := ui.RuneWidth(r)
-			if col > 0 && col+rw > chatRowWidth(w, row) {
+			if r == '\n' || col > 0 && col+rw > chatRowWidth(w, row) {
 				if skip > 0 {
 					skip--
 				} else {
@@ -377,6 +427,10 @@ func (c *Core) renderChatLines(g *ui.Grid, x, y, w, h int) {
 				}
 				row++
 				start, col = i, 0
+				if r == '\n' {
+					start = i + 1
+					continue
+				}
 			}
 			col += rw
 		}
