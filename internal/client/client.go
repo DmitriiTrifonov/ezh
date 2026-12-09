@@ -360,7 +360,7 @@ func (s *mouseState) translate(ev *tcell.EventMouse) (core.Mouse, bool) {
 	case b&tcell.WheelDown != 0:
 		return core.Mouse{X: x, Y: y, Action: core.WheelDown, Ctrl: ctrl}, true
 	}
-	if b&tcell.Button2 != 0 {
+	if b&tcell.ButtonMiddle != 0 {
 		if !s.middleDown {
 			s.middleDown = true
 			return core.Mouse{X: x, Y: y, Action: core.Middle, Ctrl: ctrl}, true
@@ -368,7 +368,7 @@ func (s *mouseState) translate(ev *tcell.EventMouse) (core.Mouse, bool) {
 		return core.Mouse{}, false
 	}
 	s.middleDown = false
-	if b&tcell.Button3 != 0 {
+	if b&tcell.ButtonSecondary != 0 {
 		if !s.rightDown {
 			s.rightDown = true
 			return core.Mouse{X: x, Y: y, Action: core.Context, Ctrl: ctrl}, true
@@ -376,7 +376,7 @@ func (s *mouseState) translate(ev *tcell.EventMouse) (core.Mouse, bool) {
 		return core.Mouse{}, false
 	}
 	s.rightDown = false
-	held := b&tcell.Button1 != 0
+	held := b&tcell.ButtonPrimary != 0
 	var act core.MouseAction
 	switch {
 	case held && !s.down:

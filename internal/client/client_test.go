@@ -70,14 +70,17 @@ func TestMouseTranslate(t *testing.T) {
 		want core.MouseAction
 		ok   bool
 	}{
-		{ev(1, 1, tcell.Button1), core.Press, true},
-		{ev(1, 1, tcell.Button1), 0, false}, // no movement
-		{ev(2, 1, tcell.Button1), core.Drag, true},
+		{ev(1, 1, tcell.ButtonPrimary), core.Press, true},
+		{ev(1, 1, tcell.ButtonPrimary), 0, false}, // no movement
+		{ev(2, 1, tcell.ButtonPrimary), core.Drag, true},
 		{ev(2, 1, tcell.ButtonNone), core.Release, true},
 		{ev(2, 1, tcell.ButtonNone), 0, false},
 		{ev(2, 1, tcell.WheelDown), core.WheelDown, true},
-		{ev(2, 1, tcell.Button3), core.Context, true},
-		{ev(2, 1, tcell.Button3), 0, false}, // held right button
+		{ev(2, 1, tcell.ButtonSecondary), core.Context, true},
+		{ev(2, 1, tcell.ButtonSecondary), 0, false}, // held right button
+		{ev(2, 1, tcell.ButtonNone), 0, false},
+		{ev(2, 1, tcell.ButtonMiddle), core.Middle, true},
+		{ev(2, 1, tcell.ButtonMiddle), 0, false}, // held middle button
 	}
 	for i, st := range steps {
 		m, ok := s.translate(st.ev)
