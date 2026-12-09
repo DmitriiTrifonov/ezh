@@ -148,18 +148,28 @@ func TestToolStripIconsSingleWidthAndFocusedStyle(t *testing.T) {
 	c.Render(&g)
 
 	projY := c.toolStripY[0]
-	leftPad := g.At(0, projY)
+	bar := g.At(toolStripIndicatorX, projY)
 	icon := g.At(toolStripIconX, projY)
-	bar := g.At(2, projY)
+	rightPad := g.At(2, projY)
 	border := g.At(3, projY)
-	if leftPad.Ch != ' ' || icon.Ch != toolStripItems[0].icon || bar.Ch != '▎' || border.Ch != '│' {
-		t.Fatalf("focused tool strip cells = %q %q %q %q, want ' ' %q '▎' '│'", leftPad.Ch, icon.Ch, bar.Ch, border.Ch, toolStripItems[0].icon)
+	if bar.Ch != '▎' || icon.Ch != toolStripItems[0].icon || rightPad.Ch != ' ' || border.Ch != '│' {
+		t.Fatalf("focused tool strip cells = %q %q %q %q, want '▎' %q ' ' '│'", bar.Ch, icon.Ch, rightPad.Ch, border.Ch, toolStripItems[0].icon)
 	}
-	if bar.Style.Bg != c.theme.Status.Bg || icon.Style.Bg != c.theme.Status.Bg || leftPad.Style.Bg != c.theme.Status.Bg {
-		t.Fatalf("focused tool strip bg = (%v, %v, %v), want strip bg %v", bar.Style.Bg, icon.Style.Bg, leftPad.Style.Bg, c.theme.Status.Bg)
+	if bar.Style.Bg != c.theme.Status.Bg || icon.Style.Bg != c.theme.Status.Bg || rightPad.Style.Bg != c.theme.Status.Bg {
+		t.Fatalf("focused tool strip bg = (%v, %v, %v), want strip bg %v", bar.Style.Bg, icon.Style.Bg, rightPad.Style.Bg, c.theme.Status.Bg)
 	}
 	if bar.Style.Fg != c.theme.ModeNormal.Bg || icon.Style.Fg != c.theme.ModeNormal.Bg {
 		t.Fatalf("focused tool strip fg = (%v, %v), want accent %v", bar.Style.Fg, icon.Style.Fg, c.theme.ModeNormal.Bg)
+	}
+
+	// Collapsing moves the dot indicator to the left edge as well.
+	c.collapseTerminal(projectPanelID)
+	c.Render(&g)
+	dot := g.At(toolStripIndicatorX, projY)
+	icon = g.At(toolStripIconX, projY)
+	rightPad = g.At(2, projY)
+	if dot.Ch != '·' || icon.Ch != toolStripItems[0].icon || rightPad.Ch != ' ' {
+		t.Fatalf("collapsed tool strip cells = %q %q %q, want '·' %q ' '", dot.Ch, icon.Ch, rightPad.Ch, toolStripItems[0].icon)
 	}
 }
 
