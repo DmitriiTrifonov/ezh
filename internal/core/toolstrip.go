@@ -4,6 +4,7 @@ import "github.com/DmitriiTrifonov/ezh/internal/ui"
 
 const (
 	toolStripWidthCells = 4
+	toolStripIconX      = 1
 	toolStripCount      = 6
 )
 
@@ -18,10 +19,10 @@ type toolStripItem struct {
 // East Asian Ambiguous exception; ezh measures it as one cell.
 var toolStripItems = [toolStripCount]toolStripItem{
 	{name: "project", icon: '≡', kind: panelProject, id: projectPanelID},
-	{name: "commit", icon: '✓', kind: panelCommit, id: commitPanelID},
+	{name: "commit", icon: '✔', kind: panelCommit, id: commitPanelID},
 	{name: "git", icon: '⇄', kind: panelGit, id: gitPanelID},
-	{name: "problems", icon: '!', kind: panelProblems, id: problemsPanelID},
-	{name: "debug", icon: '▸', kind: panelDebug, id: debugPanelID},
+	{name: "problems", icon: '❢', kind: panelProblems, id: problemsPanelID},
+	{name: "debug", icon: '➤', kind: panelDebug, id: debugPanelID},
 	{name: "agent", icon: '✦', kind: panelChat},
 }
 
@@ -71,16 +72,16 @@ func (c *Core) renderToolStrip(g *ui.Grid) {
 		open, focused := c.toolStripItemState(item)
 		switch {
 		case focused:
-			g.Set(0, y, item.icon, accent)
+			g.Set(toolStripIconX, y, item.icon, accent)
 			g.Set(2, y, '▎', accent)
 		case open:
-			g.Set(0, y, item.icon, c.theme.Status)
+			g.Set(toolStripIconX, y, item.icon, c.theme.Status)
 			g.Set(2, y, '▎', c.theme.StatusDim)
 		case c.toolStripItemCollapsed(item):
-			g.Set(0, y, item.icon, c.theme.StatusDim)
+			g.Set(toolStripIconX, y, item.icon, c.theme.StatusDim)
 			g.Set(2, y, '·', c.theme.StatusDim)
 		default:
-			g.Set(0, y, item.icon, c.theme.StatusDim)
+			g.Set(toolStripIconX, y, item.icon, c.theme.StatusDim)
 		}
 	}
 }

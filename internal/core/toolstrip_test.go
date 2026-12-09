@@ -64,8 +64,8 @@ func TestToolStripClickTogglesTiles(t *testing.T) {
 		t.Fatalf("tool strip right border = %q, want '│'", cell.Ch)
 	}
 	for i, item := range toolStripItems {
-		if cell := g.At(0, c.toolStripY[i]); cell.Ch != item.icon {
-			t.Fatalf("%s icon = %q, want %q at x=0", item.name, cell.Ch, item.icon)
+		if cell := g.At(toolStripIconX, c.toolStripY[i]); cell.Ch != item.icon {
+			t.Fatalf("%s icon = %q, want %q at x=%d", item.name, cell.Ch, item.icon, toolStripIconX)
 		}
 	}
 
@@ -148,15 +148,15 @@ func TestToolStripIconsSingleWidthAndFocusedStyle(t *testing.T) {
 	c.Render(&g)
 
 	projY := c.toolStripY[0]
-	icon := g.At(0, projY)
-	pad := g.At(1, projY)
+	leftPad := g.At(0, projY)
+	icon := g.At(toolStripIconX, projY)
 	bar := g.At(2, projY)
 	border := g.At(3, projY)
-	if icon.Ch != toolStripItems[0].icon || pad.Ch != ' ' || bar.Ch != '▎' || border.Ch != '│' {
-		t.Fatalf("focused tool strip cells = %q %q %q %q, want %q ' ' '▎' '│'", icon.Ch, pad.Ch, bar.Ch, border.Ch, toolStripItems[0].icon)
+	if leftPad.Ch != ' ' || icon.Ch != toolStripItems[0].icon || bar.Ch != '▎' || border.Ch != '│' {
+		t.Fatalf("focused tool strip cells = %q %q %q %q, want ' ' %q '▎' '│'", leftPad.Ch, icon.Ch, bar.Ch, border.Ch, toolStripItems[0].icon)
 	}
-	if bar.Style.Bg != c.theme.Status.Bg || icon.Style.Bg != c.theme.Status.Bg || pad.Style.Bg != c.theme.Status.Bg {
-		t.Fatalf("focused tool strip bg = (%v, %v, %v), want strip bg %v", bar.Style.Bg, icon.Style.Bg, pad.Style.Bg, c.theme.Status.Bg)
+	if bar.Style.Bg != c.theme.Status.Bg || icon.Style.Bg != c.theme.Status.Bg || leftPad.Style.Bg != c.theme.Status.Bg {
+		t.Fatalf("focused tool strip bg = (%v, %v, %v), want strip bg %v", bar.Style.Bg, icon.Style.Bg, leftPad.Style.Bg, c.theme.Status.Bg)
 	}
 	if bar.Style.Fg != c.theme.ModeNormal.Bg || icon.Style.Fg != c.theme.ModeNormal.Bg {
 		t.Fatalf("focused tool strip fg = (%v, %v), want accent %v", bar.Style.Fg, icon.Style.Fg, c.theme.ModeNormal.Bg)
