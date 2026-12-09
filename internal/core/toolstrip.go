@@ -10,7 +10,6 @@ const (
 type toolStripItem struct {
 	name string
 	icon rune
-	dx   int
 	kind panelKind
 	id   string
 }
@@ -20,7 +19,7 @@ type toolStripItem struct {
 var toolStripItems = [toolStripCount]toolStripItem{
 	{name: "project", icon: '≡', kind: panelProject, id: projectPanelID},
 	{name: "commit", icon: '✓', kind: panelCommit, id: commitPanelID},
-	{name: "git", icon: '⇄', dx: -1, kind: panelGit, id: gitPanelID},
+	{name: "git", icon: '⇄', kind: panelGit, id: gitPanelID},
 	{name: "problems", icon: '!', kind: panelProblems, id: problemsPanelID},
 	{name: "debug", icon: '▸', kind: panelDebug, id: debugPanelID},
 	{name: "agent", icon: '✦', kind: panelChat},
@@ -70,19 +69,18 @@ func (c *Core) renderToolStrip(g *ui.Grid) {
 			continue
 		}
 		open, focused := c.toolStripItemState(item)
-		iconX := 1 + item.dx
 		switch {
 		case focused:
-			g.Set(0, y, '▎', accent)
-			g.Set(iconX, y, item.icon, accent)
+			g.Set(0, y, item.icon, accent)
+			g.Set(2, y, '▎', accent)
 		case open:
-			g.Set(0, y, '▎', c.theme.StatusDim)
-			g.Set(iconX, y, item.icon, c.theme.Status)
+			g.Set(0, y, item.icon, c.theme.Status)
+			g.Set(2, y, '▎', c.theme.StatusDim)
 		case c.toolStripItemCollapsed(item):
-			g.Set(0, y, '·', c.theme.StatusDim)
-			g.Set(iconX, y, item.icon, c.theme.StatusDim)
+			g.Set(0, y, item.icon, c.theme.StatusDim)
+			g.Set(2, y, '·', c.theme.StatusDim)
 		default:
-			g.Set(iconX, y, item.icon, c.theme.StatusDim)
+			g.Set(0, y, item.icon, c.theme.StatusDim)
 		}
 	}
 }

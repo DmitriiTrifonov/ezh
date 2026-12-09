@@ -63,11 +63,10 @@ func TestToolStripClickTogglesTiles(t *testing.T) {
 	if cell := g.At(toolStripWidthCells-1, 0); cell.Ch != '│' {
 		t.Fatalf("tool strip right border = %q, want '│'", cell.Ch)
 	}
-	if cell := g.At(1, c.toolStripY[0]); cell.Ch != '≡' {
-		t.Fatalf("project icon = %q, want '≡'", cell.Ch)
-	}
-	if cell := g.At(0, c.toolStripY[2]); cell.Ch != '⇄' {
-		t.Fatalf("left-aligned git icon = %q, want '⇄'", cell.Ch)
+	for i, item := range toolStripItems {
+		if cell := g.At(0, c.toolStripY[i]); cell.Ch != item.icon {
+			t.Fatalf("%s icon = %q, want %q at x=0", item.name, cell.Ch, item.icon)
+		}
 	}
 
 	// Clicking the Project icon opens Project on the left, clicking again collapses it.
@@ -149,12 +148,12 @@ func TestToolStripIconsSingleWidthAndFocusedStyle(t *testing.T) {
 	c.Render(&g)
 
 	projY := c.toolStripY[0]
-	bar := g.At(0, projY)
-	icon := g.At(1, projY)
-	pad := g.At(2, projY)
+	icon := g.At(0, projY)
+	pad := g.At(1, projY)
+	bar := g.At(2, projY)
 	border := g.At(3, projY)
-	if bar.Ch != '▎' || icon.Ch != toolStripItems[0].icon || pad.Ch != ' ' || border.Ch != '│' {
-		t.Fatalf("focused tool strip cells = %q %q %q %q, want '▎' %q ' ' '│'", bar.Ch, icon.Ch, pad.Ch, border.Ch, toolStripItems[0].icon)
+	if icon.Ch != toolStripItems[0].icon || pad.Ch != ' ' || bar.Ch != '▎' || border.Ch != '│' {
+		t.Fatalf("focused tool strip cells = %q %q %q %q, want %q ' ' '▎' '│'", icon.Ch, pad.Ch, bar.Ch, border.Ch, toolStripItems[0].icon)
 	}
 	if bar.Style.Bg != c.theme.Status.Bg || icon.Style.Bg != c.theme.Status.Bg || pad.Style.Bg != c.theme.Status.Bg {
 		t.Fatalf("focused tool strip bg = (%v, %v, %v), want strip bg %v", bar.Style.Bg, icon.Style.Bg, pad.Style.Bg, c.theme.Status.Bg)
