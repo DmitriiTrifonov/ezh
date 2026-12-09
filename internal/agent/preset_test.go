@@ -54,3 +54,41 @@ func TestIsPreset(t *testing.T) {
 		t.Fatal("unknown CLI must stay an ordinary command")
 	}
 }
+
+func TestRegisterResolvesAndUnregisters(t *testing.T) {
+	if err := Register("demo", "myagent", []string{"myagent"}, []string{"myagent", "acp"}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	if !IsPreset("myagent") || !IsPreset("MyAgent") {
+		t.Fatal("registered preset is not recognized case-insensitively")
+	}
+	if got := Resolve([]string{"myagent"}, false); strings.Join(got, " ") != "myagent" {
+		t.Fatalf("pty resolve = %q", got)
+	}
+	if got := Resolve([]string{"MYAGENT", "--flag"}, true); strings.Join(got, " ") != "myagent acp --flag" {
+		t.Fatalf("acp resolve = %q", got)
+	}
+	Unregister("demo")
+	if IsPreset("myagent") {
+		t.Fatal("preset survived Unregister")
+	}
+}
+
+func TestRegisterRejectsDuplicates(t *testing.T) {
+	if err := Register("demo", "myagent", []string{"myagent"}, nil); err != nil {
+		t.Fatalf("first Register: %v", err)
+	}
+	defer Unregister("demo")
+	if err := Register("other", "myagent", []string{"other"}, nil); err == nil {
+		t.Fatal("second plugin claimed the same name")
+	}
+	if err := Register("demo", "kimi", []string{"kimi"}, nil); err == nil {
+		t.Fatal("built-in preset was overridden")
+	}
+	if err := Register("demo", "", []string{"x"}, nil); err == nil {
+		t.Fatal("empty name accepted")
+	}
+	if err := Register("demo", "empty-cmd", nil, nil); err == nil {
+		t.Fatal("empty command accepted")
+	}
+}

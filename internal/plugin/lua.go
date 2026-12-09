@@ -128,6 +128,7 @@ func (p *luaPlugin) apiTable() *lua.LTable {
 	set("panel", p.panel)
 	set("notify", p.notify)
 	set("task", p.task)
+	set("preset", p.preset)
 	set("data_path", p.dataPath)
 	set("read_data", p.readData)
 	set("write_data", p.writeData)
@@ -281,6 +282,17 @@ func (p *luaPlugin) task(L *lua.LState) int {
 	}
 	L.Push(lua.LString(id))
 	return 1
+}
+
+func (p *luaPlugin) preset(L *lua.LState) int {
+	p.require("agent.preset")
+	name := L.CheckString(1)
+	command := strings.Fields(L.CheckString(2))
+	acp := strings.Fields(L.CheckString(3))
+	if err := p.opts.API.RegisterPreset(p.name, name, command, acp); err != nil {
+		L.RaiseError("ezh: preset %q: %s", name, err)
+	}
+	return 0
 }
 
 func (p *luaPlugin) dataPath(L *lua.LState) int {

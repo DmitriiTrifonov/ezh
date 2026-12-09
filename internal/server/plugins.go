@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 
+	"github.com/DmitriiTrifonov/ezh/internal/agent"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
 	"github.com/DmitriiTrifonov/ezh/internal/plugin"
 )
@@ -127,7 +128,15 @@ func (a pluginAPI) RegisterKey(pluginName, mode, key, command string) error {
 	return err
 }
 
+// RegisterPreset adds an agent preset claimed by a plugin. It touches only the
+// agent package's own registry (which is mutex-guarded), so it does not need
+// the core goroutine.
+func (a pluginAPI) RegisterPreset(pluginName, name string, command, acp []string) error {
+	return agent.Register(pluginName, name, command, acp)
+}
+
 func (a pluginAPI) UnregisterPlugin(pluginName string) error {
+	agent.Unregister(pluginName)
 	if !a.s.run(func(c *core.Core) { c.UnregisterPlugin(pluginName) }) {
 		return errSessionStopping
 	}

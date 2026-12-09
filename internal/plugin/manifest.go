@@ -36,6 +36,7 @@ var capabilities = []string{
 	"buffer.read", "buffer.edit", "buffer.save",
 	"ui.notify", "ui.panel",
 	"command", "keymap", "data", "events", "task",
+	"agent.preset",
 }
 
 // CapabilityList returns the known capability names in a stable order.

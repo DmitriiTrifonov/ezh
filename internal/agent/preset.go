@@ -1,6 +1,10 @@
 package agent
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+	"sync"
+)
 
 // preset maps a short, stable agent name to the commands that launch its
 // terminal UI and its ACP server. A preset is only a spelling for an explicit
@@ -20,6 +24,75 @@ var presets = map[string]preset{
 	"opencode": {Command: []string{"opencode"}, ACP: []string{"opencode", "acp"}},
 }
 
+// registeredPreset is a preset added at runtime by a plugin (ezh.preset). It
+// remembers the owner so Unregister can drop it when the plugin fails to load.
+type registeredPreset struct {
+	preset
+	owner string
+}
+
+// presetMu guards registered: plugins register from their own goroutine while
+// Resolve/IsPreset may run on the server.
+var (
+	presetMu   sync.RWMutex
+	registered = map[string]registeredPreset{}
+)
+
+// Register adds a plugin-provided preset. owner names the registering plugin so
+// Unregister can drop its presets. A built-in name cannot be overridden, and
+// two plugins cannot claim the same name; matching is case-insensitive.
+func Register(owner, name string, command, acp []string) error {
+	key := strings.ToLower(strings.TrimSpace(name))
+	if key == "" {
+		return fmt.Errorf("agent preset name must not be empty")
+	}
+	if len(command) == 0 {
+		return fmt.Errorf("agent preset %q: command must not be empty", name)
+	}
+	presetMu.Lock()
+	defer presetMu.Unlock()
+	if _, ok := presets[key]; ok {
+		return fmt.Errorf("agent preset %q is built-in and cannot be overridden", name)
+	}
+	if _, ok := registered[key]; ok {
+		return fmt.Errorf("agent preset %q is already registered", name)
+	}
+	registered[key] = registeredPreset{
+		preset: preset{Command: append([]string(nil), command...), ACP: append([]string(nil), acp...)},
+		owner:  owner,
+	}
+	return nil
+}
+
+// Unregister drops every preset registered by owner. It is used when a plugin
+// fails during init so a short name it claimed does not outlive it.
+func Unregister(owner string) {
+	presetMu.Lock()
+	for name, rp := range registered {
+		if rp.owner == owner {
+			delete(registered, name)
+		}
+	}
+	presetMu.Unlock()
+}
+
+// lookup returns the preset for name, consulting the built-in table first.
+// Built-in names keep priority; Register rejects them anyway, so the order only
+// matters if a plugin slips one in by hand.
+func lookup(name string) (preset, bool) {
+	key := strings.ToLower(name)
+	if p, ok := presets[key]; ok {
+		return p, true
+	}
+	presetMu.RLock()
+	rp, ok := registered[key]
+	presetMu.RUnlock()
+	if !ok {
+		return preset{}, false
+	}
+	return rp.preset, true
+}
+
 // Resolve expands a known preset name into the command that starts the agent.
 // Arguments after the preset name are appended, so ":agent antigravity
 // --sandbox" becomes "agy --sandbox" and ":agent acp antigravity --sandbox"
@@ -28,7 +101,7 @@ func Resolve(command []string, acp bool) []string {
 	if len(command) == 0 {
 		return command
 	}
-	p, ok := presets[strings.ToLower(command[0])]
+	p, ok := lookup(command[0])
 	if !ok {
 		return command
 	}
@@ -50,6 +123,6 @@ func Resolve(command []string, acp bool) []string {
 
 // IsPreset reports whether name is a known agent preset.
 func IsPreset(name string) bool {
-	_, ok := presets[strings.ToLower(name)]
+	_, ok := lookup(name)
 	return ok
 }

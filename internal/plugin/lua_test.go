@@ -12,17 +12,18 @@ import (
 )
 
 type fakeAPI struct {
-	mu     sync.Mutex
-	notes  []string
-	cmds   map[string]bool
-	keys   []string
-	text   string
-	ver    uint64
-	events []string
+	mu      sync.Mutex
+	notes   []string
+	cmds    map[string]bool
+	keys    []string
+	presets map[string][2][]string
+	text    string
+	ver     uint64
+	events  []string
 }
 
 func newFakeAPI() *fakeAPI {
-	return &fakeAPI{cmds: make(map[string]bool), text: "hello", ver: 7}
+	return &fakeAPI{cmds: make(map[string]bool), presets: make(map[string][2][]string), text: "hello", ver: 7}
 }
 
 func (f *fakeAPI) Buffer(path string) (Buffer, error) {
@@ -73,6 +74,16 @@ func (f *fakeAPI) RegisterKey(plugin, mode, key, command string) error {
 	f.mu.Lock()
 	f.keys = append(f.keys, mode+":"+key+"="+command)
 	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeAPI) RegisterPreset(plugin, name string, command, acp []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, exists := f.presets[name]; exists {
+		return fmt.Errorf("duplicate preset %s", name)
+	}
+	f.presets[name] = [2][]string{append([]string(nil), command...), append([]string(nil), acp...)}
 	return nil
 }
 
@@ -288,5 +299,42 @@ ezh.map("n", "<F2>", "go")
 	api.mu.Unlock()
 	if len(keys) != 1 || keys[0] != "n:<F2>=go" {
 		t.Fatalf("keys: %v", keys)
+	}
+}
+
+func TestLuaPreset(t *testing.T) {
+	m := Manifest{Name: "preset", API: "1", Kind: "lua", Entry: "init.lua", Capabilities: []string{"agent.preset"}}
+	body := `ezh.preset("myagent", "myagent", "myagent acp")`
+	api := newFakeAPI()
+	host, errs := loadLua(t, m, body, api)
+	defer host.Close()
+	select {
+	case err := <-errs:
+		t.Fatal(err)
+	default:
+	}
+	api.mu.Lock()
+	got, ok := api.presets["myagent"]
+	api.mu.Unlock()
+	if !ok {
+		t.Fatalf("preset not registered: %+v", api.presets)
+	}
+	if strings.Join(got[0], " ") != "myagent" || strings.Join(got[1], " ") != "myagent acp" {
+		t.Fatalf("preset = %v / %v", got[0], got[1])
+	}
+}
+
+func TestLuaPresetCapabilityDenied(t *testing.T) {
+	m := Manifest{Name: "preset", API: "1", Kind: "lua", Entry: "init.lua", Capabilities: []string{"command"}}
+	api := newFakeAPI()
+	host, errs := loadLua(t, m, `ezh.preset("myagent", "myagent", "myagent acp")`, api)
+	defer host.Close()
+	select {
+	case err := <-errs:
+		if !strings.Contains(err.Error(), "agent.preset") {
+			t.Fatalf("error does not mention the capability: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("denied capability produced no error")
 	}
 }

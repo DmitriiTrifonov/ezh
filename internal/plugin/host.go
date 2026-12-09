@@ -34,6 +34,7 @@ type API interface {
 	Task(name string) (string, error)
 	RegisterCommand(plugin, name, detail string) error
 	RegisterKey(plugin, mode, key, command string) error
+	RegisterPreset(plugin, name string, command, acp []string) error
 	UnregisterPlugin(plugin string) error
 }
 
