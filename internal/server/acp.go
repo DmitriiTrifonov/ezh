@@ -181,8 +181,8 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 }
 
 // clientVersion is the ezh version reported to ACP agents in clientInfo. Some
-// agents (Nessy v0.14.4) reject initialize with an empty or missing version, so
-// a direct embedder that does not set Options.Version still gets a usable one.
+// agents reject initialize with an empty or missing version, so a direct
+// embedder that does not set Options.Version still gets a usable one.
 func (s *Session) clientVersion() string {
 	if s.opts.Version != "" {
 		return s.opts.Version

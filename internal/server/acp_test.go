@@ -38,9 +38,8 @@ func TestACPServerHelperProcess(t *testing.T) {
 		}
 		switch m.Method {
 		case "initialize":
-			// Nessy v0.14.4 and similar agents require a non-empty
-			// clientInfo.version; reject the handshake without it so the tests
-			// catch a regression.
+			// Strict ACP agents require a non-empty clientInfo.version; reject
+			// the handshake without it so the tests catch a regression.
 			var p struct {
 				ClientInfo struct {
 					Name    string `json:"name"`

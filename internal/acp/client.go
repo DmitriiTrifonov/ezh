@@ -231,7 +231,8 @@ func (s *Session) PID() int {
 
 // Initialize negotiates the protocol version and capabilities. An empty
 // client version falls back to Options.Version and finally "dev", because
-// agents such as Nessy reject a clientInfo without a non-empty version.
+// agents such as some strict ACP implementations reject a clientInfo without
+// a non-empty version.
 func (s *Session) Initialize(ctx context.Context, client Implementation) (InitializeResult, error) {
 	if client.Version == "" {
 		client.Version = s.opt.Version
