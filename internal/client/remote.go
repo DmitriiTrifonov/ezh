@@ -38,12 +38,13 @@ func attach(scr tcell.Screen, rw io.ReadWriteCloser, opt Options) error {
 	cli := rpc.NewClient(rw)
 	defer cli.Close()
 	r := &remote{
-		scr:      scr,
-		cli:      cli,
-		opt:      opt,
-		frames:   make(chan proto.Frame, 1),
-		detached: make(chan struct{}),
-		quit:     make(chan struct{}),
+		scr:       scr,
+		cli:       cli,
+		opt:       opt,
+		frames:    make(chan proto.Frame, 1),
+		clipboard: make(chan string, 4),
+		detached:  make(chan struct{}),
+		quit:      make(chan struct{}),
 	}
 	if opt.Mouse {
 		scr.EnableMouse(tcell.MouseDragEvents)
@@ -100,6 +101,8 @@ func attach(scr tcell.Screen, rw io.ReadWriteCloser, opt Options) error {
 			}
 		case f := <-r.frames:
 			r.apply(f)
+		case text := <-r.clipboard:
+			copyToClipboard(r.scr, text)
 		case <-r.detached:
 			return nil
 		case <-r.quit:
@@ -126,9 +129,10 @@ type remote struct {
 	opt Options
 	p   painter
 
-	frames   chan proto.Frame
-	detached chan struct{}
-	quit     chan struct{}
+	frames    chan proto.Frame
+	clipboard chan string
+	detached  chan struct{}
+	quit      chan struct{}
 
 	mouse   mouseState
 	mouseOn bool // the screen currently captures the mouse
@@ -158,6 +162,24 @@ func (r *remote) register() {
 			}
 			select {
 			case r.frames <- f:
+			default:
+			}
+		}
+	})
+	r.cli.Handle(proto.MethodUIClipboard, func(p json.RawMessage) {
+		var clip proto.Clipboard
+		if err := json.Unmarshal(p, &clip); err != nil {
+			return
+		}
+		select {
+		case r.clipboard <- clip.Text:
+		default:
+			select {
+			case <-r.clipboard:
+			default:
+			}
+			select {
+			case r.clipboard <- clip.Text:
 			default:
 			}
 		}

@@ -14,6 +14,7 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/buffer"
 	"github.com/DmitriiTrifonov/ezh/internal/edit"
 	"github.com/DmitriiTrifonov/ezh/internal/syntax"
+	"github.com/DmitriiTrifonov/ezh/internal/task"
 )
 
 // Authors of buffer text (buffer.AuthorFile = 0 is text loaded from disk).
@@ -33,6 +34,12 @@ type Doc struct {
 	lang          *syntax.Document
 	syntaxVersion uint64
 	pendingSyntax *SyntaxRequest
+
+	tests        []task.TestCase
+	testsVersion uint64
+	testsRoot    string
+	testsReady   bool
+	projectRoot  string
 
 	saved    uint64 // buffer version that matches the file on disk
 	conflict bool   // the file changed on disk while there were unsaved edits
@@ -83,6 +90,7 @@ func (d *Doc) attach(b *buffer.Buffer) {
 	d.buf = b
 	d.ed = edit.New(b, AuthorUser)
 	d.saved = b.Version()
+	d.testsReady = false
 	d.newSyntax()
 }
 
@@ -96,9 +104,31 @@ func (d *Doc) setPath(abs string) {
 	}
 	d.lang.Close()
 	d.lang = nil
+	d.testsReady = false
 	if d.buf != nil {
 		d.newSyntax()
 	}
+}
+
+func (d *Doc) syncTests(root string) {
+	if root != "" {
+		d.projectRoot = root
+	}
+	if d.buf == nil {
+		return
+	}
+	version := d.buf.Version()
+	if d.testsReady && d.testsVersion == version && d.testsRoot == d.projectRoot {
+		return
+	}
+	d.testsVersion = version
+	d.testsRoot = d.projectRoot
+	d.testsReady = true
+	if d.Path == "" {
+		d.tests = nil
+		return
+	}
+	d.tests = task.DiscoverTests(d.Path, d.projectRoot, d.buf.Snapshot().Bytes())
 }
 
 func (d *Doc) newSyntax() {
@@ -107,6 +137,7 @@ func (d *Doc) newSyntax() {
 }
 
 func (d *Doc) syncSyntax() {
+	d.syncTests(d.projectRoot)
 	if d.lang == nil {
 		d.newSyntax()
 		return

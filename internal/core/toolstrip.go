@@ -126,7 +126,7 @@ func (c *Core) toolStripItemCollapsed(item toolStripItem) bool {
 
 func isComponentPanelID(id string) bool {
 	switch id {
-	case projectPanelID, debugPanelID, gitPanelID, problemsPanelID, commitPanelID:
+	case projectPanelID, debugPanelID, gitPanelID, problemsPanelID, commitPanelID, testPanelID:
 		return true
 	}
 	return false

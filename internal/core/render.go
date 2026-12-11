@@ -26,6 +26,9 @@ func (c *Core) gutterWidth(s edit.Text) int {
 	if c.agentSigns() {
 		width++ // one column for an agent's +, ~ and -
 	}
+	if c.testSigns() {
+		width++ // one column for the IDEA-style gutter play button
+	}
 	return width
 }
 
@@ -51,6 +54,7 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 	gw := c.gutterWidth(s)
 	gitSigns := c.gitSigns()
 	agentSigns := c.agentSigns()
+	testSigns := c.testSigns()
 	numWidth := gw - 1
 	if gitSigns {
 		numWidth--
@@ -58,10 +62,17 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 	if agentSigns {
 		numWidth--
 	}
+	if testSigns {
+		numWidth--
+	}
 	gitCol := numWidth
 	agentCol := numWidth
 	if gitSigns {
 		agentCol++
+	}
+	testCol := agentCol
+	if agentSigns {
+		testCol++
 	}
 	tab := c.cfg.TabWidth
 	lines := edit.LastLine(s) + 1
@@ -94,6 +105,11 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 			if agentSigns {
 				if mark, style := c.agentMarkGlyph(line); mark != 0 {
 					g.Set(agentCol, y0+y, mark, style)
+				}
+			}
+			if testSigns {
+				if mark, style := c.testMark(line); mark != 0 {
+					g.Set(testCol, y0+y, mark, style)
 				}
 			}
 			if showDiags && line < len(c.lsp.lineSeverity) {

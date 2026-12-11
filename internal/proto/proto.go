@@ -38,13 +38,14 @@ const (
 	MethodBufferEdit = "buffer.edit"
 	MethodBufferSave = "buffer.save"
 
-	MethodUIReveal = "ui.reveal"
-	MethodUIMerge  = "ui.merge" // open the 3-way view for a conflicted file
-	MethodUINotify = "ui.notify"
-	MethodUIAsk    = "ui.ask"
-	MethodUIAttach = "ui.attach" // a TUI client starts receiving frames
-	MethodUIResize = "ui.resize"
-	MethodUIFrame  = "ui.frame" // server -> client notification
+	MethodUIReveal    = "ui.reveal"
+	MethodUIMerge     = "ui.merge" // open the 3-way view for a conflicted file
+	MethodUINotify    = "ui.notify"
+	MethodUIAsk       = "ui.ask"
+	MethodUIAttach    = "ui.attach" // a TUI client starts receiving frames
+	MethodUIResize    = "ui.resize"
+	MethodUIFrame     = "ui.frame"     // server -> client notification
+	MethodUIClipboard = "ui.clipboard" // server -> client notification
 
 	MethodInputKey   = "input.key"
 	MethodInputMouse = "input.mouse"
@@ -207,6 +208,11 @@ type Frame struct {
 	// `:set mouse=on|off`, so a client can give the pointing device back to
 	// the surrounding terminal for native text selection.
 	Mouse bool `json:"mouse,omitempty"`
+}
+
+// Clipboard asks a TUI client to place text onto the user's system clipboard.
+type Clipboard struct {
+	Text string `json:"text"`
 }
 
 // BufferInfo describes the session buffer for buffer.list and events.

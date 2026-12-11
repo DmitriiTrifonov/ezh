@@ -6,6 +6,7 @@ The command line accepts one initial file; open more inside the session:
 :tabnew [file]       :tabnext       :tabprev       :tabclose
 :vsplit [file]       :only          :wincmd h|l|w|c
 :project             :search        :actions
+:test [run|copy|rerun|stop|list|panel]
 :set number          :set nonumber
 :help [topic]        # full manual; F1 / Space ? open a quick reference
 ```

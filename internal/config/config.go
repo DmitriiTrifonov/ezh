@@ -194,6 +194,7 @@ type Tiles struct {
 	Problems string `toml:"problems"`
 	Debug    string `toml:"debug"`
 	Git      string `toml:"git"`
+	Test     string `toml:"test"`
 	Chat     string `toml:"chat"`
 	Terminal string `toml:"terminal"`
 }
@@ -206,6 +207,7 @@ func DefaultTiles() Tiles {
 		Problems: "bottom",
 		Debug:    "bottom",
 		Git:      "bottom",
+		Test:     "bottom",
 		Chat:     "right",
 		Terminal: "right",
 	}
@@ -428,6 +430,7 @@ func (c Config) validate(path string) error {
 		{"problems", e.Tiles.Problems},
 		{"debug", e.Tiles.Debug},
 		{"git", e.Tiles.Git},
+		{"test", e.Tiles.Test},
 		{"chat", e.Tiles.Chat},
 		{"terminal", e.Tiles.Terminal},
 	} {

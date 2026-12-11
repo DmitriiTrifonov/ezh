@@ -20,6 +20,7 @@ const (
 	panelChat
 	panelProblems
 	panelCommit
+	panelTest
 	panelKindCount
 )
 
@@ -71,6 +72,7 @@ func defaultTileSides(t config.Tiles) [panelKindCount]string {
 		panelChat:     pick(t.Chat, def.Chat),
 		panelProblems: pick(t.Problems, def.Problems),
 		panelCommit:   pick(t.Commit, def.Commit),
+		panelTest:     pick(t.Test, def.Test),
 	}
 }
 
@@ -764,6 +766,8 @@ func (c *Core) reopenCollapsed(id string) {
 		if c.git.commit.active {
 			c.showCommitPanel(true)
 		}
+	case testPanelID:
+		c.showTestPanel(true)
 	default:
 		c.agentReq = &AgentRequest{Action: AgentShow, ID: id}
 	}
@@ -888,8 +892,20 @@ func (c *Core) tileCommand(arg string) {
 			return
 		}
 		c.openCommit("")
+	case "test", "tests":
+		if direction != "" {
+			if err := c.setPanelKindSide(panelTest, direction); err != nil {
+				c.fail(err.Error())
+				return
+			}
+		}
+		if c.testOpen() {
+			c.FocusTerminal(testPanelID)
+			return
+		}
+		c.showTestPanel(true)
 	default:
-		c.fail("unknown tile " + f[0] + ": try project, debug, git, chat, problems or commit")
+		c.fail("unknown tile " + f[0] + ": try project, debug, git, chat, problems, commit or test")
 	}
 }
 
@@ -923,6 +939,8 @@ func (c *Core) componentKey(key string) {
 		c.problemsKey(key)
 	case panelCommit:
 		c.commitKey(key)
+	case panelTest:
+		c.testKey(key)
 	}
 }
 
@@ -941,6 +959,8 @@ func (c *Core) componentMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 		c.problemsTileMouse(panel, x, y, w, h, m)
 	case panelCommit:
 		c.commitTileMouse(panel, x, y, w, h, m)
+	case panelTest:
+		c.testTileMouse(panel, x, y, w, h, m)
 	}
 }
 
@@ -961,6 +981,8 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 		c.renderProblemsTile(g, x, y, w, rows, focused)
 	case panelCommit:
 		cur = c.renderCommitTile(g, x, y, w, rows, focused)
+	case panelTest:
+		c.renderTestTile(g, x, y, w, rows, focused)
 	default:
 		f := &panel.frame
 		for row := 0; row < min(rows, f.Height); row++ {
@@ -985,6 +1007,8 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 		statusEnd = g.Text(x, y+rows, x+w, panel.title, statusStyle)
 		statusEnd = g.Text(statusEnd, y+rows, x+w, " · ", statusStyle)
 		statusEnd = g.Text(statusEnd, y+rows, x+w, c.chatStatusLine(), statusStyle)
+	case panelTest:
+		statusEnd = g.Text(x, y+rows, x+w, c.testStatusLine(), statusStyle)
 	default:
 		statusEnd = g.Text(x, y+rows, x+w, panel.status, statusStyle)
 	}

@@ -135,6 +135,18 @@ func (c *Core) renderSplitPane(g *ui.Grid, index, leftX, leftW, rightX, rightW i
 	g.Blit(grid, x, 0)
 }
 
+func (c *Core) focusSplitAt(x int) {
+	leftX, leftW, rightX, _, ok := c.splitRects()
+	if !ok {
+		return
+	}
+	if x >= leftX && x < leftX+leftW {
+		c.focusSplit(c.splitLeft)
+	} else if x >= rightX {
+		c.focusSplit(c.splitRight)
+	}
+}
+
 func (c *Core) splitMouse(m Mouse) bool {
 	leftX, leftW, rightX, _, ok := c.splitRects()
 	if !ok {

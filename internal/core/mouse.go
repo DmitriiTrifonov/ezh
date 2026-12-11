@@ -86,6 +86,12 @@ func (c *Core) Mouse(m Mouse) {
 		}
 	}
 	if m.Action == Context {
+		c.FocusEditor()
+		c.focusSplitAt(local.X)
+		if tc, ok := c.testCaseAt(local.X-c.editorX(), local.Y); ok {
+			c.openTestContext(tc, c.doc.Path, m.X, m.Y)
+			return
+		}
 		local.Action = Press
 		c.editorMouse(local)
 		local.Action = Release
@@ -132,6 +138,10 @@ func (c *Core) editorMouse(m Mouse) {
 		}
 		if index, ok := c.tabAt(m.X-c.editorX(), m.Y); ok {
 			c.switchTab(index)
+			return
+		}
+		if tc, ok := c.testCaseAt(m.X-c.editorX(), m.Y); ok {
+			c.runTestCase(tc)
 			return
 		}
 	}

@@ -83,10 +83,65 @@ func (s *Session) taskOutput(id string) (task.Run, bool) {
 	return s.tasks.Get(id)
 }
 
+type testRunMeta struct {
+	path    string
+	name    string
+	shell   string
+	started chan struct{}
+}
+
+func (s *Session) taskOutputChunk(run task.Run) {
+	s.testMu.Lock()
+	active := s.activeTestID == run.ID
+	s.testMu.Unlock()
+	if !active {
+		return
+	}
+	select {
+	case s.testOutNotify <- struct{}{}:
+	default:
+	}
+}
+
 // taskExit runs after a task process finishes, on the runner's goroutine.
 func (s *Session) taskExit(run task.Run) {
 	info := wireTask(run)
 	s.broadcast(proto.MethodTaskFinished, proto.TaskFinished{Task: info})
+
+	s.testMu.Lock()
+	meta, isTest := s.testRuns[run.ID]
+	if isTest {
+		delete(s.testRuns, run.ID)
+		if s.activeTestID == run.ID {
+			s.activeTestID = ""
+		}
+	}
+	s.testMu.Unlock()
+
+	if isTest {
+		if meta.started != nil {
+			select {
+			case <-meta.started:
+			case <-s.ctx.Done():
+				return
+			}
+		}
+		dur := run.Ended.Sub(run.Started)
+		if full, ok := s.tasks.Get(run.ID); ok {
+			run = full
+		}
+		s.run(func(c *core.Core) {
+			c.TestFinished(run.ID, meta.path, meta.name, run.ExitCode, dur, run.Output, run.Error)
+		})
+		status := "PASS"
+		if run.ExitCode != 0 || run.Error != "" {
+			status = "FAIL"
+		}
+		s.notifyUser(fmt.Sprintf("ezh: %s %s", status, meta.name), meta.shell)
+		s.invalidateClients()
+		return
+	}
+
 	message := fmt.Sprintf("task %s finished (exit %d)", run.ID, run.ExitCode)
 	if run.ExitCode != 0 {
 		message = fmt.Sprintf("task %s failed (exit %d)", run.ID, run.ExitCode)
@@ -96,7 +151,7 @@ func (s *Session) taskExit(run task.Run) {
 	s.invalidateClients()
 }
 
-// serveTaskRequests executes :task commands away from the core goroutine.
+// serveTaskRequests executes :task and :test commands away from the core goroutine.
 func (s *Session) serveTaskRequests() {
 	for {
 		select {
@@ -104,7 +159,70 @@ func (s *Session) serveTaskRequests() {
 			return
 		case req := <-s.taskReqs:
 			s.handleTaskRequest(req)
+		case req := <-s.testReqs:
+			s.handleTestRequest(req)
+		case <-s.testOutNotify:
+			s.flushTestOutput()
 		}
+	}
+}
+
+func (s *Session) flushTestOutput() {
+	s.testMu.Lock()
+	id := s.activeTestID
+	s.testMu.Unlock()
+	if id == "" {
+		return
+	}
+	run, ok := s.tasks.Get(id)
+	if !ok || !run.Running {
+		return
+	}
+	s.run(func(c *core.Core) { c.SetTestOutput(id, run.Output) })
+}
+
+func (s *Session) handleTestRequest(req core.TestRequest) {
+	switch req.Action {
+	case core.TestStop:
+		s.testMu.Lock()
+		id := s.activeTestID
+		s.testMu.Unlock()
+		if id == "" || !s.tasks.Stop(id) {
+			s.run(func(c *core.Core) { c.Info("no running test") })
+		}
+	case core.TestRun:
+		s.testMu.Lock()
+		prev := s.activeTestID
+		s.testMu.Unlock()
+		if prev != "" {
+			s.tasks.Stop(prev)
+		}
+		started := make(chan struct{})
+		s.testMu.Lock()
+		run, err := s.tasks.Start(task.Spec{
+			Name:    "test-" + req.Case.Name,
+			Command: req.Case.Command,
+			Dir:     req.Case.Dir,
+		})
+		if err == nil {
+			s.testRuns[run.ID] = testRunMeta{
+				path:    req.Path,
+				name:    req.Case.Name,
+				shell:   req.Case.Shell,
+				started: started,
+			}
+			s.activeTestID = run.ID
+		}
+		s.testMu.Unlock()
+		if err != nil {
+			close(started)
+			s.run(func(c *core.Core) {
+				c.TestFinished("", req.Path, req.Case.Name, -1, 0, "", err.Error())
+			})
+			return
+		}
+		s.run(func(c *core.Core) { c.TestStarted(run.ID, req.Path, req.Case) })
+		close(started)
 	}
 }
 

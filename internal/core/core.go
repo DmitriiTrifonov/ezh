@@ -84,6 +84,9 @@ type Core struct {
 	merge                  mergeState
 	lsp                    lspState
 	debug                  debugState
+	test                   testState
+	clipboardReq           string
+	hasClipboard           bool
 
 	w, h      int // screen size
 	top, left int // first visible line, first visible display column
@@ -144,6 +147,7 @@ func New(cfg config.Editor, path string) (*Core, error) {
 		return nil, err
 	}
 	c.initProject()
+	c.syncAllTests()
 	return c, nil
 }
 
@@ -163,6 +167,7 @@ func (c *Core) open(path string) error {
 		c.tabs[c.activeTab] = t
 	}
 	c.loadTab(c.activeTab)
+	d.syncTests(c.testRoot())
 	if isNew {
 		c.info(fmt.Sprintf("%q [new file]", d.short()))
 	}
@@ -870,6 +875,8 @@ func (c *Core) exec(line string) {
 		c.tileCommand(arg)
 	case "task":
 		c.taskCommand(arg)
+	case "test":
+		c.testCommand(arg)
 	case "review", "changeset":
 		if err := c.openChangesetList(arg); err != nil {
 			c.fail(err.Error())
@@ -915,6 +922,7 @@ func (c *Core) write(arg string, bang bool) bool {
 			}
 			d.setPath(abs)
 			d.conflict, d.gone = false, false
+			d.syncTests(c.testRoot())
 		}
 	}
 	if d.Path == "" {

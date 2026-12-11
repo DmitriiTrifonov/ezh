@@ -447,3 +447,112 @@ func TestAttachDetachesWhenAgentExits(t *testing.T) {
 		t.Fatalf("agent-run client stayed attached:\n%s", screenText(scr))
 	}
 }
+
+// TestPlayButtonRunAndCopyCommand exercises the full IDEA-style gutter play
+// button flow through a real session socket and SimulationScreen:
+// right-clicking ▶ copies the terminal command to the clipboard, and
+// left-clicking ▶ runs the test and shows PASS in the Tests tool window.
+func TestPlayButtonRunAndCopyCommand(t *testing.T) {
+	t.Setenv(config.EnvHome, t.TempDir())
+	paths, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte("module example.com/playdemo\n\ngo 1.21\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testPath := filepath.Join(project, "demo_test.go")
+	testSrc := "package playdemo\n\nimport \"testing\"\n\nfunc TestHello(t *testing.T) {\n\tt.Log(\"hello from test\")\n}\n"
+	if err := os.WriteFile(testPath, []byte(testSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	edCfg := config.Default().Editor
+	edCfg.ToolStrip = false
+	sess, err := server.New(server.Options{
+		Paths:  paths,
+		Name:   "playtest",
+		Path:   testPath,
+		Dir:    project,
+		Editor: edCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneSession := make(chan struct{})
+	go func() { _ = sess.Serve(context.Background()); close(doneSession) }()
+	defer func() {
+		sess.Stop()
+		select {
+		case <-doneSession:
+		case <-time.After(5 * time.Second):
+			t.Error("session did not stop")
+		}
+	}()
+
+	nc, err := server.WaitDial(paths, "playtest", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scr := tcell.NewSimulationScreen("UTF-8")
+	done := make(chan struct{})
+	attached := make(chan error, 1)
+	go func() { attached <- attach(scr, nc, Options{Mouse: true, Done: done}) }()
+	defer func() {
+		close(done)
+		select {
+		case <-attached:
+		case <-time.After(3 * time.Second):
+		}
+	}()
+
+	waitScreen(t, scr, "TestHello")
+
+	// Find the ▶ play button cell on the TestHello row.
+	playX, playY := -1, -1
+	cells, w, h := scr.GetContents()
+	for y := 0; y < h; y++ {
+		var row strings.Builder
+		for x := 0; x < w; x++ {
+			if len(cells[y*w+x].Runes) > 0 {
+				row.WriteRune(cells[y*w+x].Runes[0])
+			}
+		}
+		if strings.Contains(row.String(), "func TestHello") {
+			for x := 0; x < w; x++ {
+				if len(cells[y*w+x].Runes) > 0 && cells[y*w+x].Runes[0] == '▶' {
+					playX, playY = x, y
+					break
+				}
+			}
+			break
+		}
+	}
+	if playX < 0 {
+		t.Fatalf("could not find ▶ play button for TestHello:\n%s", screenText(scr))
+	}
+
+	// Right-click ▶ -> dropdown menu with "Copy command for terminal".
+	scr.InjectMouse(playX, playY, tcell.ButtonSecondary, 0)
+	scr.InjectMouse(playX, playY, tcell.ButtonNone, 0)
+	waitScreen(t, scr, "Copy command for terminal")
+
+	// Move down to "Copy command for terminal" and press Enter.
+	scr.InjectKey(tcell.KeyDown, 0, 0)
+	scr.InjectKey(tcell.KeyEnter, 0, 0)
+
+	wantCmd := "go test -v -run '^TestHello$' ."
+	deadline := time.Now().Add(3 * time.Second)
+	for string(scr.GetClipboardData()) != wantCmd {
+		if time.Now().After(deadline) {
+			t.Fatalf("clipboard = %q, want %q\nscreen:\n%s", string(scr.GetClipboardData()), wantCmd, screenText(scr))
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Left-click ▶ -> runs `go test` and shows PASS in the Tests tool window.
+	scr.InjectMouse(playX, playY, tcell.ButtonPrimary, 0)
+	scr.InjectMouse(playX, playY, tcell.ButtonNone, 0)
+	waitScreen(t, scr, "PASS TestHello")
+	waitScreen(t, scr, "hello from test")
+}

@@ -22,14 +22,16 @@ type clientConn struct {
 	done      chan struct{}
 	closeOnce sync.Once
 
-	mu       sync.Mutex
-	attached bool
-	w, h     int
-	full     bool
-	pending  *proto.Frame
-	wake     chan struct{}
-	subs     map[string]bool
-	watchID  string // detach this client when that agent exits
+	mu          sync.Mutex
+	attached    bool
+	w, h        int
+	full        bool
+	pending     *proto.Frame
+	pendingClip string
+	hasClip     bool
+	wake        chan struct{}
+	subs        map[string]bool
+	watchID     string // detach this client when that agent exits
 
 	// Agent identity and policy, set by initialize. Empty for the TUI and
 	// CLI helpers; only MCP/ACP connections are gated.
@@ -81,7 +83,17 @@ func (cc *clientConn) writer() {
 			cc.mu.Lock()
 			f := cc.pending
 			cc.pending = nil
+			clip := cc.pendingClip
+			hasClip := cc.hasClip
+			cc.pendingClip = ""
+			cc.hasClip = false
 			cc.mu.Unlock()
+			if hasClip {
+				if err := cc.conn.Notify(proto.MethodUIClipboard, proto.Clipboard{Text: clip}); err != nil {
+					cc.close()
+					return
+				}
+			}
 			if f == nil {
 				continue
 			}
@@ -112,6 +124,17 @@ func (cc *clientConn) sendFrame(f *proto.Frame) {
 	} else {
 		cc.pending = f
 	}
+	cc.mu.Unlock()
+	select {
+	case cc.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (cc *clientConn) sendClipboard(text string) {
+	cc.mu.Lock()
+	cc.pendingClip = text
+	cc.hasClip = true
 	cc.mu.Unlock()
 	select {
 	case cc.wake <- struct{}{}:

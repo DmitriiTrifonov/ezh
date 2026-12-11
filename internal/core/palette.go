@@ -24,6 +24,8 @@ const (
 	paletteAgentChanges
 	paletteProject
 	paletteProjectDelete
+	paletteTest
+	paletteTestList
 )
 
 // paletteActionMerge marks a conflicted file in the git status palette.
@@ -47,6 +49,7 @@ type scoredPaletteItem struct {
 type paletteState struct {
 	kind     paletteKind
 	title    string
+	detail   string
 	query    []rune
 	all      []paletteItem
 	items    []paletteItem
@@ -99,6 +102,12 @@ var editorActions = []paletteItem{
 	{label: "Debug: List Breakpoints", command: "debug breakpoints", detail: ":debug breakpoints"},
 	{label: "Debug: Show Panel", command: "debug panel", detail: "Space b"},
 	{label: "Debug: Program Output", command: "debug output", detail: ":debug output"},
+	{label: "Test: Run Test at Cursor", command: "test run", detail: ":test"},
+	{label: "Test: Copy Command for Terminal", command: "test copy", detail: ":test copy"},
+	{label: "Test: Rerun Last Test", command: "test rerun", detail: ":test rerun"},
+	{label: "Test: List Tests in File", command: "test list", detail: ":test list"},
+	{label: "Test: Show Output Panel", command: "test panel", detail: ":tile test"},
+	{label: "Test: Stop Running Test", command: "test stop", detail: ":test stop"},
 	{label: "Run Agent", command: "agent run", detail: "agents.default"},
 	{label: "List Agents", command: "agent list", detail: "Space i"},
 	{label: "List Plugin Commands", command: "plugins", detail: ":plugins"},
@@ -240,6 +249,17 @@ func (c *Core) paletteKey(key string) {
 		c.palette.query = c.palette.query[:0]
 		c.filterPalette()
 	default:
+		if c.palette.kind == paletteTest {
+			switch key {
+			case "j":
+				c.paletteMove(1)
+			case "k":
+				c.paletteMove(-1)
+			case "q":
+				c.palette.kind = 0
+			}
+			return
+		}
 		if r := keyText(key); r != 0 && r != '\n' && c.palette.kind != paletteContext && c.palette.kind != paletteProject && c.palette.kind != paletteProjectDelete {
 			c.palette.query = append(c.palette.query, r)
 			c.filterPalette()
@@ -314,6 +334,12 @@ func (c *Core) paletteActivate() {
 			c.deleteProjectPath(item.path)
 		}
 		return
+	case paletteTest:
+		c.testContextAction(item)
+		return
+	case paletteTestList:
+		c.testListActivate(item)
+		return
 	case paletteCodeActions:
 		if item.action >= 0 && item.action < len(c.lsp.actions) {
 			c.lsp.generation++
@@ -346,9 +372,16 @@ func (c *Core) paletteMouse(m Mouse) bool {
 		return false
 	}
 	x, y, width, height := c.paletteRect()
-	if m.Action == Press && (m.X < x || m.X >= x+width || m.Y < y || m.Y >= y+height) {
-		c.palette.kind = 0
-		return true
+	outside := m.X < x || m.X >= x+width || m.Y < y || m.Y >= y+height
+	if outside {
+		if m.Action == Press {
+			c.palette.kind = 0
+			return true
+		}
+		if m.Action == Context {
+			c.palette.kind = 0
+			return false
+		}
 	}
 	switch m.Action {
 	case WheelUp:
@@ -370,7 +403,7 @@ func (c *Core) paletteRect() (int, int, int, int) {
 	height := min(11, c.h)
 	x, y := (c.w-width)/2, 1
 	switch c.palette.kind {
-	case paletteContext, paletteProject, paletteProjectDelete:
+	case paletteContext, paletteProject, paletteProjectDelete, paletteTest:
 		height = min(len(c.palette.items)+2, c.h)
 		x = min(c.palette.x, max(c.w-width, 0))
 		y = min(c.palette.y, max(c.h-height, 0))
@@ -390,9 +423,11 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 	switch c.palette.kind {
 	case paletteActions:
 		title = " Find Action "
-	case paletteContext, paletteProject, paletteProjectDelete:
+	case paletteContext, paletteProject, paletteProjectDelete, paletteTest:
 		title = " Actions "
 		prompt = ""
+	case paletteTestList:
+		title = " Tests "
 	case paletteLocations:
 		title = " Locations "
 	case paletteCodeActions:
@@ -411,9 +446,14 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 	}
 	g.Fill(x, y, width, 1, ' ', th.ModeNormal)
 	g.Text(x, y, x+width, title, th.ModeNormal)
-	qx := g.Text(x+1, y+1, x+width, prompt, th.Status)
-	for _, r := range c.palette.query {
-		qx = g.SetRune(qx, y+1, x+width, r, th.Text)
+	qx := x + 1
+	if c.palette.kind == paletteTest && c.palette.detail != "" {
+		g.Text(x+1, y+1, x+width-1, c.palette.detail, th.StatusDim)
+	} else {
+		qx = g.Text(x+1, y+1, x+width, prompt, th.Status)
+		for _, r := range c.palette.query {
+			qx = g.SetRune(qx, y+1, x+width, r, th.Text)
+		}
 	}
 	rows := c.paletteRows()
 	for row := 0; row < rows; row++ {
@@ -439,7 +479,7 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 	if c.palette.kind == paletteGitStatus {
 		g.Text(x+1, y+height-1, x+width-1, "Enter opens the file (conflicts open the merge view) · Space g s/r stages or reverts a hunk", th.StatusDim)
 	}
-	if c.palette.kind == paletteContext {
+	if c.palette.kind == paletteContext || c.palette.kind == paletteTest {
 		return ui.Cursor{Shape: ui.CursorHidden}
 	}
 	return ui.Cursor{X: min(qx, x+width-1), Y: y + 1, Shape: ui.CursorBar}

@@ -24,7 +24,7 @@ func (c *Core) Layout() Layout {
 	c.syncTab()
 	l := Layout{Version: 1, Direction: c.terminalDirection, Extent: c.terminalExtent}
 	sides := make(map[string]string)
-	for _, kind := range []panelKind{panelTerminal, panelProject, panelDebug, panelGit, panelChat, panelProblems, panelCommit} {
+	for _, kind := range []panelKind{panelTerminal, panelProject, panelDebug, panelGit, panelChat, panelProblems, panelCommit, panelTest} {
 		if name := tileKindKey(kind); name != "" && c.tileSides[kind] != "" {
 			sides[name] = c.tileSides[kind]
 		}
@@ -170,6 +170,8 @@ func tileKindKey(k panelKind) string {
 		return "problems"
 	case panelCommit:
 		return "commit"
+	case panelTest:
+		return "test"
 	}
 	return ""
 }
@@ -190,6 +192,8 @@ func tileKindFromKey(name string) (panelKind, bool) {
 		return panelProblems, true
 	case "commit":
 		return panelCommit, true
+	case "test":
+		return panelTest, true
 	}
 	return 0, false
 }

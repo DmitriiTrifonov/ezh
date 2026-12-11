@@ -220,7 +220,7 @@ auto_approve = ["read", "search", "think", "edit"]
 | Правый клик | Контекстное меню (Go to, Find usages, Rename, Git blame…) |
 | `Ctrl`+клик | Go to definition |
 | Hover | Тултип LSP hover или диагностика |
-| Клик в gutter | Меню ханка: stage / revert / показать дифф |
+| Клик в gutter | Меню ханка: stage / revert / показать дифф; клик по `▶` запускает тест, ПКМ по `▶` открывает меню (запустить тест / скопировать команду для терминала) |
 | Drag по границе панели | Изменение размера сплита |
 
 `:set mouse=off` отдаёт мышь окружающему терминалу для нативного выделения текста, `:set mouse=on` снова захватывает её; флаг едет в каждом кадре, поэтому переключение не требует перезапуска клиента.
@@ -263,7 +263,9 @@ auto_approve = ["read", "search", "think", "edit"]
 
 **Ограничения.** Render-путь остаётся без аллокаций; содержимое (git, LSP-диагностика, чат, debug) по-прежнему готовится вне core-горутины. Merge-вид и review-диф остаются полноэкранными (отдельно).
 
-**Порядок внедрения.** Реализованы все компоненты: `project`, `debug`, `git`, `chat`, `problems` и `commit` открываются как тайлы (`Space e`/`Space b`/`Space g l`/`Space g c`/`Space p`, `:tile project|debug|git|chat|problems|commit [left|right|top|bottom]`). Дерево проекта окрашивает новые, изменённые, неотслеживаемые и игнорируемые файлы по `git status --ignored=matching`; ПКМ открывает меню создания файла/папки, переименования и удаления с подтверждением.
+**Порядок внедрения.** Реализованы все компоненты: `project`, `debug`, `git`, `chat`, `problems`, `commit` и `test` открываются как тайлы (`Space e`/`Space b`/`Space g l`/`Space g c`/`Space p`, `:tile project|debug|git|chat|problems|commit|test [left|right|top|bottom]`). Дерево проекта окрашивает новые, изменённые, неотслеживаемые и игнорируемые файлы по `git status --ignored=matching`; ПКМ открывает меню создания файла/папки, переименования и удаления с подтверждением.
+
+**Запуск тестов из gutter (в духе IDEA).** `internal/task/tests.go` находит запускаемые тесты в открытых файлах Go (`*_test.go`: `package`, `Test*`, `Benchmark*`, `Fuzz*`, `Example*`, методы suite и вложенные `t.Run`), Rust (`#[test]`, `#[tokio::test]`, `#[cfg(test)] mod`), Python (`test_*.py`/`*_test.py`: `def test_*`, `class Test*`) и JS/TS (`*.test.*`/`*.spec.*`: `describe`/`it`/`test` с автоопределением vitest/jest/bun/npm). Результаты кэшируются по версии буфера на `core.Doc`, поэтому отрисовка остаётся без аллокаций. В gutter рядом с каждым тестом рисуется кнопка `▶` (зелёная — готово/успех, жёлтая — идёт, красная — ошибка). ЛКМ по `▶` сохраняет изменённый буфер и запускает тест через серверный `task.Runner`, вывод в реальном времени и статус отображаются в нижнем тайле `Tests` (`panelTest`, с переходом по `file:line` по клику/`Enter`, `r` — перезапуск, `c`/`y` — копировать команду, `s` — остановить). ПКМ по `▶` открывает выпадающее меню с предпросмотром команды (`$ ...`), запуском и пунктом «Copy command for terminal»: команда копируется в регистр `+` и отправляется подключённым TUI-клиентам уведомлением `ui.clipboard` (OSC 52 через `tcell.Screen.SetClipboard` + локальный `pbcopy`/`wl-copy`/`xclip`/`xsel`). Те же действия доступны с клавиатуры: `:test [run|copy|rerun|stop|list|panel]`.
 
 ## 8. LSP и DAP
 

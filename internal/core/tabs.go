@@ -69,6 +69,7 @@ func (c *Core) openTab(path string) error {
 		}
 	}
 	c.loadTab(index)
+	d.syncTests(c.testRoot())
 	if isNew {
 		c.info(fmt.Sprintf("%q [new file]", d.short()))
 	}

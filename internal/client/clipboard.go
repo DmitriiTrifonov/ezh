@@ -1,0 +1,61 @@
+package client
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/gdamore/tcell/v2"
+)
+
+// copyToClipboard writes text via the terminal's OSC 52 sequence (tcell) and,
+// on real interactive terminals, also sends it to the local OS clipboard tool
+// so terminals that ignore OSC 52 (such as macOS Terminal.app) still receive it.
+// SimulationScreen in tests receives only OSC 52 so tests never touch the
+// developer's system clipboard.
+func copyToClipboard(scr tcell.Screen, text string) {
+	if scr != nil {
+		scr.SetClipboard([]byte(text))
+		if _, sim := scr.(tcell.SimulationScreen); sim {
+			return
+		}
+	}
+	go writeOSClipboard(text)
+}
+
+func writeOSClipboard(text string) {
+	name, args := osClipboardCommand()
+	if name == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = strings.NewReader(text)
+	_ = cmd.Run()
+}
+
+func osClipboardCommand() (string, []string) {
+	switch runtime.GOOS {
+	case "darwin":
+		if p, err := exec.LookPath("pbcopy"); err == nil {
+			return p, nil
+		}
+	case "linux":
+		if os.Getenv("WAYLAND_DISPLAY") != "" {
+			if p, err := exec.LookPath("wl-copy"); err == nil {
+				return p, nil
+			}
+		}
+		if p, err := exec.LookPath("xclip"); err == nil {
+			return p, []string{"-selection", "clipboard"}
+		}
+		if p, err := exec.LookPath("xsel"); err == nil {
+			return p, []string{"--clipboard", "--input"}
+		}
+	}
+	return "", nil
+}

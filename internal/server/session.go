@@ -63,8 +63,13 @@ type Session struct {
 	project config.Project
 	journal *agent.Journal
 
-	tasks    *task.Runner
-	taskReqs chan core.TaskRequest
+	tasks         *task.Runner
+	taskReqs      chan core.TaskRequest
+	testReqs      chan core.TestRequest
+	testMu        sync.Mutex
+	testRuns      map[string]testRunMeta
+	activeTestID  string
+	testOutNotify chan struct{}
 
 	notify func(title, body string)
 
@@ -197,11 +202,15 @@ func New(opt Options) (*Session, error) {
 	s.acpSet = make(map[string]*acpAgent)
 	s.chatReqs = make(chan core.ChatRequest, 8)
 	s.taskReqs = make(chan core.TaskRequest, 8)
+	s.testReqs = make(chan core.TestRequest, 8)
+	s.testRuns = make(map[string]testRunMeta)
+	s.testOutNotify = make(chan struct{}, 1)
 	s.tasks = task.NewRunner(task.Options{
-		Root:   s.dir,
-		LogDir: filepath.Join(opt.Paths.State, "tasks"),
-		Env:    []string{"EZH_SESSION=" + opt.Name},
-		OnExit: s.taskExit,
+		Root:     s.dir,
+		LogDir:   filepath.Join(opt.Paths.State, "tasks"),
+		Env:      []string{"EZH_SESSION=" + opt.Name},
+		OnOutput: s.taskOutputChunk,
+		OnExit:   s.taskExit,
 	})
 	specs := make(map[string]task.Spec, len(project.Tasks))
 	for name, t := range project.Tasks {
@@ -492,6 +501,16 @@ func (s *Session) loop() {
 					s.core.Warn("too many :task commands; try again")
 				}
 			}
+			if req, ok := s.core.TakeTestRequest(); ok {
+				select {
+				case s.testReqs <- req:
+				default:
+					s.core.Warn("too many test requests; try again")
+				}
+			}
+			if text, ok := s.core.TakeClipboard(); ok {
+				s.sendClipboard(text)
+			}
 			if req, ok := s.core.TakeChatRequest(); ok {
 				select {
 				case s.chatReqs <- req:
@@ -611,6 +630,20 @@ func (s *Session) renderClients() {
 	s.mu.Unlock()
 	for _, cc := range list {
 		cc.render(s.core)
+	}
+}
+
+func (s *Session) sendClipboard(text string) {
+	s.mu.Lock()
+	list := make([]*clientConn, 0, len(s.clients))
+	for cc := range s.clients {
+		if cc.attached {
+			list = append(list, cc)
+		}
+	}
+	s.mu.Unlock()
+	for _, cc := range list {
+		cc.sendClipboard(text)
 	}
 }
 

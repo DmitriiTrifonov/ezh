@@ -30,10 +30,12 @@ type Theme struct {
 	// Agent* mark the lines an agent changed relative to its baseline, in a
 	// dedicated gutter column so they stay distinct from git signs.
 	AgentAdded, AgentModified, AgentDeleted Style
-	ChatUser, ChatAgent, ChatThought        Style
-	ChatTool, ChatPlan, ChatSystem          Style
-	ChatHeading, ChatCode                   Style
-	ChatInput                               Style
+	// Test* paint the IDEA-style gutter play buttons and test output status.
+	TestRun, TestPass, TestFail, TestRunning Style
+	ChatUser, ChatAgent, ChatThought         Style
+	ChatTool, ChatPlan, ChatSystem           Style
+	ChatHeading, ChatCode                    Style
+	ChatInput                                Style
 	// Syntax is indexed by syntax.Kind.
 	Syntax [8]Style
 }
@@ -63,6 +65,10 @@ func DefaultTheme() Theme {
 		AgentAdded:      Style{Fg: Palette(171)},
 		AgentModified:   Style{Fg: Palette(140)},
 		AgentDeleted:    Style{Fg: Palette(132)},
+		TestRun:         Style{Fg: Palette(114)},
+		TestPass:        Style{Fg: Palette(114), Attr: Bold},
+		TestFail:        Style{Fg: Palette(167), Attr: Bold},
+		TestRunning:     Style{Fg: Palette(179), Attr: Bold},
 		ChatUser:        Style{Fg: Palette(110), Attr: Bold},
 		ChatAgent:       Style{Fg: Palette(114)},
 		ChatThought:     Style{Fg: Palette(244), Attr: Italic},

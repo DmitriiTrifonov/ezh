@@ -103,6 +103,12 @@ func run(scr tcell.Screen, c *core.Core, opt Options) error {
 		if _, ok := c.TakeLSPRequest(); ok {
 			c.Warn("language servers work only in a server session")
 		}
+		if _, ok := c.TakeTestRequest(); ok {
+			c.Warn("running tests works only in a server session")
+		}
+		if text, ok := c.TakeClipboard(); ok {
+			copyToClipboard(scr, text)
+		}
 		_ = c.TakeSavedPaths()
 		w.setAll(c.WatchPaths())
 	}
