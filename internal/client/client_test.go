@@ -304,6 +304,19 @@ func TestAttachRemote(t *testing.T) {
 	if b, _ := os.ReadFile(path); string(b) != "hello\n" {
 		t.Fatalf("detach must not save: %q", b)
 	}
+
+	scr3 := tcell.NewSimulationScreen("UTF-8")
+	attached = attachOnce(scr3)
+	waitScreen(t, scr3, "hello!")
+	injectKeys(scr3, ":q!<CR>")
+	select {
+	case err := <-attached:
+		if err != nil {
+			t.Fatalf("clean quit returned an error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("client did not quit")
+	}
 }
 
 // TestAttachDoneClosesClient is the `ezh mergetool` path: another goroutine

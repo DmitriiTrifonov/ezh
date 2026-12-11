@@ -248,6 +248,7 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 	}
 	s.tasks.SetContext(s.ctx)
 	defer func() {
+		s.closeClients()
 		s.cancel()
 		s.stop(nil)
 		if s.plugins != nil {
@@ -271,7 +272,6 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 		}
 		_ = s.ln.Close()
 		s.wg.Wait()
-		s.closeClients()
 		s.clientsW.Wait()
 		s.w.close()
 		s.sock.close()
