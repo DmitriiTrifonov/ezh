@@ -974,7 +974,7 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 	case panelDebug:
 		c.renderDebugTile(g, x, y, w, rows, focused)
 	case panelGit:
-		c.renderGitTile(g, x, y, w, rows, focused)
+		cur = c.renderGitTile(g, x, y, w, rows, focused)
 	case panelChat:
 		cur = c.renderChatTile(g, x, y, w, rows, focused)
 	case panelProblems:
@@ -1002,7 +1002,7 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 	case panelDebug:
 		statusEnd = g.Text(x, y+rows, x+w, c.debugStatusLine(), statusStyle)
 	case panelGit:
-		statusEnd = g.Text(x, y+rows, x+w, c.git.view.title, statusStyle)
+		statusEnd = g.Text(x, y+rows, x+w, c.gitTileStatusLine(), statusStyle)
 	case panelChat:
 		statusEnd = g.Text(x, y+rows, x+w, panel.title, statusStyle)
 		statusEnd = g.Text(statusEnd, y+rows, x+w, " · ", statusStyle)

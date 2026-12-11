@@ -270,11 +270,15 @@ func (c *Core) renderStatus(g *ui.Grid, s edit.Text, prim edit.Range) {
 	if gitText != "" {
 		right += ui.TextWidth(gitText) + 1
 	}
+	c.gitStatusStart, c.gitStatusEnd = 0, 0
 	rx := g.W - right
 	if rx > x {
 		cx := rx
 		if gitText != "" {
-			cx = g.Text(cx, y, g.W, gitText, th.StatusDim) + 1
+			c.gitStatusStart = cx
+			cx = g.Text(cx, y, g.W, gitText, th.StatusDim)
+			c.gitStatusEnd = cx
+			cx++
 		}
 		g.Text(cx, y, g.W, c.km.Name(), th.StatusDim)
 		end := cx + len(c.km.Name()) + 2

@@ -284,13 +284,20 @@ gutter column shows the same +, ~ and - signs against the agent's baseline.
   Space g d          diff of the active file
   Space g c          commit window: Space toggles a file, Tab edits the
                      message, Ctrl-s commits, Ctrl-a toggles --amend
-  Space g l          log; Enter shows a commit, Esc returns
+  Space g l          git tile (Log & Branches with toolbar buttons for
+                     Fetch, Pull, Push, +Branch, Commit, Stash, Pop;
+                     Enter shows a commit or checks out a branch,
+                     right-click opens branch/commit actions)
   Space g b          toggle inline blame of the current line
   Space g t          status: Enter opens a changed file
   Space g m          merge view for conflict markers: o ours, t theirs,
                      b both, u undo, n/p move, Ctrl-s apply & stage
-  :git branch [name] list branches, or create and switch to name
-  :git checkout <b>  switch branch
+  :git fetch / pull / push
+  :git branch [name [base]]  list branches, or create branch (from base)
+  :git branch -d|-D <name>   delete a local branch
+  :git checkout <b>  switch branch (tracks remote branches automatically)
+  :git merge <branch>        merge branch into HEAD (no arg: merge view)
+  :git rebase <branch>       rebase current branch onto branch
   :git stash / :git stash pop
   :git worktree add <path> [branch]
   :git commit [message]

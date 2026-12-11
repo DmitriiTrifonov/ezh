@@ -16,18 +16,76 @@ func (c *Core) gitOpen() bool { return c.terminalIndex(gitPanelID) >= 0 }
 // gitFocused reports whether the git tile has keyboard focus.
 func (c *Core) gitFocused() bool { return c.terminal.id == gitPanelID }
 
-// gitRows is the number of rows visible in the git tile.
+// gitHeaderRows returns how many top rows inside the git tile content rect are
+// occupied by the toolbar and optional inline form / branch action bar.
+func (c *Core) gitHeaderRows(contentRows int) int {
+	if contentRows < 2 {
+		return 0
+	}
+	if c.git.branchForm.active && contentRows >= 3 {
+		return 2
+	}
+	if c.git.view.kind == gitViewBranches && contentRows >= 4 {
+		return 2
+	}
+	return 1
+}
+
+// gitRows is the number of scrollable list rows visible in the git tile.
 func (c *Core) gitRows() int {
 	if index := c.terminalIndex(gitPanelID); index >= 0 {
 		_, _, _, h := c.terminalRect(index)
-		return max(h-1, 1)
+		content := max(h-1, 1)
+		return max(content-c.gitHeaderRows(content), 1)
 	}
-	return max(c.textRows()-2, 1)
+	content := max(c.textRows()-2, 1)
+	return max(content-c.gitHeaderRows(content), 1)
+}
+
+// SetGitBusy updates the in-progress git operation label shown in the git tile
+// status bar.
+func (c *Core) SetGitBusy(text string) {
+	if c.git.busy == text {
+		return
+	}
+	c.git.busy = text
+	c.updateGitTileStatus()
+}
+
+func (c *Core) updateGitTileStatus() {
+	title := strings.TrimSpace(c.git.view.title)
+	if title == "" {
+		title = "Git"
+	}
+	var b strings.Builder
+	b.WriteByte(' ')
+	b.WriteString(title)
+	if c.git.summary != "" {
+		b.WriteString(" · ")
+		b.WriteString(c.git.summary)
+	}
+	if c.git.busy != "" {
+		b.WriteString(" · ")
+		b.WriteString(c.git.busy)
+	}
+	b.WriteByte(' ')
+	c.git.tileStatus = b.String()
+}
+
+func (c *Core) gitTileStatusLine() string {
+	if c.git.tileStatus != "" {
+		return c.git.tileStatus
+	}
+	if c.git.view.title != "" {
+		return c.git.view.title
+	}
+	return " Git "
 }
 
 // showGitPanel docks the git view as a tile and focuses it.
 func (c *Core) showGitPanel(focus bool) {
-	c.showPanel(terminalState{id: gitPanelID, title: "Git", status: c.git.view.title, kind: panelGit})
+	c.updateGitTileStatus()
+	c.showPanel(terminalState{id: gitPanelID, title: "Git", status: c.gitTileStatusLine(), kind: panelGit})
 	if !focus {
 		c.FocusEditor()
 	}
@@ -62,17 +120,172 @@ func (c *Core) openGitStatus() {
 }
 
 func (c *Core) openGitBranches() {
+	if c.git.root == "" {
+		c.fail("not a git repository")
+		return
+	}
+	c.git.openBranchPalette = true
 	c.git.req = &GitRequest{Kind: GitBranches}
 	c.info("reading branches")
 }
 
-// SetGitBranches opens the branch picker after the session listed branches.
+// openGitBranchesTile switches the git tile to the interactive Branches view.
+func (c *Core) openGitBranchesTile() {
+	if c.git.root == "" {
+		c.fail("not a git repository")
+		return
+	}
+	c.git.view.kind = gitViewBranches
+	c.git.view.title = " Git Branches "
+	c.git.view.fromLog = false
+	c.git.openBranchPalette = false
+	c.ensureBranchSelection()
+	c.git.req = &GitRequest{Kind: GitBranches}
+	c.showGitPanel(true)
+}
+
+// UpdateGitBranches refreshes the cached local and remote branches used by the
+// git tile and base-branch picker without opening a modal palette.
+func (c *Core) UpdateGitBranches(branches []git.Branch) {
+	prevName := ""
+	if b, ok := c.selectedBranch(); ok {
+		prevName = b.Name
+	}
+	c.git.branches = append(c.git.branches[:0], branches...)
+	c.rebuildBranchRows()
+	if prevName != "" {
+		for i, row := range c.git.branchRows {
+			if !row.header && row.branch.Name == prevName {
+				c.git.branchSelected = i
+				break
+			}
+		}
+	}
+	c.ensureBranchSelection()
+	if c.git.branchForm.active && (c.git.branchForm.base == "" || c.git.branchForm.base == "HEAD") {
+		if base := c.defaultBranchBase(); base != "" {
+			c.setBranchFormBase(base)
+		}
+	}
+}
+
+func (c *Core) rebuildBranchRows() {
+	rows := c.git.branchRows[:0]
+	var local, remote []git.Branch
+	for _, b := range c.git.branches {
+		if b.Remote {
+			remote = append(remote, b)
+		} else {
+			local = append(local, b)
+		}
+	}
+	if len(local) > 0 {
+		rows = append(rows, gitBranchRow{header: true, label: "Local"})
+		for _, b := range local {
+			rows = append(rows, gitBranchRow{label: formatBranchRow(b), branch: b})
+		}
+	}
+	if len(remote) > 0 {
+		rows = append(rows, gitBranchRow{header: true, label: "Remote"})
+		for _, b := range remote {
+			rows = append(rows, gitBranchRow{label: formatBranchRow(b), branch: b})
+		}
+	}
+	c.git.branchRows = rows
+}
+
+func formatBranchRow(b git.Branch) string {
+	var out strings.Builder
+	if b.Current {
+		out.WriteString("* ")
+	} else {
+		out.WriteString("  ")
+	}
+	out.WriteString(b.Name)
+	nameW := ui.TextWidth(b.Name)
+	pad := 22 - nameW
+	if pad < 2 {
+		pad = 2
+	}
+	for range pad {
+		out.WriteByte(' ')
+	}
+	if b.Hash != "" {
+		out.WriteString(b.Hash)
+		if b.Subject != "" {
+			out.WriteString("  ")
+		}
+	}
+	if b.Subject != "" {
+		subj := b.Subject
+		if len([]rune(subj)) > 64 {
+			subj = string([]rune(subj)[:63]) + "…"
+		}
+		out.WriteString(subj)
+	}
+	if b.Upstream != "" {
+		out.WriteString("  [")
+		out.WriteString(b.Upstream)
+		out.WriteByte(']')
+	}
+	return out.String()
+}
+
+func (c *Core) ensureBranchSelection() {
+	if len(c.git.branchRows) == 0 {
+		c.git.branchSelected = 0
+		c.git.branchTop = 0
+		return
+	}
+	if c.git.branchSelected >= 0 && c.git.branchSelected < len(c.git.branchRows) && !c.git.branchRows[c.git.branchSelected].header {
+		c.gitBranchScroll()
+		return
+	}
+	for i, row := range c.git.branchRows {
+		if !row.header && row.branch.Current {
+			c.git.branchSelected = i
+			c.gitBranchScroll()
+			return
+		}
+	}
+	for i, row := range c.git.branchRows {
+		if !row.header {
+			c.git.branchSelected = i
+			c.gitBranchScroll()
+			return
+		}
+	}
+	c.git.branchSelected = 0
+	c.git.branchTop = 0
+}
+
+func (c *Core) selectedBranch() (git.Branch, bool) {
+	if c.git.branchSelected < 0 || c.git.branchSelected >= len(c.git.branchRows) {
+		return git.Branch{}, false
+	}
+	row := c.git.branchRows[c.git.branchSelected]
+	if row.header {
+		return git.Branch{}, false
+	}
+	return row.branch, true
+}
+
+// SetGitBranches updates cached branches and opens the branch picker palette
+// when requested by `:git branch`.
 func (c *Core) SetGitBranches(branches []git.Branch) {
-	c.palette = paletteState{kind: paletteGitBranches, width: 48}
+	c.UpdateGitBranches(branches)
+	if !c.git.openBranchPalette {
+		return
+	}
+	c.git.openBranchPalette = false
+	c.palette = paletteState{kind: paletteGitBranches, width: 52}
 	for _, b := range branches {
 		detail := "branch"
-		if b.Current {
+		switch {
+		case b.Current:
 			detail = "current"
+		case b.Remote:
+			detail = "remote"
 		}
 		c.palette.all = append(c.palette.all, paletteItem{
 			label: b.Name, command: "git checkout " + b.Name, detail: detail,
@@ -85,12 +298,348 @@ func (c *Core) SetGitBranches(branches []git.Branch) {
 	}
 }
 
+func (c *Core) gitFetch() {
+	if c.git.root == "" {
+		c.fail("not a git repository")
+		return
+	}
+	c.SetGitBusy("fetching…")
+	c.git.req = &GitRequest{Kind: GitFetch}
+	c.info("fetching remotes…")
+}
+
+func (c *Core) gitPull() {
+	if c.git.root == "" {
+		c.fail("not a git repository")
+		return
+	}
+	c.SetGitBusy("pulling…")
+	c.git.req = &GitRequest{Kind: GitPull}
+	c.info("pulling upstream…")
+}
+
+func (c *Core) gitPush() {
+	if c.git.root == "" {
+		c.fail("not a git repository")
+		return
+	}
+	c.SetGitBusy("pushing…")
+	c.git.req = &GitRequest{Kind: GitPush}
+	c.info("pushing branch…")
+}
+
+func (c *Core) gitCheckout(branch string) {
+	if c.git.root == "" {
+		c.fail("not a git repository")
+		return
+	}
+	c.SetGitBusy("switching…")
+	c.git.req = &GitRequest{Kind: GitCheckout, Branch: branch}
+	c.info("switching to " + branch)
+}
+
+func (c *Core) gitCreateBranch(branch, base string) {
+	if c.git.root == "" {
+		c.fail("not a git repository")
+		return
+	}
+	c.SetGitBusy("creating branch…")
+	c.git.req = &GitRequest{Kind: GitCreateBranch, Branch: branch, Base: base}
+	if base != "" {
+		c.info("creating branch " + branch + " from " + base)
+	} else {
+		c.info("creating branch " + branch)
+	}
+}
+
+func (c *Core) gitDeleteBranch(branch string, force bool) {
+	if c.git.root == "" {
+		c.fail("not a git repository")
+		return
+	}
+	c.SetGitBusy("deleting branch…")
+	c.git.req = &GitRequest{Kind: GitDeleteBranch, Branch: branch, Force: force}
+	c.info("deleting branch " + branch)
+}
+
+func (c *Core) gitMergeBranch(branch string) {
+	if c.git.root == "" {
+		c.fail("not a git repository")
+		return
+	}
+	c.SetGitBusy("merging…")
+	c.git.req = &GitRequest{Kind: GitMergeBranch, Branch: branch}
+	c.info("merging " + branch)
+}
+
+func (c *Core) gitRebaseBranch(branch string) {
+	if c.git.root == "" {
+		c.fail("not a git repository")
+		return
+	}
+	c.SetGitBusy("rebasing…")
+	c.git.req = &GitRequest{Kind: GitRebaseBranch, Branch: branch}
+	c.info("rebasing onto " + branch)
+}
+
+func (c *Core) gitStash(message string) {
+	if c.git.root == "" {
+		c.fail("not a git repository")
+		return
+	}
+	c.SetGitBusy("stashing…")
+	c.git.req = &GitRequest{Kind: GitStash, Message: message}
+	c.info("stashing changes")
+}
+
+func (c *Core) gitStashPop() {
+	if c.git.root == "" {
+		c.fail("not a git repository")
+		return
+	}
+	c.SetGitBusy("restoring stash…")
+	c.git.req = &GitRequest{Kind: GitStashPop}
+	c.info("restoring stash")
+}
+
+func (c *Core) defaultBranchBase() string {
+	for _, preferred := range []string{"origin/main", "origin/master", "main", "master"} {
+		for _, b := range c.git.branches {
+			if b.Name == preferred {
+				return preferred
+			}
+		}
+	}
+	if c.git.branch != "" && c.git.branch != "(detached)" {
+		return c.git.branch
+	}
+	return "HEAD"
+}
+
+func formatBranchBaseLabel(base string) string {
+	if base == "" {
+		base = "HEAD"
+	}
+	runes := []rune(base)
+	if len(runes) > 22 {
+		base = string(runes[:21]) + "…"
+	}
+	return " " + base + " ▾ "
+}
+
+func (c *Core) setBranchFormBase(base string) {
+	c.git.branchForm.base = base
+	c.git.branchForm.baseLabel = formatBranchBaseLabel(base)
+}
+
+func (c *Core) openGitBranchForm(base string) {
+	if c.git.root == "" {
+		c.fail("not a git repository")
+		return
+	}
+	if base == "" {
+		base = c.defaultBranchBase()
+	}
+	c.git.branchForm = gitBranchForm{
+		active:    true,
+		base:      base,
+		baseLabel: formatBranchBaseLabel(base),
+		name:      c.git.branchForm.name[:0],
+	}
+	if !c.gitOpen() {
+		c.openGitBranchesTile()
+	} else {
+		c.FocusTerminal(gitPanelID)
+		if len(c.git.branches) == 0 {
+			c.git.openBranchPalette = false
+			c.git.req = &GitRequest{Kind: GitBranches}
+		}
+	}
+}
+
+func (c *Core) submitBranchForm() {
+	name := strings.TrimSpace(string(c.git.branchForm.name))
+	if name == "" {
+		c.fail("branch name is required")
+		return
+	}
+	base := strings.TrimSpace(c.git.branchForm.base)
+	if base == "HEAD" {
+		base = ""
+	}
+	c.git.branchForm = gitBranchForm{}
+	c.gitCreateBranch(name, base)
+}
+
+func (c *Core) openGitBasePicker(x, y int) {
+	c.palette = paletteState{
+		kind:  paletteGitBase,
+		title: " New branch from ",
+		x:     x,
+		y:     y,
+		width: 44,
+	}
+	added := make(map[string]bool, len(c.git.branches)+2)
+	addBranch := func(name, detail string) {
+		if name == "" || added[name] {
+			return
+		}
+		added[name] = true
+		c.palette.all = append(c.palette.all, paletteItem{label: name, detail: detail})
+	}
+	for _, preferred := range []string{"origin/main", "origin/master", "main", "master"} {
+		for _, b := range c.git.branches {
+			if b.Name == preferred {
+				detail := "default"
+				if b.Remote {
+					detail = "default · remote"
+				}
+				addBranch(b.Name, detail)
+			}
+		}
+	}
+	for _, b := range c.git.branches {
+		if b.Current {
+			addBranch(b.Name, "current")
+		}
+	}
+	for _, b := range c.git.branches {
+		if !b.Remote {
+			addBranch(b.Name, "local")
+		}
+	}
+	for _, b := range c.git.branches {
+		if b.Remote {
+			addBranch(b.Name, "remote")
+		}
+	}
+	if len(c.palette.all) == 0 {
+		if c.git.branch != "" && c.git.branch != "(detached)" {
+			addBranch(c.git.branch, "current")
+		} else {
+			addBranch("HEAD", "HEAD")
+		}
+	}
+	c.filterPalette()
+}
+
+const (
+	gitMenuCheckout = iota + 1
+	gitMenuNewBranchFrom
+	gitMenuMerge
+	gitMenuRebase
+	gitMenuDeletePrompt
+	gitMenuDeleteSafe
+	gitMenuDeleteForce
+	gitMenuShowCommit
+)
+
+func (c *Core) openGitBranchContext(b git.Branch, x, y int) {
+	c.git.menuBranch = b
+	c.palette = paletteState{
+		kind:  paletteGitBranch,
+		title: " " + b.Name + " ",
+		x:     x,
+		y:     y,
+		width: 34,
+	}
+	if !b.Current {
+		c.palette.all = append(c.palette.all, paletteItem{
+			label: "Checkout " + b.Name, action: gitMenuCheckout,
+		})
+	}
+	c.palette.all = append(c.palette.all, paletteItem{
+		label: "New branch from " + b.Name + "…", action: gitMenuNewBranchFrom,
+	})
+	if !b.Current {
+		cur := c.git.branch
+		if cur == "" {
+			cur = "HEAD"
+		}
+		c.palette.all = append(c.palette.all,
+			paletteItem{label: "Merge into " + cur, action: gitMenuMerge},
+			paletteItem{label: "Rebase " + cur + " onto " + b.Name, action: gitMenuRebase},
+		)
+	}
+	if !b.Current && !b.Remote {
+		c.palette.all = append(c.palette.all, paletteItem{
+			label: "Delete " + b.Name + "…", action: gitMenuDeletePrompt,
+		})
+	}
+	c.palette.items = append(c.palette.items, c.palette.all...)
+}
+
+func (c *Core) openGitDeleteBranchConfirm(b git.Branch, x, y int) {
+	c.git.menuBranch = b
+	c.palette = paletteState{
+		kind:  paletteGitDeleteBranch,
+		title: " Delete branch " + b.Name + "? ",
+		x:     x,
+		y:     y,
+		width: 34,
+	}
+	c.palette.all = append(c.palette.all,
+		paletteItem{label: "Delete (-d)", action: gitMenuDeleteSafe},
+		paletteItem{label: "Force delete (-D)", action: gitMenuDeleteForce},
+		paletteItem{label: "Cancel"},
+	)
+	c.palette.items = append(c.palette.items, c.palette.all...)
+	c.palette.selected = 2
+}
+
+func (c *Core) gitBranchContextAction(item paletteItem) {
+	b := c.git.menuBranch
+	switch item.action {
+	case gitMenuCheckout:
+		c.gitCheckout(b.Name)
+	case gitMenuNewBranchFrom:
+		c.openGitBranchForm(b.Name)
+	case gitMenuMerge:
+		c.gitMergeBranch(b.Name)
+	case gitMenuRebase:
+		c.gitRebaseBranch(b.Name)
+	case gitMenuDeletePrompt:
+		c.openGitDeleteBranchConfirm(b, c.palette.x, c.palette.y)
+	case gitMenuDeleteSafe:
+		c.gitDeleteBranch(b.Name, false)
+	case gitMenuDeleteForce:
+		c.gitDeleteBranch(b.Name, true)
+	}
+}
+
+func (c *Core) openGitCommitContext(commit git.Commit, x, y int) {
+	c.git.menuCommit = commit
+	c.palette = paletteState{
+		kind:  paletteGitCommit,
+		title: " Commit " + commit.Short + " ",
+		x:     x,
+		y:     y,
+		width: 32,
+	}
+	c.palette.all = append(c.palette.all,
+		paletteItem{label: "Show commit " + commit.Short, action: gitMenuShowCommit},
+		paletteItem{label: "New branch from " + commit.Short + "…", action: gitMenuNewBranchFrom},
+	)
+	c.palette.items = append(c.palette.items, c.palette.all...)
+}
+
+func (c *Core) gitCommitContextAction(item paletteItem) {
+	commit := c.git.menuCommit
+	switch item.action {
+	case gitMenuShowCommit:
+		c.git.req = &GitRequest{Kind: GitShow, Commit: commit.Hash}
+		c.info("reading commit " + commit.Short)
+	case gitMenuNewBranchFrom:
+		c.openGitBranchForm(commit.Short)
+	}
+}
+
 func (c *Core) openGitLog(path string) {
 	if c.git.root == "" {
 		c.fail("not a git repository")
 		return
 	}
-	c.git.view = gitViewState{kind: gitViewLog, title: " Git Log "}
+	c.git.view = gitViewState{kind: gitViewLog, title: " Git Log ", logPath: path}
 	c.git.req = &GitRequest{Kind: GitLog, Path: path}
 	c.showGitPanel(true)
 	c.info("reading git log")
@@ -135,7 +684,8 @@ func (c *Core) SetGitLog(commits []git.Commit) {
 		c.git.view.lines = append(c.git.view.lines, line)
 	}
 	c.git.view.selected = min(c.git.view.selected, max(len(commits)-1, 0))
-	c.git.view.top = 0
+	c.git.view.top = min(c.git.view.top, max(len(commits)-1, 0))
+	c.gitViewScroll()
 }
 
 // SetGitShow fills a scrollable patch view. When it follows the log, Esc
@@ -151,6 +701,7 @@ func (c *Core) SetGitShow(commit string, lines []string) {
 	c.git.view.title = " Commit " + commit + " "
 	c.git.view.lines = lines
 	c.git.view.top = 0
+	c.updateGitTileStatus()
 }
 
 // SetGitDiffText fills the diff window.
@@ -164,23 +715,107 @@ func (c *Core) SetGitDiffText(title string, lines []string) {
 }
 
 func (c *Core) closeGitView() {
+	if c.git.branchForm.active {
+		c.git.branchForm = gitBranchForm{}
+		return
+	}
 	if c.git.view.kind == gitViewShow && c.git.view.fromLog {
 		c.git.view.kind = gitViewLog
+		c.git.view.title = " Git Log "
 		c.git.view.lines = append(c.git.view.lines[:0], c.git.view.logLines...)
 		c.git.view.top = c.git.view.logTop
 		c.git.view.selected = c.git.view.logSel
 		c.git.view.fromLog = false
+		c.updateGitTileStatus()
 		return
 	}
 	c.git.view = gitViewState{}
+	c.git.branchForm = gitBranchForm{}
+	c.updateGitTileStatus()
 	c.CloseTerminal(gitPanelID)
+}
+
+func (c *Core) gitBranchFormKey(key string) {
+	switch key {
+	case "<Esc>", "<C-c>":
+		c.git.branchForm = gitBranchForm{}
+	case "<CR>":
+		c.submitBranchForm()
+	case "<Tab>":
+		c.openGitBasePicker(0, 0)
+	case "<BS>":
+		if len(c.git.branchForm.name) > 0 {
+			c.git.branchForm.name = c.git.branchForm.name[:len(c.git.branchForm.name)-1]
+		}
+	case "<C-u>":
+		c.git.branchForm.name = c.git.branchForm.name[:0]
+	default:
+		if r := keyText(key); r != 0 && r != '\n' {
+			c.git.branchForm.name = append(c.git.branchForm.name, r)
+		}
+	}
 }
 
 // gitTileKey handles keys while the git tile is focused.
 func (c *Core) gitTileKey(key string) {
+	if c.git.branchForm.active {
+		c.gitBranchFormKey(key)
+		return
+	}
 	switch key {
 	case "<Esc>", "q", "Q", "й", "Й":
 		c.closeGitView()
+	case "<Tab>":
+		if c.git.view.kind == gitViewBranches {
+			c.openGitLog(c.git.view.logPath)
+		} else {
+			c.openGitBranchesTile()
+		}
+	case "1":
+		c.openGitLog(c.git.view.logPath)
+	case "2", "b":
+		c.openGitBranchesTile()
+	case "f":
+		c.gitFetch()
+	case "p":
+		c.gitPull()
+	case "P":
+		c.gitPush()
+	case "n", "+":
+		base := ""
+		if c.git.view.kind == gitViewBranches {
+			if b, ok := c.selectedBranch(); ok {
+				base = b.Name
+			}
+		}
+		c.openGitBranchForm(base)
+	case "c":
+		c.openCommit("")
+	case "s":
+		c.gitStash("")
+	case "S":
+		c.gitStashPop()
+	case "r":
+		c.requestGitRefresh()
+		c.info("refreshing git")
+	case "m":
+		if c.git.view.kind == gitViewBranches {
+			if b, ok := c.selectedBranch(); ok && !b.Current {
+				c.gitMergeBranch(b.Name)
+			}
+		}
+	case "R":
+		if c.git.view.kind == gitViewBranches {
+			if b, ok := c.selectedBranch(); ok && !b.Current {
+				c.gitRebaseBranch(b.Name)
+			}
+		}
+	case "d":
+		if c.git.view.kind == gitViewBranches {
+			if b, ok := c.selectedBranch(); ok && !b.Current && !b.Remote {
+				c.openGitDeleteBranchConfirm(b, 0, 0)
+			}
+		}
 	case "j", "<Down>":
 		c.gitViewMove(1)
 	case "k", "<Up>":
@@ -190,11 +825,27 @@ func (c *Core) gitTileKey(key string) {
 	case "<PgUp>", "<C-u>":
 		c.gitViewMove(-max(c.gitRows(), 1))
 	case "g":
+		if c.git.view.kind == gitViewBranches {
+			c.git.branchSelected = 0
+			c.git.branchTop = 0
+			c.ensureBranchSelection()
+			return
+		}
 		c.git.view.top = 0
 		if c.git.view.kind == gitViewLog {
 			c.git.view.selected = 0
 		}
 	case "G":
+		if c.git.view.kind == gitViewBranches {
+			for i := len(c.git.branchRows) - 1; i >= 0; i-- {
+				if !c.git.branchRows[i].header {
+					c.git.branchSelected = i
+					c.gitBranchScroll()
+					break
+				}
+			}
+			return
+		}
 		if c.git.view.kind == gitViewLog && len(c.git.view.commits) > 0 {
 			c.git.view.selected = len(c.git.view.commits) - 1
 			c.gitViewScroll()
@@ -202,6 +853,12 @@ func (c *Core) gitTileKey(key string) {
 			c.git.view.top = max(len(c.git.view.lines)-c.gitRows(), 0)
 		}
 	case "<CR>":
+		if c.git.view.kind == gitViewBranches {
+			if b, ok := c.selectedBranch(); ok && !b.Current {
+				c.gitCheckout(b.Name)
+			}
+			return
+		}
 		if c.git.view.kind == gitViewLog && c.git.view.selected < len(c.git.view.commits) {
 			commit := c.git.view.commits[c.git.view.selected]
 			c.git.req = &GitRequest{Kind: GitShow, Commit: commit.Hash}
@@ -211,6 +868,10 @@ func (c *Core) gitTileKey(key string) {
 }
 
 func (c *Core) gitViewMove(delta int) {
+	if c.git.view.kind == gitViewBranches {
+		c.gitBranchMove(delta)
+		return
+	}
 	if c.git.view.kind == gitViewLog {
 		if len(c.git.view.commits) == 0 {
 			return
@@ -223,6 +884,44 @@ func (c *Core) gitViewMove(delta int) {
 	c.git.view.top = min(max(c.git.view.top+delta, 0), max(len(c.git.view.lines)-rows, 0))
 }
 
+func (c *Core) gitBranchMove(delta int) {
+	n := len(c.git.branchRows)
+	if n == 0 || delta == 0 {
+		return
+	}
+	step := 1
+	if delta < 0 {
+		step = -1
+		delta = -delta
+	}
+	cur := c.git.branchSelected
+	for range delta {
+		next := cur + step
+		for next >= 0 && next < n && c.git.branchRows[next].header {
+			next += step
+		}
+		if next < 0 || next >= n {
+			break
+		}
+		cur = next
+	}
+	c.git.branchSelected = cur
+	c.gitBranchScroll()
+}
+
+func (c *Core) gitBranchScroll() {
+	rows := c.gitRows()
+	if c.git.branchSelected < c.git.branchTop {
+		c.git.branchTop = c.git.branchSelected
+	}
+	if c.git.branchSelected >= c.git.branchTop+rows {
+		c.git.branchTop = c.git.branchSelected - rows + 1
+	}
+	if c.git.branchTop == 1 && len(c.git.branchRows) > 0 && c.git.branchRows[0].header && c.git.branchSelected == 1 {
+		c.git.branchTop = 0
+	}
+}
+
 func (c *Core) gitViewScroll() {
 	rows := c.gitRows()
 	if c.git.view.selected < c.git.view.top {
@@ -233,65 +932,331 @@ func (c *Core) gitViewScroll() {
 	}
 }
 
+func (c *Core) triggerGitButton(btn gitButtonHit, mx, my int) {
+	switch btn.action {
+	case gitBtnLog:
+		c.openGitLog(c.git.view.logPath)
+	case gitBtnBranches:
+		c.openGitBranchesTile()
+	case gitBtnBack:
+		c.closeGitView()
+	case gitBtnFetch:
+		c.gitFetch()
+	case gitBtnPull:
+		c.gitPull()
+	case gitBtnPush:
+		c.gitPush()
+	case gitBtnNewBranch:
+		c.openGitBranchForm("")
+	case gitBtnCommit:
+		c.openCommit("")
+	case gitBtnStash:
+		c.gitStash("")
+	case gitBtnStashPop:
+		c.gitStashPop()
+	case gitBtnRefresh:
+		c.requestGitRefresh()
+		c.info("refreshing git")
+	case gitBtnFormBase:
+		c.openGitBasePicker(btn.x, btn.y+1)
+	case gitBtnFormCreate:
+		c.submitBranchForm()
+	case gitBtnFormCancel:
+		c.git.branchForm = gitBranchForm{}
+	case gitBtnBranchCheckout:
+		if b, ok := c.selectedBranch(); ok && !b.Current {
+			c.gitCheckout(b.Name)
+		}
+	case gitBtnBranchNewFrom:
+		if b, ok := c.selectedBranch(); ok {
+			c.openGitBranchForm(b.Name)
+		}
+	case gitBtnBranchMerge:
+		if b, ok := c.selectedBranch(); ok && !b.Current {
+			c.gitMergeBranch(b.Name)
+		}
+	case gitBtnBranchRebase:
+		if b, ok := c.selectedBranch(); ok && !b.Current {
+			c.gitRebaseBranch(b.Name)
+		}
+	case gitBtnBranchDelete:
+		if b, ok := c.selectedBranch(); ok && !b.Current && !b.Remote {
+			c.openGitDeleteBranchConfirm(b, mx, my+1)
+		}
+	}
+}
+
 // gitTileMouse handles clicks and the wheel inside the git tile.
 func (c *Core) gitTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 	if m.Action == Press || m.Action == Context {
 		c.FocusTerminal(panel.id)
 	}
+	contentRows := max(h-1, 0)
+	headerRows := c.gitHeaderRows(contentRows)
 	switch m.Action {
 	case WheelUp:
 		c.gitViewMove(-wheelStep)
 	case WheelDown:
 		c.gitViewMove(wheelStep)
 	case Press:
-		if c.git.view.kind == gitViewLog {
-			row := m.Y - y
+		for _, btn := range c.git.buttons {
+			if m.Y == btn.y && m.X >= btn.x && m.X < btn.x+btn.w {
+				c.triggerGitButton(btn, m.X, m.Y)
+				return
+			}
+		}
+		if m.Y < y+headerRows {
+			return
+		}
+		row := m.Y - (y + headerRows)
+		listRows := max(contentRows-headerRows, 0)
+		if row < 0 || row >= listRows {
+			return
+		}
+		now := c.now()
+		doubleClick := row == c.git.clickRow && now.Sub(c.git.clickAt) < multiClick
+		c.git.clickRow, c.git.clickAt = row, now
+		switch c.git.view.kind {
+		case gitViewLog:
 			index := c.git.view.top + row
-			if row >= 0 && row < max(h-1, 0) && index >= 0 && index < len(c.git.view.commits) {
+			if index >= 0 && index < len(c.git.view.commits) {
 				c.git.view.selected = index
 				c.gitViewScroll()
+				if doubleClick {
+					commit := c.git.view.commits[index]
+					c.git.req = &GitRequest{Kind: GitShow, Commit: commit.Hash}
+					c.info("reading commit " + commit.Short)
+				}
+			}
+		case gitViewBranches:
+			index := c.git.branchTop + row
+			if index >= 0 && index < len(c.git.branchRows) && !c.git.branchRows[index].header {
+				c.git.branchSelected = index
+				c.gitBranchScroll()
+				if doubleClick {
+					b := c.git.branchRows[index].branch
+					if !b.Current {
+						c.gitCheckout(b.Name)
+					}
+				}
+			}
+		}
+	case Context:
+		if m.Y < y+headerRows {
+			return
+		}
+		row := m.Y - (y + headerRows)
+		listRows := max(contentRows-headerRows, 0)
+		if row < 0 || row >= listRows {
+			return
+		}
+		switch c.git.view.kind {
+		case gitViewBranches:
+			index := c.git.branchTop + row
+			if index >= 0 && index < len(c.git.branchRows) && !c.git.branchRows[index].header {
+				c.git.branchSelected = index
+				c.gitBranchScroll()
+				c.openGitBranchContext(c.git.branchRows[index].branch, m.X, m.Y)
+			}
+		case gitViewLog:
+			index := c.git.view.top + row
+			if index >= 0 && index < len(c.git.view.commits) {
+				c.git.view.selected = index
+				c.gitViewScroll()
+				c.openGitCommitContext(c.git.view.commits[index], m.X, m.Y)
 			}
 		}
 	}
 }
 
-// renderGitTile draws the log or patch inside the git panel's content rect.
-func (c *Core) renderGitTile(g *ui.Grid, x, y, w, h int, focused bool) {
-	if c.git.view.kind == gitViewLog {
-		for row := 0; row < h; row++ {
+func (c *Core) drawGitButton(g *ui.Grid, x, y, limit int, label string, st ui.Style, action gitButtonAction) int {
+	w := ui.TextWidth(label)
+	if x+w > limit {
+		return x
+	}
+	end := g.Text(x, y, limit, label, st)
+	c.git.buttons = append(c.git.buttons, gitButtonHit{x: x, y: y, w: end - x, action: action})
+	return end
+}
+
+// renderGitTile draws the toolbar, optional inline branch form / actions, and
+// the log, branches or patch view inside the git panel's content rect. It runs
+// on the render path and must not allocate in steady state.
+func (c *Core) renderGitTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Cursor {
+	c.git.buttons = c.git.buttons[:0]
+	cur := ui.Cursor{Shape: ui.CursorHidden}
+	if h <= 0 || w <= 0 {
+		return cur
+	}
+	th := &c.theme
+	headerRows := c.gitHeaderRows(h)
+	btnStyle := ui.Style{Fg: th.Status.Fg, Bg: th.Selection.Bg}
+	limit := x + w
+
+	if headerRows >= 1 {
+		g.Fill(x, y, w, 1, ' ', th.Status)
+		cx := x + 1
+		if c.git.view.kind == gitViewShow && c.git.view.fromLog {
+			cx = c.drawGitButton(g, cx, y, limit, " ←Back ", btnStyle, gitBtnBack) + 1
+		}
+		logSt := th.StatusDim
+		if c.git.view.kind == gitViewLog {
+			logSt = th.ModeNormal
+		}
+		cx = c.drawGitButton(g, cx, y, limit, " Log ", logSt, gitBtnLog) + 1
+		brSt := th.StatusDim
+		if c.git.view.kind == gitViewBranches {
+			brSt = th.ModeNormal
+		}
+		cx = c.drawGitButton(g, cx, y, limit, " Branches ", brSt, gitBtnBranches)
+		if cx+3 <= limit {
+			cx = g.Text(cx, y, limit, " │ ", th.StatusDim)
+		}
+		cx = c.drawGitButton(g, cx, y, limit, " ↓Fetch ", btnStyle, gitBtnFetch) + 1
+		cx = c.drawGitButton(g, cx, y, limit, " ↙Pull ", btnStyle, gitBtnPull) + 1
+		cx = c.drawGitButton(g, cx, y, limit, " ↗Push ", btnStyle, gitBtnPush) + 1
+		cx = c.drawGitButton(g, cx, y, limit, " +Branch ", btnStyle, gitBtnNewBranch) + 1
+		cx = c.drawGitButton(g, cx, y, limit, " Commit ", btnStyle, gitBtnCommit) + 1
+		cx = c.drawGitButton(g, cx, y, limit, " Stash ", btnStyle, gitBtnStash) + 1
+		cx = c.drawGitButton(g, cx, y, limit, " Pop ", btnStyle, gitBtnStashPop) + 1
+		c.drawGitButton(g, cx, y, limit, " ↻ ", btnStyle, gitBtnRefresh)
+	}
+
+	if headerRows >= 2 {
+		barY := y + 1
+		if c.git.branchForm.active {
+			g.Fill(x, barY, w, 1, ' ', th.ChatInput)
+			cx := g.Text(x+1, barY, limit, "New from ", th.StatusDim)
+			baseLabel := c.git.branchForm.baseLabel
+			if baseLabel == "" {
+				baseLabel = " HEAD ▾ "
+			}
+			cx = c.drawGitButton(g, cx, barY, limit, baseLabel, th.ModeNormal, gitBtnFormBase)
+			cx = g.Text(cx, barY, limit, " : ", th.StatusDim)
+
+			inputEnd := limit - 1
+			const rightW = 18 // " Create " (8) + " " (1) + " Cancel " (8) + " " (1)
+			if limit-cx > rightW+4 {
+				rx := limit - rightW
+				rx = c.drawGitButton(g, rx, barY, limit, " Create ", th.ModeInsert, gitBtnFormCreate) + 1
+				c.drawGitButton(g, rx, barY, limit, " Cancel ", th.Status, gitBtnFormCancel)
+				inputEnd = limit - rightW - 1
+			}
+			if len(c.git.branchForm.name) == 0 {
+				g.Text(cx, barY, inputEnd, "branch-name", th.StatusDim)
+				if focused {
+					cur = ui.Cursor{X: min(cx, max(inputEnd-1, x)), Y: barY, Shape: ui.CursorBar}
+				}
+			} else {
+				nx := cx
+				for _, r := range c.git.branchForm.name {
+					if nx >= inputEnd {
+						break
+					}
+					nx = g.SetRune(nx, barY, inputEnd, r, th.Text)
+				}
+				if focused {
+					cur = ui.Cursor{X: min(nx, max(inputEnd-1, x)), Y: barY, Shape: ui.CursorBar}
+				}
+			}
+		} else if c.git.view.kind == gitViewBranches {
+			g.Fill(x, barY, w, 1, ' ', th.ChatInput)
+			if b, ok := c.selectedBranch(); ok {
+				cx := x + 1
+				if !b.Current {
+					cx = c.drawGitButton(g, cx, barY, limit, " Checkout ", th.ModeInsert, gitBtnBranchCheckout) + 1
+				}
+				cx = c.drawGitButton(g, cx, barY, limit, " +Branch from ", btnStyle, gitBtnBranchNewFrom) + 1
+				if !b.Current {
+					cx = c.drawGitButton(g, cx, barY, limit, " Merge ", btnStyle, gitBtnBranchMerge) + 1
+					cx = c.drawGitButton(g, cx, barY, limit, " Rebase ", btnStyle, gitBtnBranchRebase) + 1
+				}
+				if !b.Current && !b.Remote {
+					cx = c.drawGitButton(g, cx, barY, limit, " Delete ", th.Error, gitBtnBranchDelete) + 1
+				}
+				if nameW := ui.TextWidth(b.Name); cx+nameW+2 < limit {
+					g.Text(limit-nameW-1, barY, limit-1, b.Name, th.StatusDim)
+				}
+			} else {
+				g.Text(x+1, barY, limit, "no branches yet", th.StatusDim)
+			}
+		}
+	}
+
+	bodyY := y + headerRows
+	bodyH := max(h-headerRows, 0)
+	if bodyH == 0 {
+		return cur
+	}
+
+	switch c.git.view.kind {
+	case gitViewLog:
+		for row := 0; row < bodyH; row++ {
 			index := c.git.view.top + row
 			if index >= len(c.git.view.lines) {
 				break
 			}
-			st := c.theme.Text
+			st := th.Text
 			if index == c.git.view.selected {
-				st = c.theme.Selection
-				if focused {
+				st = th.Selection
+				if focused && !c.git.branchForm.active {
 					st.Attr |= ui.Reverse
 				}
 			}
-			g.Fill(x, y+row, w, 1, ' ', st)
-			g.Text(x+2, y+row, x+w, c.git.view.lines[index], st)
+			g.Fill(x, bodyY+row, w, 1, ' ', st)
+			g.Text(x+2, bodyY+row, limit, c.git.view.lines[index], st)
 		}
-		return
+	case gitViewBranches:
+		if len(c.git.branchRows) == 0 {
+			g.Text(x+2, bodyY, limit, "no branches", th.StatusDim)
+			return cur
+		}
+		for row := 0; row < bodyH; row++ {
+			index := c.git.branchTop + row
+			if index >= len(c.git.branchRows) {
+				break
+			}
+			r := &c.git.branchRows[index]
+			st := th.Text
+			if r.header {
+				st = th.StatusDim
+				st.Attr |= ui.Bold
+			} else if index == c.git.branchSelected {
+				st = th.Selection
+				if focused && !c.git.branchForm.active {
+					st.Attr |= ui.Reverse
+				}
+			} else if r.branch.Current {
+				st = th.GitAdded
+				st.Attr |= ui.Bold
+			}
+			g.Fill(x, bodyY+row, w, 1, ' ', st)
+			if r.header {
+				g.Text(x+1, bodyY+row, limit, r.label, st)
+			} else {
+				g.Text(x+2, bodyY+row, limit, r.label, st)
+			}
+		}
+	default:
+		for row := 0; row < bodyH; row++ {
+			index := c.git.view.top + row
+			if index >= len(c.git.view.lines) {
+				break
+			}
+			line := c.git.view.lines[index]
+			st := th.Text
+			switch {
+			case strings.HasPrefix(line, "+"):
+				st = th.GitAdded
+			case strings.HasPrefix(line, "-"):
+				st = th.GitDeleted
+			case strings.HasPrefix(line, "@@"), strings.HasPrefix(line, "commit "):
+				st = th.Syntax[4]
+			}
+			g.Text(x, bodyY+row, limit, line, st)
+		}
 	}
-	for row := 0; row < h; row++ {
-		index := c.git.view.top + row
-		if index >= len(c.git.view.lines) {
-			break
-		}
-		line := c.git.view.lines[index]
-		st := c.theme.Text
-		switch {
-		case strings.HasPrefix(line, "+"):
-			st = c.theme.GitAdded
-		case strings.HasPrefix(line, "-"):
-			st = c.theme.GitDeleted
-		case strings.HasPrefix(line, "@@"), strings.HasPrefix(line, "commit "):
-			st = c.theme.Syntax[4]
-		}
-		g.Text(x, y+row, x+w, line, st)
-	}
+	return cur
 }
 
 // commitPanelID is the tile id of the commit tool window.

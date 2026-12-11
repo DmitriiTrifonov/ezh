@@ -41,15 +41,24 @@ func (r *Repo) Commit(ctx context.Context, message string, paths []string, amend
 	return strings.TrimSpace(string(out)), nil
 }
 
-// Branch is one local branch.
+// Branch is one local or remote-tracking branch.
 type Branch struct {
-	Name    string
-	Current bool
+	Name     string
+	Current  bool
+	Remote   bool
+	Upstream string
+	Hash     string
+	Subject  string
 }
 
-// Branches lists local branches.
+// Branches lists local branches followed by remote-tracking branches (excluding
+// symbolic remote HEAD pointers such as origin/HEAD).
 func (r *Repo) Branches(ctx context.Context) ([]Branch, error) {
-	out, err := r.output(ctx, "for-each-ref", "--format=%(refname:short)%09%(HEAD)", "refs/heads")
+	out, err := r.output(
+		ctx, "for-each-ref",
+		"--format=%(refname)%09%(refname:short)%09%(HEAD)%09%(upstream:short)%09%(objectname:short)%09%(symref)%09%(contents:subject)",
+		"refs/heads", "refs/remotes",
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -58,27 +67,191 @@ func (r *Repo) Branches(ctx context.Context) ([]Branch, error) {
 		if line == "" {
 			continue
 		}
-		name, head, _ := strings.Cut(line, "\t")
-		branches = append(branches, Branch{Name: name, Current: head == "*"})
+		parts := strings.SplitN(line, "\t", 7)
+		if len(parts) < 3 {
+			continue
+		}
+		full, name, head := parts[0], parts[1], parts[2]
+		var upstream, hash, symref, subject string
+		if len(parts) > 3 {
+			upstream = parts[3]
+		}
+		if len(parts) > 4 {
+			hash = parts[4]
+		}
+		if len(parts) > 5 {
+			symref = parts[5]
+		}
+		if len(parts) > 6 {
+			subject = parts[6]
+		}
+		remote := strings.HasPrefix(full, "refs/remotes/")
+		if remote && (symref != "" || strings.HasSuffix(full, "/HEAD")) {
+			continue
+		}
+		branches = append(branches, Branch{
+			Name:     name,
+			Current:  !remote && head == "*",
+			Remote:   remote,
+			Upstream: upstream,
+			Hash:     hash,
+			Subject:  subject,
+		})
 	}
 	return branches, nil
 }
 
-// Checkout switches to an existing branch.
+// Remotes returns configured remote names.
+func (r *Repo) Remotes(ctx context.Context) ([]string, error) {
+	out, err := r.output(ctx, "remote")
+	if err != nil {
+		return nil, err
+	}
+	var remotes []string
+	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			remotes = append(remotes, line)
+		}
+	}
+	return remotes, nil
+}
+
+// Fetch updates all remotes and prunes deleted remote-tracking branches.
+func (r *Repo) Fetch(ctx context.Context) error {
+	remotes, err := r.Remotes(ctx)
+	if err != nil {
+		return err
+	}
+	if len(remotes) == 0 {
+		return errors.New("no git remotes configured")
+	}
+	_, err = r.write(ctx, "fetch", "--all", "--prune")
+	return err
+}
+
+// Pull fetches and integrates upstream changes for the current branch.
+func (r *Repo) Pull(ctx context.Context) error {
+	_, err := r.write(ctx, "pull")
+	return err
+}
+
+// Push pushes the current branch. When no upstream is configured yet, it sets
+// upstream on origin (or the first configured remote).
+func (r *Repo) Push(ctx context.Context) error {
+	if _, err := r.output(ctx, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"); err == nil {
+		_, err := r.write(ctx, "push")
+		return err
+	}
+	remotes, err := r.Remotes(ctx)
+	if err != nil {
+		return err
+	}
+	if len(remotes) == 0 {
+		return errors.New("no git remotes configured")
+	}
+	remote := remotes[0]
+	for _, name := range remotes {
+		if name == "origin" {
+			remote = "origin"
+			break
+		}
+	}
+	_, err = r.write(ctx, "push", "--set-upstream", remote, "HEAD")
+	return err
+}
+
+func (r *Repo) hasRef(ctx context.Context, ref string) bool {
+	_, err := r.output(ctx, "show-ref", "--verify", "--quiet", ref)
+	return err == nil
+}
+
+// Checkout switches to an existing local branch, or creates and tracks a local
+// branch when given a remote-tracking branch (such as origin/feature).
 func (r *Repo) Checkout(ctx context.Context, branch string) error {
 	if err := validRef(branch); err != nil {
+		return err
+	}
+	if !r.hasRef(ctx, "refs/heads/"+branch) && r.hasRef(ctx, "refs/remotes/"+branch) {
+		if local := r.localNameForRemote(ctx, branch); local != "" && r.hasRef(ctx, "refs/heads/"+local) {
+			_, err := r.write(ctx, "switch", local)
+			return err
+		}
+		_, err := r.write(ctx, "switch", "--track", branch)
 		return err
 	}
 	_, err := r.write(ctx, "switch", branch)
 	return err
 }
 
-// CreateBranch creates branch and switches to it.
+func (r *Repo) localNameForRemote(ctx context.Context, remoteBranch string) string {
+	remotes, err := r.Remotes(ctx)
+	if err == nil {
+		for _, remote := range remotes {
+			prefix := remote + "/"
+			if strings.HasPrefix(remoteBranch, prefix) {
+				return strings.TrimPrefix(remoteBranch, prefix)
+			}
+		}
+	}
+	if _, rest, ok := strings.Cut(remoteBranch, "/"); ok {
+		return rest
+	}
+	return ""
+}
+
+// CreateBranch creates branch from HEAD and switches to it.
 func (r *Repo) CreateBranch(ctx context.Context, branch string) error {
+	return r.CreateBranchFrom(ctx, branch, "")
+}
+
+// CreateBranchFrom creates branch starting at startPoint (e.g. main, master,
+// origin/main, or a commit hash) and switches to it. When startPoint is set,
+// --no-track prevents a new feature branch from tracking origin/main.
+func (r *Repo) CreateBranchFrom(ctx context.Context, branch, startPoint string) error {
 	if err := validRef(branch); err != nil {
 		return err
 	}
-	_, err := r.write(ctx, "switch", "-c", branch)
+	startPoint = strings.TrimSpace(startPoint)
+	if startPoint == "" {
+		_, err := r.write(ctx, "switch", "-c", branch)
+		return err
+	}
+	if err := validRef(startPoint); err != nil {
+		return err
+	}
+	_, err := r.write(ctx, "switch", "--no-track", "-c", branch, startPoint)
+	return err
+}
+
+// DeleteBranch removes a local branch (-d, or -D when force is true).
+func (r *Repo) DeleteBranch(ctx context.Context, branch string, force bool) error {
+	if err := validRef(branch); err != nil {
+		return err
+	}
+	flag := "-d"
+	if force {
+		flag = "-D"
+	}
+	_, err := r.write(ctx, "branch", flag, branch)
+	return err
+}
+
+// MergeBranch merges branch into the current branch.
+func (r *Repo) MergeBranch(ctx context.Context, branch string) error {
+	if err := validRef(branch); err != nil {
+		return err
+	}
+	_, err := r.write(ctx, "merge", branch)
+	return err
+}
+
+// RebaseBranch rebases the current branch onto branch.
+func (r *Repo) RebaseBranch(ctx context.Context, branch string) error {
+	if err := validRef(branch); err != nil {
+		return err
+	}
+	_, err := r.write(ctx, "rebase", branch)
 	return err
 }
 

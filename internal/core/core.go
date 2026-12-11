@@ -57,6 +57,8 @@ type Core struct {
 	toolStripY             [toolStripCount]int
 	collapsed              []collapsedPanel
 	collapsedHits          []collapsedHit
+	gitStatusStart         int
+	gitStatusEnd           int
 	review                 reviewState
 	changeset              changesetState
 	changesetResolvedAgent string

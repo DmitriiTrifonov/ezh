@@ -29,6 +29,12 @@ const (
 	GitDiff
 	GitCheckout
 	GitCreateBranch
+	GitDeleteBranch
+	GitFetch
+	GitPull
+	GitPush
+	GitMergeBranch
+	GitRebaseBranch
 	GitStash
 	GitStashPop
 	GitWorktree
@@ -46,9 +52,13 @@ type GitRequest struct {
 	Amend   bool
 	Commit  string
 	Branch  string
+	Base    string // optional start point for GitCreateBranch (main, origin/main, …)
 	Dir     string
 	Create  bool
+	Force   bool // force branch delete (-D)
 	Staged  bool
+	WantLog bool   // also refresh log commits during GitRefresh
+	LogPath string // optional file path filter when refreshing log
 }
 
 type gitMark uint8
@@ -83,12 +93,56 @@ type gitViewKind uint8
 const (
 	gitViewNone gitViewKind = iota
 	gitViewLog
+	gitViewBranches
 	gitViewShow
 )
+
+type gitBranchRow struct {
+	header bool
+	label  string
+	branch git.Branch
+}
+
+type gitBranchForm struct {
+	active    bool
+	base      string
+	baseLabel string // pre-formatted " <base> ▾ " so rendering never allocates
+	name      []rune
+}
+
+type gitButtonAction uint8
+
+const (
+	gitBtnLog gitButtonAction = iota + 1
+	gitBtnBranches
+	gitBtnBack
+	gitBtnFetch
+	gitBtnPull
+	gitBtnPush
+	gitBtnNewBranch
+	gitBtnCommit
+	gitBtnStash
+	gitBtnStashPop
+	gitBtnRefresh
+	gitBtnFormBase
+	gitBtnFormCreate
+	gitBtnFormCancel
+	gitBtnBranchCheckout
+	gitBtnBranchNewFrom
+	gitBtnBranchMerge
+	gitBtnBranchRebase
+	gitBtnBranchDelete
+)
+
+type gitButtonHit struct {
+	x, y, w int
+	action  gitButtonAction
+}
 
 type gitViewState struct {
 	kind     gitViewKind
 	title    string
+	logPath  string
 	lines    []string
 	commits  []git.Commit
 	selected int
@@ -100,27 +154,40 @@ type gitViewState struct {
 }
 
 type gitState struct {
-	root      string
-	summary   string
-	branch    string
-	upstream  string
-	ahead     int
-	behind    int
-	status    []git.FileStatus
-	byPath    map[string]git.FileStatus // keyed by absolute path
-	diffPath  string
-	headHunks []git.Hunk
-	workHunks []git.Hunk
-	marks     []gitMark
-	marksPath string
-	blamePath string
-	blameLine int // 1-based line the text belongs to
-	blameText string
-	showBlame bool
-	signs     bool // the active file is inside the repository
-	commit    commitState
-	view      gitViewState
-	req       *GitRequest
+	root              string
+	summary           string
+	branch            string
+	upstream          string
+	ahead             int
+	behind            int
+	status            []git.FileStatus
+	byPath            map[string]git.FileStatus // keyed by absolute path
+	diffPath          string
+	headHunks         []git.Hunk
+	workHunks         []git.Hunk
+	marks             []gitMark
+	marksPath         string
+	blamePath         string
+	blameLine         int // 1-based line the text belongs to
+	blameText         string
+	showBlame         bool
+	signs             bool // the active file is inside the repository
+	commit            commitState
+	view              gitViewState
+	branches          []git.Branch
+	branchRows        []gitBranchRow
+	branchSelected    int
+	branchTop         int
+	openBranchPalette bool
+	branchForm        gitBranchForm
+	buttons           []gitButtonHit
+	busy              string
+	tileStatus        string
+	clickRow          int
+	clickAt           time.Time
+	menuBranch        git.Branch
+	menuCommit        git.Commit
+	req               *GitRequest
 }
 
 // SetGitRepo tells the core which worktree it is editing. The session calls
@@ -145,7 +212,12 @@ func (c *Core) SetGitRepo(root string) {
 	c.git.blamePath = ""
 	c.git.blameLine = 0
 	c.git.blameText = ""
+	c.git.branches = nil
+	c.git.branchRows = nil
+	c.git.branchForm = gitBranchForm{}
+	c.git.busy = ""
 	c.git.showBlame = root != ""
+	c.updateGitTileStatus()
 	c.updateGitSigns()
 	c.requestGitRefresh()
 }
@@ -186,7 +258,11 @@ func (c *Core) requestGitRefresh() {
 	if c.git.root == "" {
 		return
 	}
-	req := GitRequest{Kind: GitRefresh}
+	req := GitRequest{
+		Kind:    GitRefresh,
+		WantLog: c.gitOpen() && c.git.view.kind == gitViewLog,
+		LogPath: c.git.view.logPath,
+	}
 	if c.doc.Path != "" && c.gitContains(c.doc.Path) {
 		req.Path = c.doc.Path
 		req.Line = edit.LineOf(c.text(), c.primary().Head) + 1
@@ -275,6 +351,7 @@ func (c *Core) SetGitStatus(st git.Status) {
 		c.git.byPath[c.gitAbsolute(f.Path)] = f
 	}
 	c.updateProjectGitStatus()
+	c.updateGitTileStatus()
 	if c.git.commit.active {
 		c.syncCommitFiles()
 	}
@@ -703,30 +780,57 @@ func (c *Core) gitCommand(arg string) {
 		c.openGitLog(path)
 	case "blame":
 		c.toggleGitBlame()
-	case "merge", "resolve", "conflicts":
+	case "fetch":
+		c.gitFetch()
+	case "pull":
+		c.gitPull()
+	case "push":
+		c.gitPush()
+	case "merge":
+		if rest != "" {
+			c.gitMergeBranch(rest)
+			return
+		}
 		c.openMerge()
+	case "resolve", "conflicts":
+		c.openMerge()
+	case "rebase":
+		if rest == "" {
+			c.fail("usage: :git rebase <branch>")
+			return
+		}
+		c.gitRebaseBranch(rest)
 	case "branch", "branches":
 		if rest == "" {
 			c.openGitBranches()
 			return
 		}
-		c.git.req = &GitRequest{Kind: GitCreateBranch, Branch: rest}
-		c.info("creating branch " + rest)
+		bargs := strings.Fields(rest)
+		if (bargs[0] == "-d" || bargs[0] == "-D") && len(bargs) == 2 {
+			c.gitDeleteBranch(bargs[1], bargs[0] == "-D")
+			return
+		}
+		if len(bargs) > 2 {
+			c.fail("usage: :git branch [<name> [base] | -d <name> | -D <name>]")
+			return
+		}
+		base := ""
+		if len(bargs) == 2 {
+			base = bargs[1]
+		}
+		c.gitCreateBranch(bargs[0], base)
 	case "checkout", "switch":
 		if rest == "" {
 			c.fail("usage: :git checkout <branch>")
 			return
 		}
-		c.git.req = &GitRequest{Kind: GitCheckout, Branch: rest}
-		c.info("switching to " + rest)
+		c.gitCheckout(rest)
 	case "stash":
 		if rest == "pop" {
-			c.git.req = &GitRequest{Kind: GitStashPop}
-			c.info("restoring stash")
+			c.gitStashPop()
 			return
 		}
-		c.git.req = &GitRequest{Kind: GitStash, Message: rest}
-		c.info("stashing changes")
+		c.gitStash(rest)
 	case "worktree":
 		args := strings.Fields(rest)
 		if len(args) < 1 {

@@ -406,3 +406,246 @@ func gridText(g *ui.Grid) string {
 	}
 	return b.String()
 }
+
+func findGitButton(t *testing.T, c *Core, action gitButtonAction) gitButtonHit {
+	t.Helper()
+	for _, btn := range c.git.buttons {
+		if btn.action == action {
+			return btn
+		}
+	}
+	t.Fatalf("git button %d not found in %+v", action, c.git.buttons)
+	return gitButtonHit{}
+}
+
+func TestGitTileToolbarButtonsAndNewBranchFromBase(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.Resize(120, 24)
+	setTestGit(t, c, git.Status{Branch: "feature"}, nil, nil)
+	for {
+		if _, ok := c.TakeGitRequest(); !ok {
+			break
+		}
+	}
+	c.openGitLog("")
+	c.TakeGitRequest()
+	c.UpdateGitBranches([]git.Branch{
+		{Name: "feature", Current: true, Hash: "1111111", Subject: "wip"},
+		{Name: "main", Hash: "2222222", Subject: "local main"},
+		{Name: "origin/main", Remote: true, Hash: "3333333", Subject: "remote main"},
+		{Name: "origin/master", Remote: true, Hash: "4444444", Subject: "remote master"},
+	})
+	var g ui.Grid
+	c.Render(&g)
+
+	// Click Fetch button.
+	btn := findGitButton(t, c, gitBtnFetch)
+	c.Mouse(Mouse{X: btn.x + 1, Y: btn.y, Action: Press})
+	req, ok := c.TakeGitRequest()
+	if !ok || req.Kind != GitFetch {
+		t.Fatalf("fetch request = %+v, ok=%v", req, ok)
+	}
+	if c.git.busy == "" {
+		t.Fatal("busy status not set during fetch")
+	}
+	c.SetGitBusy("")
+
+	// Click Pull and Push buttons.
+	btn = findGitButton(t, c, gitBtnPull)
+	c.Mouse(Mouse{X: btn.x + 1, Y: btn.y, Action: Press})
+	if req, ok = c.TakeGitRequest(); !ok || req.Kind != GitPull {
+		t.Fatalf("pull request = %+v, ok=%v", req, ok)
+	}
+	btn = findGitButton(t, c, gitBtnPush)
+	c.Mouse(Mouse{X: btn.x + 1, Y: btn.y, Action: Press})
+	if req, ok = c.TakeGitRequest(); !ok || req.Kind != GitPush {
+		t.Fatalf("push request = %+v, ok=%v", req, ok)
+	}
+
+	// Click +Branch: defaults to origin/main.
+	btn = findGitButton(t, c, gitBtnNewBranch)
+	c.Mouse(Mouse{X: btn.x + 1, Y: btn.y, Action: Press})
+	if !c.git.branchForm.active || c.git.branchForm.base != "origin/main" {
+		t.Fatalf("branch form = %+v", c.git.branchForm)
+	}
+	c.Render(&g)
+
+	// Open the base branch dropdown by clicking the base button and select "main".
+	baseBtn := findGitButton(t, c, gitBtnFormBase)
+	c.Mouse(Mouse{X: baseBtn.x + 1, Y: baseBtn.y, Action: Press})
+	if c.palette.kind != paletteGitBase {
+		t.Fatalf("palette kind = %v, want paletteGitBase", c.palette.kind)
+	}
+	px, py, _, _ := c.paletteRect()
+	mainRow := -1
+	for i, item := range c.palette.items {
+		if item.label == "main" {
+			mainRow = i
+			break
+		}
+	}
+	if mainRow < 0 {
+		t.Fatalf("main missing from base picker: %+v", c.palette.items)
+	}
+	c.Mouse(Mouse{X: px + 2, Y: py + 2 + mainRow, Action: Press})
+	if c.git.branchForm.base != "main" {
+		t.Fatalf("base after picker = %q, want main", c.git.branchForm.base)
+	}
+	c.Render(&g)
+
+	// Type new branch name and click Create.
+	for _, k := range []string{"f", "e", "a", "t", "/", "u", "i"} {
+		c.Key(k)
+	}
+	createBtn := findGitButton(t, c, gitBtnFormCreate)
+	c.Mouse(Mouse{X: createBtn.x + 1, Y: createBtn.y, Action: Press})
+	req, ok = c.TakeGitRequest()
+	if !ok || req.Kind != GitCreateBranch || req.Branch != "feat/ui" || req.Base != "main" {
+		t.Fatalf("create branch request = %+v, ok=%v", req, ok)
+	}
+	if c.git.branchForm.active {
+		t.Fatal("branch form stayed active after Create")
+	}
+}
+
+func TestGitTileBranchesViewAndMouseActions(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.Resize(120, 24)
+	setTestGit(t, c, git.Status{Branch: "main"}, nil, nil)
+	for {
+		if _, ok := c.TakeGitRequest(); !ok {
+			break
+		}
+	}
+	var g ui.Grid
+	c.Render(&g)
+
+	// Clicking the git branch badge in the editor status bar opens Branches view.
+	if c.gitStatusEnd <= c.gitStatusStart {
+		t.Fatalf("git status hit not recorded: %d..%d", c.gitStatusStart, c.gitStatusEnd)
+	}
+	originX, _, _, _ := c.editorArea()
+	c.Mouse(Mouse{X: originX + c.gitStatusStart, Y: c.h - 2, Action: Press})
+	if !c.gitOpen() || c.git.view.kind != gitViewBranches {
+		t.Fatalf("status click did not open git branches tile: open=%v kind=%v", c.gitOpen(), c.git.view.kind)
+	}
+	c.TakeGitRequest()
+	c.SetGitBranches([]git.Branch{
+		{Name: "main", Current: true, Hash: "1111111", Subject: "main head"},
+		{Name: "old", Hash: "2222222", Subject: "old branch"},
+		{Name: "origin/main", Remote: true, Hash: "3333333", Subject: "remote main"},
+	})
+	if c.palette.kind != 0 {
+		t.Fatalf("SetGitBranches unexpectedly opened modal palette %v in tile mode", c.palette.kind)
+	}
+	c.Render(&g)
+
+	// Select "old" by moving down once (from current "main") and click Delete.
+	c.Key("j")
+	b, ok := c.selectedBranch()
+	if !ok || b.Name != "old" {
+		t.Fatalf("selected branch = %+v, ok=%v", b, ok)
+	}
+	c.Render(&g)
+	delBtn := findGitButton(t, c, gitBtnBranchDelete)
+	c.Mouse(Mouse{X: delBtn.x + 1, Y: delBtn.y, Action: Press})
+	if c.palette.kind != paletteGitDeleteBranch {
+		t.Fatalf("delete confirmation palette = %v", c.palette.kind)
+	}
+	px, py, _, _ := c.paletteRect()
+	c.Mouse(Mouse{X: px + 2, Y: py + 2, Action: Press}) // Delete (-d)
+	req, ok := c.TakeGitRequest()
+	if !ok || req.Kind != GitDeleteBranch || req.Branch != "old" || req.Force {
+		t.Fatalf("delete branch request = %+v, ok=%v", req, ok)
+	}
+
+	// Move down to origin/main (skipping the "Remote" header automatically) and click +Branch from.
+	c.Key("j")
+	b, ok = c.selectedBranch()
+	if !ok || b.Name != "origin/main" {
+		t.Fatalf("selected branch after skipping Remote header = %+v, ok=%v", b, ok)
+	}
+	c.Render(&g)
+	newFromBtn := findGitButton(t, c, gitBtnBranchNewFrom)
+	c.Mouse(Mouse{X: newFromBtn.x + 1, Y: newFromBtn.y, Action: Press})
+	if !c.git.branchForm.active || c.git.branchForm.base != "origin/main" {
+		t.Fatalf("branch form from origin/main = %+v", c.git.branchForm)
+	}
+	c.Render(&g)
+	cancelBtn := findGitButton(t, c, gitBtnFormCancel)
+	c.Mouse(Mouse{X: cancelBtn.x + 1, Y: cancelBtn.y, Action: Press})
+	if c.git.branchForm.active {
+		t.Fatal("Cancel button did not close branch form")
+	}
+
+	// Merge selected branch via button.
+	c.Render(&g)
+	mergeBtn := findGitButton(t, c, gitBtnBranchMerge)
+	c.Mouse(Mouse{X: mergeBtn.x + 1, Y: mergeBtn.y, Action: Press})
+	if req, ok = c.TakeGitRequest(); !ok || req.Kind != GitMergeBranch || req.Branch != "origin/main" {
+		t.Fatalf("merge request = %+v, ok=%v", req, ok)
+	}
+}
+
+func TestGitCommandsExtended(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	setTestGit(t, c, git.Status{Branch: "main"}, nil, nil)
+	for {
+		if _, ok := c.TakeGitRequest(); !ok {
+			break
+		}
+	}
+	cases := []struct {
+		cmd  string
+		want GitRequest
+	}{
+		{":git fetch<CR>", GitRequest{Kind: GitFetch}},
+		{":git pull<CR>", GitRequest{Kind: GitPull}},
+		{":git push<CR>", GitRequest{Kind: GitPush}},
+		{":git branch feat origin/main<CR>", GitRequest{Kind: GitCreateBranch, Branch: "feat", Base: "origin/main"}},
+		{":git branch -d old<CR>", GitRequest{Kind: GitDeleteBranch, Branch: "old", Force: false}},
+		{":git branch -D old<CR>", GitRequest{Kind: GitDeleteBranch, Branch: "old", Force: true}},
+		{":git merge other<CR>", GitRequest{Kind: GitMergeBranch, Branch: "other"}},
+		{":git rebase main<CR>", GitRequest{Kind: GitRebaseBranch, Branch: "main"}},
+	}
+	for _, tc := range cases {
+		keys(c, tc.cmd)
+		req, ok := c.TakeGitRequest()
+		if !ok || req.Kind != tc.want.Kind || req.Branch != tc.want.Branch || req.Base != tc.want.Base || req.Force != tc.want.Force {
+			t.Fatalf("%s -> %+v (ok=%v), want %+v", tc.cmd, req, ok, tc.want)
+		}
+	}
+}
+
+func TestGitTileRenderDoesNotAllocate(t *testing.T) {
+	c, _ := newCore(t, "one\ntwo\nthree\n")
+	c.Resize(120, 24)
+	setTestGit(t, c, git.Status{Branch: "main", Ahead: 1, Behind: 2}, nil, nil)
+	c.openGitLog("")
+	c.SetGitLog([]git.Commit{
+		{Hash: strings.Repeat("a", 40), Short: "aaaaaaa", Author: "Test", Subject: "commit", Refs: "HEAD -> main"},
+	})
+	c.UpdateGitBranches([]git.Branch{
+		{Name: "main", Current: true, Hash: "aaaaaaa", Subject: "commit"},
+		{Name: "origin/main", Remote: true, Hash: "aaaaaaa", Subject: "commit"},
+	})
+	var g ui.Grid
+	c.Render(&g)
+	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
+		t.Fatalf("git tile log Render allocated %.2f times per frame", n)
+	}
+	c.openGitBranchesTile()
+	c.Render(&g)
+	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
+		t.Fatalf("git tile branches Render allocated %.2f times per frame", n)
+	}
+	c.openGitBranchForm("origin/main")
+	c.Key("f")
+	c.Key("e")
+	c.Key("a")
+	c.Key("t")
+	c.Render(&g)
+	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
+		t.Fatalf("git tile branch form Render allocated %.2f times per frame", n)
+	}
+}

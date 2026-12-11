@@ -359,3 +359,152 @@ func TestDiscover(t *testing.T) {
 		t.Fatalf("relative path = %q, %v", rel, ok)
 	}
 }
+
+func TestFetchPullPushAndBranchOps(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(cfg, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	t.Setenv("GIT_CONFIG_SYSTEM", cfg)
+	t.Setenv("GIT_AUTHOR_NAME", "Test Author")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "Test Author")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+
+	ctx := context.Background()
+
+	// Repo with no remotes reports a clear error on Fetch/Push.
+	localOnly := testRepo(t)
+	if err := localOnly.Fetch(ctx); err == nil {
+		t.Fatal("Fetch with no remote succeeded")
+	}
+	if err := localOnly.Push(ctx); err == nil {
+		t.Fatal("Push with no remote succeeded")
+	}
+
+	// Set up a bare remote and two clones.
+	remoteDir := t.TempDir()
+	gitCmd(t, remoteDir, "init", "--bare", "-q", "-b", "main")
+
+	dirA := t.TempDir()
+	gitCmd(t, dirA, "clone", "-q", remoteDir, ".")
+	gitCmd(t, dirA, "checkout", "-q", "-b", "main")
+	writeFile(t, dirA, "a.txt", "v1\n")
+	gitCmd(t, dirA, "add", "a.txt")
+	gitCmd(t, dirA, "commit", "-q", "-m", "initial")
+	gitCmd(t, dirA, "push", "-q", "-u", "origin", "main")
+	repoA := Open(dirA)
+
+	dirB := t.TempDir()
+	gitCmd(t, dirB, "clone", "-q", remoteDir, ".")
+	writeFile(t, dirB, "b.txt", "from B\n")
+	gitCmd(t, dirB, "add", "b.txt")
+	gitCmd(t, dirB, "commit", "-q", "-m", "commit on remote main")
+	gitCmd(t, dirB, "push", "-q", "origin", "main")
+	gitCmd(t, dirB, "checkout", "-q", "-b", "remote-only")
+	writeFile(t, dirB, "r.txt", "remote branch\n")
+	gitCmd(t, dirB, "add", "r.txt")
+	gitCmd(t, dirB, "commit", "-q", "-m", "remote branch commit")
+	gitCmd(t, dirB, "push", "-q", "-u", "origin", "remote-only")
+
+	// Fetch from repoA and inspect local + remote branches.
+	if err := repoA.Fetch(ctx); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	branches, err := repoA.Branches(ctx)
+	if err != nil {
+		t.Fatalf("Branches: %v", err)
+	}
+	var sawLocalMain, sawOriginMain, sawOriginRemoteOnly bool
+	for _, b := range branches {
+		if b.Name == "origin/HEAD" {
+			t.Fatalf("Branches included symbolic origin/HEAD: %+v", branches)
+		}
+		if b.Name == "main" && !b.Remote && b.Current {
+			sawLocalMain = true
+		}
+		if b.Name == "origin/main" && b.Remote && b.Subject == "commit on remote main" {
+			sawOriginMain = true
+		}
+		if b.Name == "origin/remote-only" && b.Remote {
+			sawOriginRemoteOnly = true
+		}
+	}
+	if !sawLocalMain || !sawOriginMain || !sawOriginRemoteOnly {
+		t.Fatalf("branches = %+v", branches)
+	}
+
+	// Create a new branch starting at origin/main (with --no-track).
+	if err := repoA.CreateBranchFrom(ctx, "feat/from-main", "origin/main"); err != nil {
+		t.Fatalf("CreateBranchFrom: %v", err)
+	}
+	st, err := repoA.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Branch != "feat/from-main" {
+		t.Fatalf("branch = %q, want feat/from-main", st.Branch)
+	}
+	if st.Upstream != "" {
+		t.Fatalf("new branch unexpectedly tracks %q", st.Upstream)
+	}
+	if _, err := os.Stat(filepath.Join(dirA, "b.txt")); err != nil {
+		t.Fatalf("b.txt from origin/main missing on new branch: %v", err)
+	}
+
+	// Push sets upstream automatically when none is configured.
+	writeFile(t, dirA, "feat.txt", "hello\n")
+	gitCmd(t, dirA, "add", "feat.txt")
+	gitCmd(t, dirA, "commit", "-q", "-m", "feat commit")
+	if err := repoA.Push(ctx); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	if st, _ = repoA.Status(ctx); st.Upstream != "origin/feat/from-main" {
+		t.Fatalf("upstream after Push = %q, want origin/feat/from-main", st.Upstream)
+	}
+
+	// Checkout remote-only branch creates a tracking local branch.
+	if err := repoA.Checkout(ctx, "origin/remote-only"); err != nil {
+		t.Fatalf("Checkout remote: %v", err)
+	}
+	if st, _ = repoA.Status(ctx); st.Branch != "remote-only" || st.Upstream != "origin/remote-only" {
+		t.Fatalf("status after remote checkout = %+v", st)
+	}
+
+	// Switch back to main and Pull the remote commit.
+	if err := repoA.Checkout(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repoA.Pull(ctx); err != nil {
+		t.Fatalf("Pull: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dirA, "b.txt")); err != nil {
+		t.Fatalf("b.txt missing after Pull: %v", err)
+	}
+
+	// Merge feat/from-main into main and then delete it safely (-d).
+	if err := repoA.MergeBranch(ctx, "feat/from-main"); err != nil {
+		t.Fatalf("MergeBranch: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dirA, "feat.txt")); err != nil {
+		t.Fatalf("feat.txt missing after MergeBranch: %v", err)
+	}
+	if err := repoA.DeleteBranch(ctx, "feat/from-main", false); err != nil {
+		t.Fatalf("DeleteBranch: %v", err)
+	}
+
+	// Rebase remote-only onto main.
+	if err := repoA.Checkout(ctx, "remote-only"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repoA.RebaseBranch(ctx, "main"); err != nil {
+		t.Fatalf("RebaseBranch: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dirA, "feat.txt")); err != nil {
+		t.Fatalf("feat.txt missing after RebaseBranch: %v", err)
+	}
+}

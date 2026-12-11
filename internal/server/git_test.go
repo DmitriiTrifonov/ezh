@@ -299,3 +299,67 @@ func TestGitStageHunkOnly(t *testing.T) {
 		t.Fatalf("partially staged status = %q", status.Files[0].Status)
 	}
 }
+
+func TestServerGitFetchAndCreateBranchFromOriginMain(t *testing.T) {
+	opt, sess, cleanup := newGitTestSession(t)
+	defer cleanup()
+	repo := opt.Dir
+
+	// Attach a local bare remote and push main, then advance main from another clone.
+	remoteDir := t.TempDir()
+	runGit(t, remoteDir, "init", "--bare", "-q", "-b", "main")
+	runGit(t, repo, "remote", "add", "origin", remoteDir)
+	runGit(t, repo, "push", "-q", "-u", "origin", "main")
+	runGit(t, repo, "checkout", "-q", "-b", "work")
+
+	other := t.TempDir()
+	runGit(t, other, "clone", "-q", remoteDir, ".")
+	if err := os.WriteFile(filepath.Join(other, "remote.txt"), []byte("fresh from remote\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, other, "add", "remote.txt")
+	runGit(t, other, "commit", "-q", "-m", "remote main advance")
+	runGit(t, other, "push", "-q", "origin", "main")
+
+	// Run :git fetch through core and wait for origin/main to arrive.
+	sess.run(func(c *core.Core) {
+		for _, r := range ":git fetch" {
+			c.Key(string(r))
+		}
+		c.Key("<CR>")
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		out := runGit(t, repo, "log", "-1", "--format=%s", "origin/main")
+		if strings.TrimSpace(out) == "remote main advance" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("origin/main was not fetched: %q", out)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Create a new branch starting at origin/main via :git branch.
+	sess.run(func(c *core.Core) {
+		for _, r := range ":git branch feat/from-origin origin/main" {
+			c.Key(string(r))
+		}
+		c.Key("<CR>")
+	})
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		branch := ""
+		sess.run(func(c *core.Core) { branch, _ = c.GitStatus() })
+		if branch == "feat/from-origin" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("editor did not switch to feat/from-origin, branch=%q", branch)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "remote.txt")); err != nil {
+		t.Fatalf("remote.txt missing on branch created from origin/main: %v", err)
+	}
+}

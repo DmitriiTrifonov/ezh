@@ -21,6 +21,10 @@ const (
 	paletteHelp
 	paletteGitStatus
 	paletteGitBranches
+	paletteGitBase
+	paletteGitBranch
+	paletteGitDeleteBranch
+	paletteGitCommit
 	paletteAgentChanges
 	paletteProject
 	paletteProjectDelete
@@ -92,6 +96,11 @@ var editorActions = []paletteItem{
 	{label: "Git Unstage File", command: "git unstage", detail: "Space g u"},
 	{label: "Git Blame", command: "git blame", detail: "Space g b"},
 	{label: "Git Branches", command: "git branch", detail: ":git branch"},
+	{label: "Git Fetch", command: "git fetch", detail: ":git fetch"},
+	{label: "Git Pull", command: "git pull", detail: ":git pull"},
+	{label: "Git Push", command: "git push", detail: ":git push"},
+	{label: "Git Stash", command: "git stash", detail: ":git stash"},
+	{label: "Git Stash Pop", command: "git stash pop", detail: ":git stash pop"},
 	{label: "Git Merge Conflicts", command: "git merge", detail: "Space g m"},
 	{label: "Debug: Start or Continue", command: "debug start", detail: "F5"},
 	{label: "Debug: Stop", command: "debug stop", detail: "Shift-F5"},
@@ -249,7 +258,7 @@ func (c *Core) paletteKey(key string) {
 		c.palette.query = c.palette.query[:0]
 		c.filterPalette()
 	default:
-		if c.palette.kind == paletteTest {
+		if c.palette.kind == paletteTest || c.palette.kind == paletteGitBranch || c.palette.kind == paletteGitDeleteBranch || c.palette.kind == paletteGitCommit {
 			switch key {
 			case "j":
 				c.paletteMove(1)
@@ -320,6 +329,18 @@ func (c *Core) paletteActivate() {
 		if item.action == paletteActionMerge {
 			c.openMerge()
 		}
+		return
+	case paletteGitBase:
+		c.setBranchFormBase(item.label)
+		if c.gitOpen() {
+			c.FocusTerminal(gitPanelID)
+		}
+		return
+	case paletteGitBranch, paletteGitDeleteBranch:
+		c.gitBranchContextAction(item)
+		return
+	case paletteGitCommit:
+		c.gitCommitContextAction(item)
 		return
 	case paletteAgentChanges:
 		if err := c.openChangesetFile(item.command, item.path); err != nil {
@@ -403,10 +424,18 @@ func (c *Core) paletteRect() (int, int, int, int) {
 	height := min(11, c.h)
 	x, y := (c.w-width)/2, 1
 	switch c.palette.kind {
-	case paletteContext, paletteProject, paletteProjectDelete, paletteTest:
+	case paletteContext, paletteProject, paletteProjectDelete, paletteTest, paletteGitBranch, paletteGitDeleteBranch, paletteGitCommit:
 		height = min(len(c.palette.items)+2, c.h)
-		x = min(c.palette.x, max(c.w-width, 0))
-		y = min(c.palette.y, max(c.h-height, 0))
+		if c.palette.x > 0 || c.palette.y > 0 {
+			x = min(c.palette.x, max(c.w-width, 0))
+			y = min(c.palette.y, max(c.h-height, 0))
+		}
+	case paletteGitBase:
+		height = min(max(len(c.palette.items)+2, 3), min(12, c.h))
+		if c.palette.x > 0 || c.palette.y > 0 {
+			x = min(c.palette.x, max(c.w-width, 0))
+			y = min(c.palette.y, max(c.h-height, 0))
+		}
 	case paletteHelp:
 		height = min(len(c.palette.all)+2, max(c.h-2, 3))
 		y = 1
@@ -423,7 +452,7 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 	switch c.palette.kind {
 	case paletteActions:
 		title = " Find Action "
-	case paletteContext, paletteProject, paletteProjectDelete, paletteTest:
+	case paletteContext, paletteProject, paletteProjectDelete, paletteTest, paletteGitBranch, paletteGitDeleteBranch, paletteGitCommit:
 		title = " Actions "
 		prompt = ""
 	case paletteTestList:
@@ -438,6 +467,8 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 		title = " Git Status "
 	case paletteGitBranches:
 		title = " Branches "
+	case paletteGitBase:
+		title = " New branch from "
 	case paletteAgentChanges:
 		title = " Agent changes "
 	}
@@ -479,7 +510,7 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 	if c.palette.kind == paletteGitStatus {
 		g.Text(x+1, y+height-1, x+width-1, "Enter opens the file (conflicts open the merge view) · Space g s/r stages or reverts a hunk", th.StatusDim)
 	}
-	if c.palette.kind == paletteContext || c.palette.kind == paletteTest {
+	if c.palette.kind == paletteContext || c.palette.kind == paletteTest || c.palette.kind == paletteProject || c.palette.kind == paletteProjectDelete || c.palette.kind == paletteGitBranch || c.palette.kind == paletteGitDeleteBranch || c.palette.kind == paletteGitCommit {
 		return ui.Cursor{Shape: ui.CursorHidden}
 	}
 	return ui.Cursor{X: min(qx, x+width-1), Y: y + 1, Shape: ui.CursorBar}

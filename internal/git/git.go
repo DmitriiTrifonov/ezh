@@ -82,7 +82,7 @@ func canonical(path string) string {
 }
 
 func commandEnv() []string {
-	return append(os.Environ(), "LC_ALL=C", "LANGUAGE=C")
+	return append(os.Environ(), "LC_ALL=C", "LANGUAGE=C", "GIT_TERMINAL_PROMPT=0")
 }
 
 func (r *Repo) args(args ...string) []string {

@@ -76,13 +76,18 @@ func (c *Core) Mouse(m Mouse) {
 	}
 	local := Mouse{X: m.X - originX, Y: m.Y - originY, Action: m.Action}
 	if m.Action == Press && local.Y == height-2 {
-		// The bottom row is the status bar: clicking a collapsed panel reopens it.
+		// The bottom row is the status bar: clicking a collapsed panel reopens
+		// it, and clicking the git branch badge opens the git tile.
 		cx := local.X - c.editorX()
 		for _, h := range c.collapsedHits {
 			if cx >= h.start && cx < h.end {
 				c.reopenCollapsed(h.id)
 				return
 			}
+		}
+		if c.gitStatusEnd > c.gitStatusStart && cx >= c.gitStatusStart && cx < c.gitStatusEnd {
+			c.openGitBranchesTile()
+			return
 		}
 	}
 	if m.Action == Context {

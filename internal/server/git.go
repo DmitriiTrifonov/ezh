@@ -45,11 +45,15 @@ func (s *Session) serveGit() {
 }
 
 func (s *Session) gitContext() (context.Context, context.CancelFunc) {
+	return s.gitTimeout(20 * time.Second)
+}
+
+func (s *Session) gitTimeout(d time.Duration) (context.Context, context.CancelFunc) {
 	base := s.ctx
 	if base == nil {
 		base = context.Background()
 	}
-	return context.WithTimeout(base, 20*time.Second)
+	return context.WithTimeout(base, d)
 }
 
 func (s *Session) handleGit(req core.GitRequest) {
@@ -60,7 +64,7 @@ func (s *Session) handleGit(req core.GitRequest) {
 	defer cancel()
 	switch req.Kind {
 	case core.GitRefresh:
-		s.syncGit(ctx, req.Path, req.Line)
+		s.syncGit(ctx, req.Path, req.Line, req.WantLog, req.LogPath)
 	case core.GitBlame:
 		rel, ok := s.git.Relative(req.Path)
 		if !ok {
@@ -142,7 +146,13 @@ func (s *Session) handleGit(req core.GitRequest) {
 			s.gitError("log", err)
 			return
 		}
-		s.run(func(c *core.Core) { c.SetGitLog(commits) })
+		branches, _ := s.git.Branches(ctx)
+		s.run(func(c *core.Core) {
+			if len(branches) > 0 {
+				c.UpdateGitBranches(branches)
+			}
+			c.SetGitLog(commits)
+		})
 	case core.GitShow:
 		lines, err := s.git.Show(ctx, req.Commit)
 		if err != nil {
@@ -163,30 +173,106 @@ func (s *Session) handleGit(req core.GitRequest) {
 			return
 		}
 		s.run(func(c *core.Core) { c.SetGitBranches(branches) })
+	case core.GitFetch:
+		netCtx, netCancel := s.gitTimeout(60 * time.Second)
+		defer netCancel()
+		err := s.git.Fetch(netCtx)
+		s.clearGitBusy()
+		if err != nil {
+			s.gitError("fetch", err)
+			return
+		}
+		s.gitMessage("fetched remotes")
+		s.refreshGit("", 0)
+	case core.GitPull:
+		netCtx, netCancel := s.gitTimeout(60 * time.Second)
+		defer netCancel()
+		err := s.git.Pull(netCtx)
+		s.clearGitBusy()
+		if err != nil {
+			s.gitError("pull", err)
+			s.refreshGit("", 0)
+			return
+		}
+		s.gitMessage("pulled upstream changes")
+		s.refreshGit("", 0)
+	case core.GitPush:
+		netCtx, netCancel := s.gitTimeout(60 * time.Second)
+		defer netCancel()
+		err := s.git.Push(netCtx)
+		s.clearGitBusy()
+		if err != nil {
+			s.gitError("push", err)
+			return
+		}
+		s.gitMessage("pushed branch")
+		s.refreshGit("", 0)
 	case core.GitCheckout:
-		if err := s.git.Checkout(ctx, req.Branch); err != nil {
+		err := s.git.Checkout(ctx, req.Branch)
+		s.clearGitBusy()
+		if err != nil {
 			s.gitError("checkout", err)
 			return
 		}
 		s.gitMessage("switched to " + req.Branch)
 		s.refreshGit("", 0)
 	case core.GitCreateBranch:
-		if err := s.git.CreateBranch(ctx, req.Branch); err != nil {
+		err := s.git.CreateBranchFrom(ctx, req.Branch, req.Base)
+		s.clearGitBusy()
+		if err != nil {
 			s.gitError("branch", err)
 			return
 		}
-		s.gitMessage("created branch " + req.Branch)
+		if req.Base != "" {
+			s.gitMessage("created branch " + req.Branch + " from " + req.Base)
+		} else {
+			s.gitMessage("created branch " + req.Branch)
+		}
+		s.refreshGit("", 0)
+	case core.GitDeleteBranch:
+		err := s.git.DeleteBranch(ctx, req.Branch, req.Force)
+		s.clearGitBusy()
+		if err != nil {
+			s.gitError("branch -d", err)
+			return
+		}
+		s.gitMessage("deleted branch " + req.Branch)
+		s.refreshGit("", 0)
+	case core.GitMergeBranch:
+		err := s.git.MergeBranch(ctx, req.Branch)
+		s.clearGitBusy()
+		if err != nil {
+			s.gitError("merge", err)
+			s.refreshGit("", 0)
+			return
+		}
+		s.gitMessage("merged " + req.Branch)
+		s.refreshGit("", 0)
+	case core.GitRebaseBranch:
+		err := s.git.RebaseBranch(ctx, req.Branch)
+		s.clearGitBusy()
+		if err != nil {
+			s.gitError("rebase", err)
+			s.refreshGit("", 0)
+			return
+		}
+		s.gitMessage("rebased onto " + req.Branch)
 		s.refreshGit("", 0)
 	case core.GitStash:
-		if err := s.git.Stash(ctx, req.Message); err != nil {
+		err := s.git.Stash(ctx, req.Message)
+		s.clearGitBusy()
+		if err != nil {
 			s.gitError("stash", err)
 			return
 		}
 		s.gitMessage("stashed changes")
 		s.refreshGit("", 0)
 	case core.GitStashPop:
-		if err := s.git.StashPop(ctx); err != nil {
+		err := s.git.StashPop(ctx)
+		s.clearGitBusy()
+		if err != nil {
 			s.gitError("stash pop", err)
+			s.refreshGit("", 0)
 			return
 		}
 		s.gitMessage("restored stash")
@@ -200,14 +286,19 @@ func (s *Session) handleGit(req core.GitRequest) {
 	}
 }
 
-// syncGit loads status and the diff of path, then hands them to the core in
-// one call so the UI never shows a half-updated file.
-func (s *Session) syncGit(ctx context.Context, path string, line int) {
+func (s *Session) clearGitBusy() {
+	s.run(func(c *core.Core) { c.SetGitBusy("") })
+}
+
+// syncGit loads status, branches, and the diff of path, then hands them to the
+// core in one call so the UI never shows a half-updated file.
+func (s *Session) syncGit(ctx context.Context, path string, line int, wantLog bool, logPath string) {
 	status, err := s.git.Status(ctx)
 	if err != nil {
 		s.gitError("status", err)
 		return
 	}
+	branches, _ := s.git.Branches(ctx)
 	var head, work []git.Hunk
 	rel, ok := s.git.Relative(path)
 	if ok {
@@ -225,13 +316,28 @@ func (s *Session) syncGit(ctx context.Context, path string, line int) {
 			blame, haveBlame = b, true
 		}
 	}
+	var commits []git.Commit
+	haveLog := false
+	if wantLog {
+		logRel := ""
+		if logPath != "" {
+			logRel, _ = s.git.Relative(logPath)
+		}
+		if list, err := s.git.Log(ctx, logRel, 100); err == nil {
+			commits, haveLog = list, true
+		}
+	}
 	s.run(func(c *core.Core) {
 		c.SetGitStatus(status)
+		c.UpdateGitBranches(branches)
 		if ok {
 			c.SetGitDiff(path, head, work)
 		}
 		if haveBlame {
 			c.SetGitBlame(path, line, blame)
+		}
+		if haveLog {
+			c.SetGitLog(commits)
 		}
 	})
 }
