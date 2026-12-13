@@ -472,3 +472,30 @@ func frameText(f proto.Frame) string {
 func frameContains(f proto.Frame, want string) bool {
 	return strings.Contains(frameText(f), want)
 }
+
+func TestSessionWrapPromptPersistsConfig(t *testing.T) {
+	opt, _, _, cleanup := newTestSessionWith(t, "\n", func(o *Options) {
+		o.Editor.ToolStrip = false
+	})
+	defer cleanup()
+
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+
+	_ = callT[bool](t, cli, proto.MethodUIAttach, proto.AttachParams{Width: 14, Height: 10})
+	// Enter Insert mode and type 10 chars to overflow the 10-cell text width, then press Enter to save wrap=true.
+	for _, k := range []string{"i", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "<CR>"} {
+		notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: k})
+	}
+	// Sync on a round-trip RPC so the core loop has processed every key and saved config.toml.
+	_ = callT[proto.BufferListResult](t, cli, proto.MethodBufferList, nil)
+
+	loaded, err := config.Load(opt.Paths.ConfigFile())
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if !loaded.Editor.WrapConfigured() || !loaded.Editor.SoftWrap() {
+		t.Fatalf("persisted config wrap = %v (configured=%v), want true", loaded.Editor.SoftWrap(), loaded.Editor.WrapConfigured())
+	}
+}

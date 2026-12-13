@@ -29,6 +29,9 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 	if c.question.active {
 		cur = c.renderQuestions(g, cur)
 	}
+	if c.wrapPrompt.active {
+		cur = c.renderWrapPrompt(g, cur)
+	}
 	return cur
 }
 

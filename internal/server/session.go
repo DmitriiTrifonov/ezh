@@ -511,6 +511,9 @@ func (s *Session) loop() {
 			if text, ok := s.core.TakeClipboard(); ok {
 				s.sendClipboard(text)
 			}
+			if wrap, ok := s.core.TakeWrapSave(); ok {
+				s.saveEditorWrap(wrap)
+			}
 			if req, ok := s.core.TakeChatRequest(); ok {
 				select {
 				case s.chatReqs <- req:
@@ -644,6 +647,15 @@ func (s *Session) sendClipboard(text string) {
 	s.mu.Unlock()
 	for _, cc := range list {
 		cc.sendClipboard(text)
+	}
+}
+
+func (s *Session) saveEditorWrap(wrap bool) {
+	if s.opts.Paths.Config == "" {
+		return
+	}
+	if err := config.SaveEditorWrap(s.opts.Paths.ConfigFile(), wrap); err != nil {
+		s.core.Warn("save config.toml: " + err.Error())
 	}
 }
 

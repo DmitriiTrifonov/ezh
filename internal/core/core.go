@@ -92,6 +92,11 @@ type Core struct {
 
 	w, h      int // screen size
 	top, left int // first visible line, first visible display column
+	topWrap   int // first visible wrapped sub-row within top when wrap is on
+
+	wrapPrompt  wrapPromptState
+	wrapSaveSet bool
+	wrapSaveVal bool
 
 	cmd    []rune // the : command being typed
 	inCmd  bool
@@ -255,6 +260,10 @@ func (c *Core) Key(k string) {
 		c.questionKey(k)
 		return
 	}
+	if c.wrapPrompt.active {
+		c.wrapPromptKey(k)
+		return
+	}
 	if c.approval.active {
 		c.approvalKey(k)
 		return
@@ -393,9 +402,15 @@ func (c *Core) Key(k string) {
 			case "T", "Е":
 				c.nextTab(-1)
 				return
+			case "j", "о":
+				c.moveVisualVertical(1)
+				return
+			case "k", "л":
+				c.moveVisualVertical(-1)
+				return
 			}
 		}
-		// Not gt/gT: replay g so the keymap sees the whole prefix (gg, ge…).
+		// Not gt/gT/gj/gk: replay g so the keymap sees the whole prefix (gg, ge…).
 		c.km.Feed("g")
 		c.km.Feed(k)
 		c.follow()
@@ -440,6 +455,15 @@ func (c *Core) Key(k string) {
 	case "<PgDn>", "<PgUp>":
 		c.page(k == "<PgDn>", c.textRows()-2)
 		return
+	case "<Up>", "<Down>":
+		if c.cfg.SoftWrap() && !c.km.Pending() && (insert || c.km.Mode() == vim.Normal) {
+			delta := 1
+			if k == "<Up>" {
+				delta = -1
+			}
+			c.moveVisualVertical(delta)
+			return
+		}
 	case "<C-d>", "<C-u>", "<C-f>", "<C-b>":
 		if !insert {
 			n := c.textRows() / 2
@@ -464,8 +488,10 @@ func (c *Core) Key(k string) {
 		c.hover()
 		return
 	}
+	beforeVer := c.doc.buf.Version()
 	c.km.Feed(k)
 	c.follow()
+	c.maybePromptWrap(beforeVer)
 	if c.km.Mode() == vim.Insert {
 		switch k {
 		case "(", ",":
@@ -559,6 +585,7 @@ func (c *Core) Paste(start bool) {
 		return
 	}
 	ed := c.doc.ed
+	beforeVer := c.doc.buf.Version()
 	if c.km.Mode() == vim.Insert {
 		ed.InsertText(text)
 	} else {
@@ -569,6 +596,7 @@ func (c *Core) Paste(start bool) {
 		ed.End()
 	}
 	c.follow()
+	c.maybePromptWrap(beforeVer)
 }
 
 // page moves the cursor and the view by n lines.
@@ -578,7 +606,12 @@ func (c *Core) page(down bool, n int) {
 		n = -n
 	}
 	s := c.text()
-	c.top = min(max(c.top+n, 0), edit.LastLine(s))
+	if tw := c.wrapWidth(s, c.editorWidth()); tw > 0 {
+		c.top, c.topWrap = c.stepVisual(s, c.top, c.topWrap, n, tw)
+	} else {
+		c.top = min(max(c.top+n, 0), edit.LastLine(s))
+		c.topWrap = 0
+	}
 	c.doc.ed.Map(func(s edit.Text, r edit.Range) edit.Range {
 		p, goal := edit.Vertical(s, r.Head, n, r.Goal)
 		if c.km.Mode() != vim.Insert {
@@ -603,9 +636,32 @@ func (c *Core) primary() edit.Range {
 func (c *Core) follow() {
 	s := c.text()
 	head := c.primary().Head
-	line := edit.LineOf(s, head)
 	rows := c.textRows()
 	so := min(c.cfg.ScrollOff, (rows-1)/2)
+	if tw := c.wrapWidth(s, c.editorWidth()); tw > 0 {
+		c.left = 0
+		lastLine := edit.LastLine(s)
+		c.top = min(max(c.top, 0), lastLine)
+		if n := c.lineVisualRowsWithHead(s, c.top, tw, head); c.topWrap >= n {
+			c.topWrap = max(n-1, 0)
+		}
+		if c.topWrap < 0 {
+			c.topWrap = 0
+		}
+		curLine, curSub, _ := c.offsetVisualPos(s, head, tw)
+		upperLine, upperSub := c.stepVisual(s, curLine, curSub, -so, tw)
+		if cmpVisualPos(c.top, c.topWrap, upperLine, upperSub) > 0 {
+			c.top, c.topWrap = upperLine, upperSub
+		}
+		lowerLine, lowerSub := c.stepVisual(s, curLine, curSub, -(rows - 1 - so), tw)
+		if cmpVisualPos(c.top, c.topWrap, lowerLine, lowerSub) < 0 {
+			c.top, c.topWrap = lowerLine, lowerSub
+		}
+		c.requestGitBlame()
+		return
+	}
+	c.topWrap = 0
+	line := edit.LineOf(s, head)
 	if line < c.top+so {
 		c.top = max(line-so, 0)
 	}
@@ -878,8 +934,23 @@ func (c *Core) exec(line string) {
 		switch arg {
 		case "number", "nu":
 			c.cfg.LineNumbers = true
+			c.follow()
 		case "nonumber", "nonu":
 			c.cfg.LineNumbers = false
+			c.follow()
+		case "wrap":
+			c.cfg.Wrap = config.BoolPtr(true)
+			c.wrapPrompt.active = false
+			c.wrapPrompt.dismissed = true
+			c.left = 0
+			c.topWrap = 0
+			c.follow()
+		case "nowrap":
+			c.cfg.Wrap = config.BoolPtr(false)
+			c.wrapPrompt.active = false
+			c.wrapPrompt.dismissed = true
+			c.topWrap = 0
+			c.follow()
 		case "inlayhints", "inlay":
 			c.cfg.InlayHints = true
 			c.requestInlayHints()
@@ -898,7 +969,7 @@ func (c *Core) exec(line string) {
 		case "nomouse", "mouse=off", "mouse=0":
 			c.cfg.Mouse = false
 		default:
-			c.fail("usage: :set number|nonumber|inlayhints|noinlayhints|toolstrip|notoolstrip|mouse=on|mouse=off")
+			c.fail("usage: :set number|nonumber|wrap|nowrap|inlayhints|noinlayhints|toolstrip|notoolstrip|mouse=on|mouse=off")
 		}
 	case "buffer", "b":
 		t, err := c.buffer(arg)

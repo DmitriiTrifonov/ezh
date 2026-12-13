@@ -218,8 +218,8 @@ func (c *Core) testCaseAt(x, y int) (task.TestCase, bool) {
 	if !ok || x != col {
 		return task.TestCase{}, false
 	}
-	line := c.top + row
-	if line > edit.LastLine(s) {
+	line, sub, ok := c.visualRowToLine(s, row, c.editorWidth())
+	if !ok || sub != 0 {
 		return task.TestCase{}, false
 	}
 	return c.testAtLine(line)

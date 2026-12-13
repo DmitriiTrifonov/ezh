@@ -180,11 +180,22 @@ type Editor struct {
 	TabWidth    int    `toml:"tab_width"`    // display width of a tab
 	Mouse       bool   `toml:"mouse"`        // capture the mouse
 	LineNumbers bool   `toml:"line_numbers"` // show the gutter
+	Wrap        *bool  `toml:"wrap"`         // nil = unset (prompts on overflow), true/false = explicit
 	ScrollOff   int    `toml:"scroll_off"`   // lines kept visible around the cursor
 	InlayHints  bool   `toml:"inlay_hints"`  // render language-server inlay hints
 	ToolStrip   bool   `toml:"tool_strip"`   // show the clickable tool-window icon stripe
 	Tiles       Tiles  `toml:"tiles"`        // default dock side per tool window
 }
+
+// BoolPtr returns a pointer to v, used for optional boolean config fields.
+func BoolPtr(v bool) *bool { return &v }
+
+// SoftWrap reports whether soft wrapping is enabled. An unset Wrap defaults to
+// false until the user enables it or answers the overflow prompt.
+func (e Editor) SoftWrap() bool { return e.Wrap != nil && *e.Wrap }
+
+// WrapConfigured reports whether [editor] wrap has been explicitly chosen.
+func (e Editor) WrapConfigured() bool { return e.Wrap != nil }
 
 // Tiles configures the default dock side ("left", "right", "top", "bottom")
 // for each tool window kind. Unset fields fall back to IDEA-style defaults.
@@ -679,4 +690,164 @@ func validTileSide(side string) bool {
 		return true
 	}
 	return false
+}
+
+// SaveEditorWrap persists `[editor] wrap = true|false` in config.toml while
+// preserving existing sections and comments. It writes atomically inside path's
+// directory.
+func SaveEditorWrap(path string, wrap bool) error {
+	if path == "" {
+		return fmt.Errorf("empty config path")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	updated := upsertEditorWrapTOML(string(data), wrap)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".config-*.toml")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.WriteString(updated); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func upsertEditorWrapTOML(src string, wrap bool) string {
+	val := "false"
+	if wrap {
+		val = "true"
+	}
+	setting := "wrap = " + val
+	if strings.TrimSpace(src) == "" {
+		return "[editor]\n" + setting + "\n"
+	}
+	newline := "\n"
+	if strings.Contains(src, "\r\n") {
+		newline = "\r\n"
+	}
+	hadTrailingNL := strings.HasSuffix(src, "\n")
+	raw := strings.TrimSuffix(src, "\n")
+	raw = strings.TrimSuffix(raw, "\r")
+	lines := strings.Split(raw, "\n")
+	for i := range lines {
+		lines[i] = strings.TrimSuffix(lines[i], "\r")
+	}
+
+	inEditor := false
+	editorStart := -1
+	editorEnd := len(lines)
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(stripTOMLComment(line))
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			if inEditor {
+				editorEnd = i
+				break
+			}
+			if trimmed == "[editor]" {
+				inEditor = true
+				editorStart = i
+			}
+			continue
+		}
+		if inEditor && isTOMLKey(trimmed, "wrap") {
+			lines[i] = setting
+			return joinTOMLLines(lines, newline, true)
+		}
+	}
+
+	if editorStart >= 0 {
+		// Insert before any trailing blank lines at the end of the [editor] section.
+		insertAt := editorEnd
+		for insertAt > editorStart+1 && strings.TrimSpace(lines[insertAt-1]) == "" {
+			insertAt--
+		}
+		out := make([]string, 0, len(lines)+1)
+		out = append(out, lines[:insertAt]...)
+		out = append(out, setting)
+		out = append(out, lines[insertAt:]...)
+		return joinTOMLLines(out, newline, true)
+	}
+
+	out := append([]string(nil), lines...)
+	if len(out) > 0 && strings.TrimSpace(out[len(out)-1]) != "" {
+		out = append(out, "")
+	}
+	out = append(out, "[editor]", setting)
+	_ = hadTrailingNL
+	return joinTOMLLines(out, newline, true)
+}
+
+func joinTOMLLines(lines []string, newline string, trailing bool) string {
+	res := strings.Join(lines, newline)
+	if trailing {
+		res += newline
+	}
+	return res
+}
+
+func stripTOMLComment(line string) string {
+	inSingle, inDouble, escaped := false, false, false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if inDouble {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		case '#':
+			return line[:i]
+		}
+	}
+	return line
+}
+
+func isTOMLKey(trimmed, key string) bool {
+	if !strings.HasPrefix(trimmed, key) {
+		return false
+	}
+	rest := strings.TrimSpace(trimmed[len(key):])
+	return strings.HasPrefix(rest, "=")
 }

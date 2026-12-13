@@ -78,6 +78,209 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 	lines := edit.LastLine(s) + 1
 	primLine := edit.LineOf(s, prim.Head)
 	si, di := 0, 0
+	drawGutter := func(line, screenY int) {
+		if gw <= 0 {
+			return
+		}
+		st := th.Gutter
+		if line == primLine {
+			st = th.GutterCur
+		}
+		c.num = strconv.AppendInt(c.num[:0], int64(line+1), 10)
+		x := numWidth - len(c.num)
+		for _, b := range c.num {
+			g.Set(x, screenY, rune(b), st)
+			x++
+		}
+		if gitSigns {
+			if mark, style := c.gitMarkGlyph(line); mark != 0 {
+				g.Set(gitCol, screenY, mark, style)
+			}
+		}
+		if agentSigns {
+			if mark, style := c.agentMarkGlyph(line); mark != 0 {
+				g.Set(agentCol, screenY, mark, style)
+			}
+		}
+		if testSigns {
+			if mark, style := c.testMark(line); mark != 0 {
+				g.Set(testCol, screenY, mark, style)
+			}
+		}
+		if showDiags && line < len(c.lsp.lineSeverity) {
+			if sev := c.lsp.lineSeverity[line]; sev != 0 {
+				g.Set(gw-1, screenY, '●', c.diagnosticStyle(int(sev)))
+			}
+		}
+		if mark, style := c.debugMark(line); mark != 0 {
+			g.Set(gw-1, screenY, mark, style)
+		}
+	}
+	if tw := g.W - gw; c.cfg.SoftWrap() && tw > 0 {
+		y := 0
+		line := max(c.top, 0)
+		skipSub := max(c.topWrap, 0)
+		if line < lines && skipSub > 0 {
+			if maxSub := c.lineVisualRowsWithHead(s, line, tw, prim.Head) - 1; skipSub > maxSub {
+				skipSub = max(maxSub, 0)
+			}
+		}
+		for y < rows {
+			if line >= lines {
+				if gw > 0 {
+					g.Set(0, y0+y, '~', th.Tilde)
+				}
+				y++
+				line++
+				continue
+			}
+			if skipSub == 0 {
+				drawGutter(line, y0+y)
+			}
+			start := c.loadLine(s, line)
+			hints := c.lineHints(start, len(c.line))
+			hi := 0
+			semStart, semEnd, semKind := c.lineSemantic(line, len(c.line))
+			sem := 0
+			spans := c.doc.lang.Line(line, c.line)
+			sp := 0
+			sub, vcol := 0, 0
+			paintWrapped := func(off int, show [2]rune, w int, base ui.Style, drawSub, drawCol int) {
+				abs := start + off
+				for si < len(c.sels) && c.sels[si].Hi() < abs {
+					si++
+				}
+				st := base
+				if showDiags {
+					if sev := c.diagnosticSeverityAt(abs, &di); sev != 0 {
+						st = c.diagnosticStyle(sev)
+					}
+				}
+				if si < len(c.sels) && c.sels[si].Lo() <= abs {
+					r := c.sels[si]
+					switch {
+					case !r.Collapsed():
+						st.Bg = th.Selection.Bg
+					case mode != vim.Insert && r != prim:
+						st.Attr |= th.Cursor.Attr // a secondary cursor
+					}
+				}
+				sy := y + (drawSub - skipSub)
+				if drawSub < skipSub || sy >= rows {
+					return
+				}
+				x := gw + drawCol
+				if x >= g.W {
+					return
+				}
+				if x+w > g.W { // wide glyph in a 1-cell text pane
+					for k := x; k < g.W; k++ {
+						g.Set(k, y0+sy, ' ', st)
+					}
+					return
+				}
+				g.Set(x, y0+sy, show[0], st)
+				for k := 1; k < w; k++ {
+					ch := rune(0)
+					if k == 1 && show[1] != 0 {
+						ch = show[1]
+					} else if show[0] == ' ' {
+						ch = ' ' // tab
+					}
+					g.Set(x+k, y0+sy, ch, st)
+				}
+			}
+			for i := 0; i < len(c.line); {
+				// The cursor sits before the hint attached to this offset.
+				if start+i == prim.Head {
+					nextW := 0
+					if hi < len(hints) && hints[hi].Offset == start+i {
+						nextW = firstHintPieceWidth(hints[hi])
+					} else {
+						r, _ := utf8.DecodeRune(c.line[i:])
+						if r == '\t' {
+							nextW = 1
+						} else {
+							_, nextW = ui.Glyph(r, vcol, tab)
+						}
+					}
+					cSub, cCol := sub, vcol
+					if cCol >= tw || (cCol > 0 && cCol+nextW > tw) {
+						cSub++
+						cCol = 0
+					}
+					if sy := y + (cSub - skipSub); cSub >= skipSub && sy < rows {
+						cur = c.cursorAtWidth(gw+cCol, y0+sy, gw, g.W, mode)
+					}
+				}
+				for hi < len(hints) && hints[hi].Offset == start+i {
+					sub, vcol = c.paintInlayHintWrapped(g, hints[hi], gw, tw, y0, y, rows, skipSub, sub, vcol)
+					hi++
+				}
+				r, n := utf8.DecodeRune(c.line[i:])
+				for sp < len(spans) && spans[sp].End <= i {
+					sp++
+				}
+				base := th.Text
+				if sp < len(spans) && spans[sp].Start <= i {
+					base = th.Syntax[spans[sp].Kind]
+				}
+				for sem < len(semStart) && semEnd[sem] <= i {
+					sem++
+				}
+				if sem < len(semStart) && semStart[sem] <= i {
+					base = th.Syntax[semKind[sem]]
+				}
+				show, w, wrapped := glyphWrap(r, vcol, tab, tw)
+				if wrapped {
+					sub++
+					vcol = 0
+				}
+				paintWrapped(i, show, w, base, sub, vcol)
+				vcol += w
+				i += n
+				if y+(sub-skipSub) >= rows {
+					break
+				}
+			}
+			if y+(sub-skipSub) < rows {
+				if start+len(c.line) == prim.Head {
+					if vcol >= tw {
+						sub++
+						vcol = 0
+					}
+					if sy := y + (sub - skipSub); sub >= skipSub && sy < rows {
+						cur = c.cursorAtWidth(gw+vcol, y0+sy, gw, g.W, mode)
+					}
+				}
+				if vcol < tw {
+					paintWrapped(len(c.line), [2]rune{' ', 0}, 1, th.Text, sub, vcol)
+				}
+				for hi < len(hints) && hints[hi].Offset == start+len(c.line) {
+					sub, vcol = c.paintInlayHintWrapped(g, hints[hi], gw, tw, y0, y, rows, skipSub, sub, vcol)
+					hi++
+				}
+				if blame := c.gitBlameAt(line); blame != "" {
+					if sy := y + (sub - skipSub); sub >= skipSub && sy < rows {
+						bx := gw + vcol + 2
+						if bx > gw && bx < g.W-1 {
+							g.Text(bx, y0+sy, g.W-1, blame, th.StatusDim)
+						}
+					}
+				}
+			}
+			drawn := (sub + 1) - skipSub
+			if drawn < 1 {
+				drawn = 1
+			}
+			y += drawn
+			line++
+			skipSub = 0
+		}
+		c.renderStatus(g, s, prim)
+		c.renderMessage(g, &cur)
+		return cur
+	}
 	for y := 0; y < rows; y++ {
 		line := c.top + y
 		if line >= lines {
@@ -86,41 +289,7 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 			}
 			continue
 		}
-		if gw > 0 {
-			st := th.Gutter
-			if line == primLine {
-				st = th.GutterCur
-			}
-			c.num = strconv.AppendInt(c.num[:0], int64(line+1), 10)
-			x := numWidth - len(c.num)
-			for _, b := range c.num {
-				g.Set(x, y0+y, rune(b), st)
-				x++
-			}
-			if gitSigns {
-				if mark, style := c.gitMarkGlyph(line); mark != 0 {
-					g.Set(gitCol, y0+y, mark, style)
-				}
-			}
-			if agentSigns {
-				if mark, style := c.agentMarkGlyph(line); mark != 0 {
-					g.Set(agentCol, y0+y, mark, style)
-				}
-			}
-			if testSigns {
-				if mark, style := c.testMark(line); mark != 0 {
-					g.Set(testCol, y0+y, mark, style)
-				}
-			}
-			if showDiags && line < len(c.lsp.lineSeverity) {
-				if sev := c.lsp.lineSeverity[line]; sev != 0 {
-					g.Set(gw-1, y0+y, '●', c.diagnosticStyle(int(sev)))
-				}
-			}
-			if mark, style := c.debugMark(line); mark != 0 {
-				g.Set(gw-1, y0+y, mark, style)
-			}
-		}
+		drawGutter(line, y0+y)
 		start := c.loadLine(s, line)
 		hints := c.lineHints(start, len(c.line))
 		hi := 0
@@ -173,7 +342,7 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 		for i := 0; i < len(c.line); {
 			// The cursor sits before the hint attached to this offset.
 			if start+i == prim.Head {
-				cur = c.cursorAt(gw+col-c.left, y0+y, gw, mode)
+				cur = c.cursorAtWidth(gw+col-c.left, y0+y, gw, g.W, mode)
 			}
 			for hi < len(hints) && hints[hi].Offset == start+i {
 				col = c.paintInlayHint(g, hints[hi], gw, col, y0+y)
@@ -200,7 +369,7 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 		}
 		// The line end: the '\n' can be selected or carry a cursor.
 		if start+len(c.line) == prim.Head {
-			cur = c.cursorAt(gw+col-c.left, y0+y, gw, mode)
+			cur = c.cursorAtWidth(gw+col-c.left, y0+y, gw, g.W, mode)
 		}
 		paint(len(c.line), [2]rune{' ', 0}, 1, th.Text)
 		for hi < len(hints) && hints[hi].Offset == start+len(c.line) {
@@ -219,8 +388,8 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 	return cur
 }
 
-func (c *Core) cursorAt(x, y, gw int, mode vim.Mode) ui.Cursor {
-	if x < gw || x >= c.editorWidth() {
+func (c *Core) cursorAtWidth(x, y, gw, width int, mode vim.Mode) ui.Cursor {
+	if x < gw || x >= width {
 		return ui.Cursor{Shape: ui.CursorHidden}
 	}
 	shape := ui.CursorBlock

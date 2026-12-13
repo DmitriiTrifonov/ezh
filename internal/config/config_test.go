@@ -30,9 +30,9 @@ func TestLoad(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("[editor]\nkeys = \"select\"\ntab_width = 8\n[agents]\ndefault = [\"kimi\", \"--continue\"]\nclaude_ide = false\n[plugins]\ninstall = [\"github.com/user/repo@v1\"]\n[remote]\nssh = \"ssh\"\nargs = [\"-p\", \"2222\"]\n")
+	write("[editor]\nkeys = \"select\"\ntab_width = 8\nwrap = false\n[agents]\ndefault = [\"kimi\", \"--continue\"]\nclaude_ide = false\n[plugins]\ninstall = [\"github.com/user/repo@v1\"]\n[remote]\nssh = \"ssh\"\nargs = [\"-p\", \"2222\"]\n")
 	c, err = Load(path)
-	if err != nil || c.Editor.Keys != "select" || c.Editor.TabWidth != 8 || !c.Editor.Mouse || c.Agents.ClaudeIDE {
+	if err != nil || c.Editor.Keys != "select" || c.Editor.TabWidth != 8 || !c.Editor.WrapConfigured() || c.Editor.SoftWrap() || !c.Editor.Mouse || c.Agents.ClaudeIDE {
 		t.Fatalf("got %+v, %v", c, err)
 	}
 	if len(c.Plugins.Install) != 1 || c.Plugins.Install[0] != "github.com/user/repo@v1" {
@@ -236,4 +236,74 @@ command = ["go", "vet", "./..."]
 	if _, err := LoadProject(dir); err == nil || !strings.Contains(err.Error(), "mode") {
 		t.Fatalf("invalid mode: %v", err)
 	}
+}
+
+func TestSaveEditorWrap(t *testing.T) {
+	t.Run("creates new file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config", "config.toml")
+		if err := SaveEditorWrap(path, true); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.Editor.WrapConfigured() || !c.Editor.SoftWrap() {
+			t.Fatalf("loaded wrap = %v (configured=%v), want true", c.Editor.SoftWrap(), c.Editor.WrapConfigured())
+		}
+	})
+
+	t.Run("inserts into existing editor section and preserves comments", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		orig := "# user comment\n[editor]\nkeys = \"select\"\n\n[agents]\nclaude_ide = false\n"
+		if err := os.WriteFile(path, []byte(orig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveEditorWrap(path, true); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), "# user comment") || !strings.Contains(string(raw), "[agents]") {
+			t.Fatalf("comments or sections lost:\n%s", raw)
+		}
+		c, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Editor.Keys != "select" || !c.Editor.WrapConfigured() || !c.Editor.SoftWrap() {
+			t.Fatalf("loaded = %+v", c.Editor)
+		}
+
+		// Updating an existing wrap key replaces it in place.
+		if err := SaveEditorWrap(path, false); err != nil {
+			t.Fatal(err)
+		}
+		c, err = Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.Editor.WrapConfigured() || c.Editor.SoftWrap() {
+			t.Fatalf("updated wrap = %v (configured=%v), want false", c.Editor.SoftWrap(), c.Editor.WrapConfigured())
+		}
+	})
+
+	t.Run("appends editor section when absent", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(path, []byte("[agents]\nclaude_ide = false\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveEditorWrap(path, false); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.Editor.WrapConfigured() || c.Editor.SoftWrap() {
+			t.Fatalf("appended wrap = %v (configured=%v), want false", c.Editor.SoftWrap(), c.Editor.WrapConfigured())
+		}
+	})
 }

@@ -180,6 +180,7 @@ selection-based core; the select keymap uses the same motions and operators.
   / n N         search (normal mode)
   u Ctrl-r      undo and redo
   gg G 0 $      file and line boundaries
+  gj gk         move by wrapped visual line (:set wrap|nowrap)
   Ctrl-w h/l    switch vertical splits
   Ctrl-w c      close the split
 

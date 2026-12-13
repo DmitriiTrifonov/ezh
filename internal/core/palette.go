@@ -86,6 +86,8 @@ var editorActions = []paletteItem{
 	{label: "Complete Symbol", command: "complete", detail: "Ctrl-Space"},
 	{label: "Settings: Line Numbers On", command: "set number", detail: "editor.line_numbers"},
 	{label: "Settings: Line Numbers Off", command: "set nonumber", detail: "editor.line_numbers"},
+	{label: "Settings: Soft Wrap On", command: "set wrap", detail: "editor.wrap"},
+	{label: "Settings: Soft Wrap Off", command: "set nowrap", detail: "editor.wrap"},
 	{label: "Settings: Use Vim Keys", command: "keys vim", detail: "editor.keys"},
 	{label: "Settings: Use Select Keys", command: "keys select", detail: "editor.keys"},
 	{label: "Git Status", command: "git status", detail: "Space g t"},

@@ -43,6 +43,10 @@ func (c *Core) Mouse(m Mouse) {
 	if c.pasting {
 		return
 	}
+	if c.wrapPrompt.active {
+		c.wrapPromptMouse(m)
+		return
+	}
 	if m.Action == Press {
 		// A click ends a half-typed key prefix (g, Ctrl-w, Space, Ctrl-q).
 		c.gPrefix = false
@@ -126,7 +130,13 @@ func (c *Core) editorMouse(m Mouse) {
 		if m.Action == WheelUp {
 			n = -n
 		}
-		c.top = min(max(c.top+n, 0), edit.LastLine(c.text()))
+		s := c.text()
+		if tw := c.wrapWidth(s, c.editorWidth()); tw > 0 {
+			c.top, c.topWrap = c.stepVisual(s, c.top, c.topWrap, n, tw)
+		} else {
+			c.top = min(max(c.top+n, 0), edit.LastLine(s))
+			c.topWrap = 0
+		}
 		return
 	case Release:
 		c.press.down = false
@@ -168,7 +178,11 @@ func (c *Core) editorMouse(m Mouse) {
 			s = c.text()
 		}
 		if m.Y >= c.textRows()+c.tabRows() { // dragging below the text scrolls
-			c.top = min(c.top+1, edit.LastLine(s))
+			if tw := c.wrapWidth(s, c.editorWidth()); tw > 0 {
+				c.top, c.topWrap = c.stepVisual(s, c.top, c.topWrap, 1, tw)
+			} else {
+				c.top = min(c.top+1, edit.LastLine(s))
+			}
 		}
 		anchor := edit.ClampNormal(s, c.press.pos)
 		ed.SetSels([]edit.Range{{Anchor: anchor, Head: edit.ClampNormal(s, pos), Goal: -1}})
@@ -226,9 +240,14 @@ func (c *Core) hit(x, y int) (int, bool) {
 		return 0, false
 	}
 	y = min(y, c.textRows()-1)
+	gw := c.gutterWidth(s)
+	if tw := c.wrapWidth(s, c.editorWidth()); tw > 0 {
+		line, sub, _ := c.visualRowToLine(s, y, c.editorWidth())
+		target := max(x-gw, 0)
+		return c.offsetAtVisualCol(s, line, sub, target, tw), true
+	}
 	line := min(c.top+y, edit.LastLine(s))
 	start := c.loadLine(s, line)
-	gw := c.gutterWidth(s)
 	if x < gw {
 		return start, true
 	}

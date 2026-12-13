@@ -453,6 +453,41 @@ func (c *Core) paintInlayHint(g *ui.Grid, h InlayHint, gw, col, y int) int {
 	return col
 }
 
+// paintInlayHintWrapped draws one inlay hint in soft-wrapped mode, updating
+// (sub, vcol) and clipping to the visible viewport. It never allocates.
+func (c *Core) paintInlayHintWrapped(g *ui.Grid, h InlayHint, gw, tw, y0, y, rows, skipSub, sub, vcol int) (int, int) {
+	st := c.theme.Gutter
+	paintCell := func(ch rune, rw int) {
+		if hintRuneWrap(rw, vcol, tw) {
+			sub++
+			vcol = 0
+		}
+		if sy := y + (sub - skipSub); sub >= skipSub && sy < rows {
+			if x := gw + vcol; x >= 0 && x < g.W {
+				if x+rw > g.W {
+					g.Set(x, y0+sy, ' ', st)
+				} else {
+					g.Set(x, y0+sy, ch, st)
+					for k := 1; k < rw; k++ {
+						g.Set(x+k, y0+sy, 0, st)
+					}
+				}
+			}
+		}
+		vcol += rw
+	}
+	if h.PaddingLeft {
+		paintCell(' ', 1)
+	}
+	for _, r := range h.Label {
+		paintCell(r, ui.RuneWidth(r))
+	}
+	if h.PaddingRight {
+		paintCell(' ', 1)
+	}
+	return sub, vcol
+}
+
 // requestSemanticTokens asks for the whole file's semantic tokens. It stays
 // quiet when no language server can answer.
 func (c *Core) requestSemanticTokens() {
@@ -996,11 +1031,10 @@ func (c *Core) hoverKey(key string) bool {
 func (c *Core) completionRect() (x, y, width, height int) {
 	st := &c.lsp.completion
 	s := c.text()
-	line := edit.LineOf(s, st.offset)
-	col := c.displayCol(s, st.offset)
+	sx, sy := c.offsetScreenPos(s, st.offset, c.editorWidth())
 	ox, oy, _, _ := c.editorArea()
-	x = ox + c.editorX() + c.gutterWidth(s) + col - c.left
-	y = oy + c.tabRows() + line - c.top + 1
+	x = ox + c.editorX() + sx
+	y = oy + c.tabRows() + sy + 1
 	width = 0
 	for i := st.top; i < len(st.items) && i < st.top+10; i++ {
 		label := st.items[i].Label
@@ -1097,13 +1131,12 @@ func (c *Core) renderSignature(g *ui.Grid) ui.Cursor {
 	}
 	width = min(max(width, 20), max(c.w-4, 20))
 	s := c.text()
-	line := edit.LineOf(s, st.offset)
-	col := c.displayCol(s, st.offset)
+	sx, sy := c.offsetScreenPos(s, st.offset, c.editorWidth())
 	ox, oy, _, areaHeight := c.editorArea()
-	x := ox + c.editorX() + c.gutterWidth(s) + col - c.left
-	y := oy + c.tabRows() + line - c.top + 1
+	x := ox + c.editorX() + sx
+	y := oy + c.tabRows() + sy + 1
 	if y >= oy+areaHeight-1 {
-		y = oy + c.tabRows() + line - c.top - 1
+		y = oy + c.tabRows() + sy - 1
 	}
 	y = min(max(y, oy+c.tabRows()), oy+areaHeight-1)
 	x = min(max(x, ox), max(c.w-width, 0))
