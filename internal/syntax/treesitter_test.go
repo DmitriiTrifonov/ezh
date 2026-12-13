@@ -113,6 +113,70 @@ func TestTreeSitterFallsBackToRegex(t *testing.T) {
 	}
 	assertLineKind(t, doc, 0, "package main // comment", Keyword, "package")
 	assertLineKind(t, doc, 0, "package main // comment", Comment, "// comment")
+
+	ldDoc := NewDocument("memory.ld", 1, []byte("MEMORY { FLASH (rx) : ORIGIN = 0x0, LENGTH = 64K }\n"))
+	if ldDoc.UsingTreeSitter() {
+		t.Fatal("missing linkerscript grammar unexpectedly loaded")
+	}
+	assertLineKind(t, ldDoc, 0, "MEMORY { FLASH (rx) : ORIGIN = 0x0, LENGTH = 64K }", Keyword, "MEMORY")
+	assertLineKind(t, ldDoc, 0, "MEMORY { FLASH (rx) : ORIGIN = 0x0, LENGTH = 64K }", Number, "64K")
+}
+
+func TestCompileLuaPattern(t *testing.T) {
+	cases := []struct {
+		pattern string
+		match   []string
+		noMatch []string
+	}{
+		{
+			pattern: `^[%u_][%u%d_]+$`,
+			match:   []string{"FLASH", "RAM_0", "_STACK_SIZE"},
+			noMatch: []string{".text", "Reset_Handler", "foo", "A"},
+		},
+		{
+			pattern: `^%.`,
+			match:   []string{".text", ".rodata.str1.1"},
+			noMatch: []string{"text", "crt0.o"},
+		},
+		{
+			pattern: `^foo%-bar%d+$`,
+			match:   []string{"foo-bar42"},
+			noMatch: []string{"foo_bar42", "foobar42"},
+		},
+	}
+	for _, tc := range cases {
+		re, err := compileLuaPattern(tc.pattern)
+		if err != nil {
+			t.Fatalf("compileLuaPattern(%q): %v", tc.pattern, err)
+		}
+		for _, s := range tc.match {
+			if !re.MatchString(s) {
+				t.Errorf("%q did not match %q", tc.pattern, s)
+			}
+		}
+		for _, s := range tc.noMatch {
+			if re.MatchString(s) {
+				t.Errorf("%q unexpectedly matched %q", tc.pattern, s)
+			}
+		}
+	}
+}
+
+func TestCaptureKind(t *testing.T) {
+	for name, want := range map[string]Kind{
+		"preproc":          Keyword,
+		"field.builtin":    Keyword,
+		"label":            Type,
+		"variable.builtin": Constant,
+	} {
+		got, ok := captureKind(name)
+		if !ok || got != want {
+			t.Errorf("captureKind(%q) = (%v, %v), want (%v, true)", name, got, ok, want)
+		}
+	}
+	if _, ok := captureKind("variable"); ok {
+		t.Error("plain variable should not be highlighted")
+	}
 }
 
 func assertLineKind(t *testing.T, doc *Document, row int, line string, kind Kind, want string) {

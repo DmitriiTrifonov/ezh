@@ -183,6 +183,21 @@ printf 'dynamic library' > "$out"
 			t.Errorf("%s: %v", path, err)
 		}
 	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"grammar", "fetch", "ld"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("ld alias exit %d: %s", code, stderr.String())
+	}
+	ldLib := syntax.GrammarLibrary(filepath.Join(home, "grammars"), "linkerscript")
+	if got := strings.TrimSpace(stdout.String()); got != ldLib {
+		t.Fatalf("ld output %q, want %q", got, ldLib)
+	}
+	for _, path := range []string{ldLib, syntax.GrammarQuery(filepath.Join(home, "grammars"), "linkerscript")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
 }
 
 func TestLSPStatusListsLanguages(t *testing.T) {

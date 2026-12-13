@@ -19,21 +19,26 @@ type grammarSpec struct {
 }
 
 var grammarSpecs = map[string]grammarSpec{
-	"go":         {repository: "https://github.com/tree-sitter/tree-sitter-go.git"},
-	"rust":       {repository: "https://github.com/tree-sitter/tree-sitter-rust.git"},
-	"python":     {repository: "https://github.com/tree-sitter/tree-sitter-python.git"},
-	"javascript": {repository: "https://github.com/tree-sitter/tree-sitter-javascript.git"},
-	"typescript": {repository: "https://github.com/tree-sitter/tree-sitter-typescript.git", subdir: "typescript", queryDir: "queries"},
-	"tsx":        {repository: "https://github.com/tree-sitter/tree-sitter-typescript.git", subdir: "tsx", queryDir: "queries"},
-	"json":       {repository: "https://github.com/tree-sitter/tree-sitter-json.git"},
-	"c":          {repository: "https://github.com/tree-sitter/tree-sitter-c.git"},
-	"cpp":        {repository: "https://github.com/tree-sitter/tree-sitter-cpp.git"},
-	"lua":        {repository: "https://github.com/tree-sitter-grammars/tree-sitter-lua.git"},
+	"go":           {repository: "https://github.com/tree-sitter/tree-sitter-go.git"},
+	"rust":         {repository: "https://github.com/tree-sitter/tree-sitter-rust.git"},
+	"python":       {repository: "https://github.com/tree-sitter/tree-sitter-python.git"},
+	"javascript":   {repository: "https://github.com/tree-sitter/tree-sitter-javascript.git"},
+	"typescript":   {repository: "https://github.com/tree-sitter/tree-sitter-typescript.git", subdir: "typescript", queryDir: "queries"},
+	"tsx":          {repository: "https://github.com/tree-sitter/tree-sitter-typescript.git", subdir: "tsx", queryDir: "queries"},
+	"json":         {repository: "https://github.com/tree-sitter/tree-sitter-json.git"},
+	"c":            {repository: "https://github.com/tree-sitter/tree-sitter-c.git"},
+	"cpp":          {repository: "https://github.com/tree-sitter/tree-sitter-cpp.git"},
+	"lua":          {repository: "https://github.com/tree-sitter-grammars/tree-sitter-lua.git"},
+	"linkerscript": {repository: "https://github.com/tree-sitter-grammars/tree-sitter-linkerscript.git"},
+}
+
+var grammarAliases = map[string]string{
+	"ld": "linkerscript",
 }
 
 func grammarCmd(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 2 || args[0] != "fetch" {
-		fmt.Fprintln(stderr, "usage: ezh grammar fetch <go|rust|python|javascript|typescript|tsx|json|c|cpp|lua>")
+		fmt.Fprintln(stderr, "usage: ezh grammar fetch <go|rust|python|javascript|typescript|tsx|json|c|cpp|lua|linkerscript|ld>")
 		return 2
 	}
 	p, err := config.Resolve(config.OSEnv)
@@ -51,6 +56,9 @@ func grammarCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func fetchGrammar(p config.Paths, name string) (string, error) {
+	if canonical, ok := grammarAliases[name]; ok {
+		name = canonical
+	}
 	spec, ok := grammarSpecs[name]
 	if !ok {
 		return "", fmt.Errorf("unknown grammar %q", name)

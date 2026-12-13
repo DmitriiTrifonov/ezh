@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -27,9 +28,17 @@ import (
 	tree_sitter "github.com/tree-sitter/go-tree-sitter"
 )
 
+type luaPredicate struct {
+	captureID uint
+	re        *regexp.Regexp
+	positive  bool
+	matchAll  bool
+}
+
 type dynamicGrammar struct {
-	language *tree_sitter.Language
-	query    *tree_sitter.Query
+	language      *tree_sitter.Language
+	query         *tree_sitter.Query
+	luaPredicates [][]luaPredicate
 }
 
 var dynamicGrammars = struct {
@@ -63,7 +72,11 @@ func loadDynamicGrammar(name string) (*dynamicGrammar, error) {
 		C.dlclose(handle)
 		return nil, fmt.Errorf("tree-sitter %s: %v", name, queryErr)
 	}
-	grammar := &dynamicGrammar{language: language, query: query}
+	grammar := &dynamicGrammar{
+		language:      language,
+		query:         query,
+		luaPredicates: compileLuaPredicates(query),
+	}
 	dynamicGrammars.byPath[libraryPath] = grammar
 	return grammar, nil
 }
@@ -133,6 +146,10 @@ func highlightTree(grammar *dynamicGrammar, cursor *tree_sitter.QueryCursor, tre
 		match, index := captures.Next()
 		if match == nil {
 			break
+		}
+		if !satisfiesLuaPredicates(grammar.luaPredicates, match, text) {
+			match.Remove()
+			continue
 		}
 		if index < uint(len(match.Captures)) {
 			capture := match.Captures[index]
@@ -263,6 +280,12 @@ func bytePoint(text []byte, off int) (row, col int) {
 }
 
 func captureKind(name string) (Kind, bool) {
+	switch name {
+	case "variable.builtin":
+		return Constant, true
+	case "field.builtin":
+		return Keyword, true
+	}
 	base, _, _ := strings.Cut(name, ".")
 	switch base {
 	case "comment":
@@ -271,9 +294,9 @@ func captureKind(name string) (Kind, bool) {
 		return String, true
 	case "number", "float":
 		return Number, true
-	case "keyword", "include", "conditional", "repeat", "exception", "operator":
+	case "keyword", "include", "conditional", "repeat", "exception", "operator", "preproc":
 		return Keyword, true
-	case "type", "namespace":
+	case "type", "namespace", "label":
 		return Type, true
 	case "constant", "boolean":
 		return Constant, true
@@ -281,6 +304,187 @@ func captureKind(name string) (Kind, bool) {
 		return Function, true
 	}
 	return Plain, false
+}
+
+func compileLuaPredicates(query *tree_sitter.Query) [][]luaPredicate {
+	count := query.PatternCount()
+	out := make([][]luaPredicate, count)
+	for i := uint(0); i < count; i++ {
+		for _, p := range query.GeneralPredicates(i) {
+			var positive, matchAll bool
+			switch p.Operator {
+			case "lua-match?":
+				positive, matchAll = true, true
+			case "not-lua-match?":
+				positive, matchAll = false, true
+			case "any-lua-match?":
+				positive, matchAll = true, false
+			case "any-not-lua-match?":
+				positive, matchAll = false, false
+			default:
+				continue
+			}
+			if len(p.Args) != 2 || p.Args[0].CaptureId == nil || p.Args[1].String == nil {
+				continue
+			}
+			re, err := compileLuaPattern(*p.Args[1].String)
+			if err != nil {
+				continue
+			}
+			out[i] = append(out[i], luaPredicate{
+				captureID: *p.Args[0].CaptureId,
+				re:        re,
+				positive:  positive,
+				matchAll:  matchAll,
+			})
+		}
+	}
+	return out
+}
+
+func satisfiesLuaPredicates(predicates [][]luaPredicate, match *tree_sitter.QueryMatch, text []byte) bool {
+	if int(match.PatternIndex) >= len(predicates) {
+		return true
+	}
+	for _, pred := range predicates[match.PatternIndex] {
+		nodes := match.NodesForCaptureIndex(pred.captureID)
+		matched := pred.matchAll
+		for _, node := range nodes {
+			start, end := node.StartByte(), node.EndByte()
+			if end > uint(len(text)) || start > end {
+				continue
+			}
+			ok := pred.re.Match(text[start:end]) == pred.positive
+			if pred.matchAll && !ok {
+				matched = false
+				break
+			}
+			if !pred.matchAll && ok {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+// compileLuaPattern translates a Lua pattern (used by #lua-match? predicates in
+// Neovim-style tree-sitter highlight queries) into an RE2 regular expression.
+func compileLuaPattern(pattern string) (*regexp.Regexp, error) {
+	var b strings.Builder
+	inClass := false
+	classStart := 0
+	for i := 0; i < len(pattern); i++ {
+		c := pattern[i]
+		if inClass {
+			if c == ']' && i > classStart {
+				inClass = false
+				b.WriteByte(']')
+				continue
+			}
+			if c == '%' && i+1 < len(pattern) {
+				i++
+				if cls := luaPOSIXClass(pattern[i]); cls != "" {
+					b.WriteString(cls)
+				} else {
+					writeClassLiteral(&b, pattern[i])
+				}
+				continue
+			}
+			if c == '\\' {
+				b.WriteString(`\\`)
+				continue
+			}
+			b.WriteByte(c)
+			continue
+		}
+		switch c {
+		case '[':
+			inClass = true
+			b.WriteByte('[')
+			if i+1 < len(pattern) && pattern[i+1] == '^' {
+				i++
+				b.WriteByte('^')
+			}
+			classStart = i + 1
+		case '%':
+			if i+1 >= len(pattern) {
+				b.WriteByte('%')
+				continue
+			}
+			i++
+			if cls := luaPOSIXClass(pattern[i]); cls != "" {
+				b.WriteByte('[')
+				b.WriteString(cls)
+				b.WriteByte(']')
+			} else {
+				b.WriteString(regexp.QuoteMeta(string(pattern[i])))
+			}
+		case '-', '\\', '{', '}', '|':
+			if c == '-' && i > 0 && pattern[i-1] != '^' && pattern[i-1] != '(' {
+				b.WriteString("*?")
+			} else {
+				b.WriteByte('\\')
+				b.WriteByte(c)
+			}
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return regexp.Compile(b.String())
+}
+
+func luaPOSIXClass(ch byte) string {
+	switch ch {
+	case 'a':
+		return "[:alpha:]"
+	case 'A':
+		return "[:^alpha:]"
+	case 'c':
+		return "[:cntrl:]"
+	case 'C':
+		return "[:^cntrl:]"
+	case 'd':
+		return "[:digit:]"
+	case 'D':
+		return "[:^digit:]"
+	case 'l':
+		return "[:lower:]"
+	case 'L':
+		return "[:^lower:]"
+	case 'p':
+		return "[:punct:]"
+	case 'P':
+		return "[:^punct:]"
+	case 's':
+		return "[:space:]"
+	case 'S':
+		return "[:^space:]"
+	case 'u':
+		return "[:upper:]"
+	case 'U':
+		return "[:^upper:]"
+	case 'w':
+		return "[:alnum:]"
+	case 'W':
+		return "[:^alnum:]"
+	case 'x':
+		return "[:xdigit:]"
+	case 'X':
+		return "[:^xdigit:]"
+	}
+	return ""
+}
+
+func writeClassLiteral(b *strings.Builder, ch byte) {
+	switch ch {
+	case ']', '\\', '-', '^':
+		b.WriteByte('\\')
+	}
+	b.WriteByte(ch)
 }
 
 func addCapture(lines [][]Span, sourceLines [][]byte, node *tree_sitter.Node, kind Kind) {

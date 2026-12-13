@@ -32,12 +32,41 @@ func TestGo(t *testing.T) {
 	}
 }
 
+func TestLinkerScript(t *testing.T) {
+	g := ForPath("stm32.ld")
+	for line, want := range map[string]string{
+		`/* STM32 linker script */`:                       `c:"/* STM32 linker script */"`,
+		`ENTRY(Reset_Handler)`:                            `k:"ENTRY"`,
+		`FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 512K`: `k:"ORIGIN" n:"0x08000000" k:"LENGTH" n:"512K"`,
+		`RAM(rwx) : org = 0x20000000, len = 128K`:         `k:"org" n:"0x20000000" k:"len" n:"128K"`,
+		`_estack = ORIGIN(RAM) + LENGTH(RAM);`:            `f:"ORIGIN" f:"LENGTH"`,
+		`.text : { KEEP(*(.isr_vector)) *(.text.*) }`:     `t:".text" f:"KEEP" t:".isr_vector" t:".text"`,
+		`.bss (NOLOAD) : { *(COMMON) } > RAM`:             `t:".bss" t:"NOLOAD" k:"COMMON"`,
+		`crt0.o(.text) libgcc.a(.rodata.str1.1)`:          `t:".text" t:".rodata.str1.1"`,
+		`. = ALIGN(4); PROVIDE(_etext = .);`:              `f:"ALIGN" n:"4" f:"PROVIDE"`,
+		`/DISCARD/ : { *(.comment) }`:                     `C:"/DISCARD/" t:".comment"`,
+		`text PT_LOAD FILEHDR PHDRS ;`:                    `C:"PT_LOAD" k:"FILEHDR" k:"PHDRS"`,
+		`ASSERT(_end <= _stack, "RAM overflow")`:          `k:"ASSERT" s:"\"RAM overflow\""`,
+		`x = 128M + 1G + 0b1010 + 0755 + 0FFh + 0;`:       `n:"128M" n:"1G" n:"0b1010" n:"0755" n:"0FFh" n:"0"`,
+	} {
+		if got := show(line, g.Line([]byte(line))); got != want {
+			t.Errorf("%s\n got %s\nwant %s", line, got, want)
+		}
+	}
+}
+
 func TestForPath(t *testing.T) {
 	for path, want := range map[string]string{
 		"a.go": "go", "Makefile": "script", "x.RS": "c-like", "README.md": "markdown", "init.lua": "lua",
+		"app.ld": "ld", "vmlinux.lds": "ld", "boot.ldscript": "ld", "rom.linkerscript": "ld", "memory.x": "ld", "BOARD.LD": "ld",
 	} {
 		if l := ForPath(path); l == nil || l.Name != want {
 			t.Errorf("%s: %v", path, l)
+		}
+	}
+	for _, path := range []string{"app.ld", "vmlinux.lds", "boot.ldscript", "rom.linkerscript", "memory.x"} {
+		if got := GrammarForPath(path); got != "linkerscript" {
+			t.Errorf("GrammarForPath(%q) = %q, want linkerscript", path, got)
 		}
 	}
 	if ForPath("notes.txt") != nil {

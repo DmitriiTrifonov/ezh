@@ -191,6 +191,8 @@ func GrammarForPath(path string) string {
 		return "cpp"
 	case ".lua":
 		return "lua"
+	case ".ld", ".lds", ".ldscript", ".linkerscript", ".x":
+		return "linkerscript"
 	}
 	return ""
 }
