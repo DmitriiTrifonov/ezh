@@ -339,6 +339,11 @@ func (c *Core) ActiveTerminal() (string, bool) {
 	return c.terminal.id, c.terminal.id != ""
 }
 
+// ActivePTY returns the agent whose PTY panel has keyboard focus.
+func (c *Core) ActivePTY() (string, bool) {
+	return c.terminal.id, c.terminal.id != "" && c.terminal.kind == panelTerminal
+}
+
 // TerminalViewport returns the absolute scrollback row to snapshot, or -1 for
 // the live terminal screen.
 func (c *Core) TerminalViewport(id string) (int, bool) {
@@ -680,6 +685,12 @@ func (c *Core) ResizeTerminal(delta int) {
 // TerminalKey handles session-wide keys while a tile is focused. It returns
 // false when the key should be written to a PTY.
 func (c *Core) TerminalKey(key string) bool {
+	if c.pasting {
+		if r := pasteRune(key); r != 0 {
+			c.paste = append(c.paste, r)
+		}
+		return true
+	}
 	if key == "<F10>" {
 		c.FocusEditor()
 		return true

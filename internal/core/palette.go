@@ -269,11 +269,19 @@ func (c *Core) paletteKey(key string) {
 			}
 			return
 		}
-		if r := keyText(key); r != 0 && r != '\n' && c.palette.kind != paletteContext && c.palette.kind != paletteProject && c.palette.kind != paletteProjectDelete {
+		if r := keyText(key); r != 0 && r != '\n' && c.paletteAcceptsQuery() {
 			c.palette.query = append(c.palette.query, r)
 			c.filterPalette()
 		}
 	}
+}
+
+func (c *Core) paletteAcceptsQuery() bool {
+	switch c.palette.kind {
+	case 0, paletteContext, paletteProject, paletteProjectDelete, paletteTest, paletteGitBranch, paletteGitDeleteBranch, paletteGitCommit:
+		return false
+	}
+	return true
 }
 
 func (c *Core) paletteMove(delta int) {

@@ -397,6 +397,92 @@ func TestPaste(t *testing.T) {
 	}
 }
 
+func TestPasteLineEndings(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		keys string
+		want string
+	}{
+		{name: "lf", keys: "one<C-j>two<C-j>three", want: "one\ntwo\nthree\n"},
+		{name: "cr", keys: "one<CR>two<CR>three", want: "one\ntwo\nthree\n"},
+		{name: "crlf", keys: "one<CR><C-j>two<CR><C-j>three", want: "one\ntwo\nthree\n"},
+		{name: "blank lines lf", keys: "one<C-j><C-j>two", want: "one\n\ntwo\n"},
+		{name: "blank lines crlf", keys: "one<CR><C-j><CR><C-j>two", want: "one\n\ntwo\n"},
+		{name: "tabs and lf", keys: "<Tab>a<C-j><C-i>b", want: "\ta\n\tb\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newCore(t, "\n")
+			c.Paste(true)
+			keys(c, tc.keys)
+			c.Paste(false)
+			if got := text(c); got != tc.want {
+				t.Fatalf("normal paste = %q, want %q", got, tc.want)
+			}
+
+			c2, _ := newCore(t, "\n")
+			keys(c2, "i")
+			c2.Paste(true)
+			keys(c2, tc.keys)
+			c2.Paste(false)
+			if got := text(c2); got != tc.want {
+				t.Fatalf("insert paste = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPasteTargets(t *testing.T) {
+	t.Run("chat tile keeps newlines without submitting", func(t *testing.T) {
+		c, _ := newCore(t, "buf\n")
+		c.ShowChat("agent-1", "acp", nil, false, "")
+		c.Paste(true)
+		for _, k := range vim.Keys("line1<C-j>line2<CR><C-j>line3") {
+			if !c.TerminalKey(k) {
+				t.Fatalf("TerminalKey(%q) = false while pasting", k)
+			}
+		}
+		c.Paste(false)
+		if c.chat.input != "line1\nline2\nline3" {
+			t.Fatalf("chat input = %q, want %q", c.chat.input, "line1\nline2\nline3")
+		}
+		if c.chatReq != nil {
+			t.Fatalf("paste submitted chat prompt: %+v", c.chatReq)
+		}
+		if got := text(c); got != "buf\n" {
+			t.Fatalf("editor buffer modified by chat paste: %q", got)
+		}
+	})
+
+	t.Run("commit tile keeps newlines", func(t *testing.T) {
+		c, _ := newCore(t, "buf\n")
+		c.git.root = t.TempDir()
+		c.openCommit("")
+		c.git.commit.focus = 1
+		c.Paste(true)
+		for _, k := range vim.Keys("subject<C-j><C-j>body") {
+			c.TerminalKey(k)
+		}
+		c.Paste(false)
+		if got := string(c.git.commit.message); got != "subject\n\nbody" {
+			t.Fatalf("commit message = %q, want %q", got, "subject\n\nbody")
+		}
+		if got := text(c); got != "buf\n" {
+			t.Fatalf("editor buffer modified by commit paste: %q", got)
+		}
+	})
+
+	t.Run("command line flattens newlines", func(t *testing.T) {
+		c, _ := newCore(t, "buf\n")
+		keys(c, ":")
+		c.Paste(true)
+		keys(c, "e<C-j>foo")
+		c.Paste(false)
+		if got := string(c.cmd); got != "e foo" {
+			t.Fatalf("cmd = %q, want %q", got, "e foo")
+		}
+	})
+}
+
 func TestCommands(t *testing.T) {
 	c, _ := newCore(t, "a\nb\nc\n")
 	keys(c, ":3<CR>")

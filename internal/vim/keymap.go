@@ -231,7 +231,7 @@ func (c *common) insertKey(key string) {
 		ed.Backspace()
 	case "<Del>":
 		ed.DeleteForward()
-	case "<CR>":
+	case "<CR>", "<C-j>":
 		ed.InsertNewline()
 	case "<Left>", "<Right>", "<Up>", "<Down>", "<Home>", "<End>":
 		ed.Map(func(s edit.Text, r edit.Range) edit.Range {

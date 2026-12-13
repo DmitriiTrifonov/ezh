@@ -143,6 +143,7 @@ var scenarios = []scenario{
 	{name: "open line above keeps indent", in: "  a\n  |b", vim: "Ox<Esc>", sel: "Ox<Esc>", want: "  a\n  |x\n  b"},
 	{name: "enter after brace indents", in: "f() {|}", vim: "i<CR>x<Esc>", sel: "i<CR>x<Esc>", want: "f() {\n\t|x\n}"},
 	{name: "enter keeps indent", in: "  ab|c", vim: "i<CR><Esc>", sel: "i<CR><Esc>", want: "  ab\n | c"}, // <Esc> steps left, as in vim
+	{name: "ctrl-j inserts newline", in: "ab|c", vim: "i<C-j>x<Esc>", sel: "i<C-j>x<Esc>", want: "ab\n|xc"},
 	{name: "empty opened line loses indent", in: "\t|a\nb", vim: "o<Esc>", sel: "o<Esc>", want: "\ta\n|\nb"},
 	{name: "indent line", in: "|a\nb", vim: ">>", sel: ">", want: "\t|a\nb"},
 	{name: "unindent line", in: "\t\t|a", vim: "<<", sel: "<", want: "\t|a"},

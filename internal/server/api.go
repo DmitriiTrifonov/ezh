@@ -453,9 +453,9 @@ func (s *Session) register(cc *clientConn) {
 			return nil, rpc.InvalidParams(err)
 		}
 		s.input(cc, func(c *core.Core) {
-			_, terminal := c.ActiveTerminal()
+			_, pty := c.ActivePTY()
 			_, review := c.ActiveReview()
-			if !terminal && !review {
+			if (!pty && !review) || (!in.Start && c.Pasting()) {
 				c.Paste(in.Start)
 			}
 		})

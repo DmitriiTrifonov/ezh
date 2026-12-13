@@ -32,6 +32,8 @@ func TestKeyName(t *testing.T) {
 		{tcell.NewEventKey(tcell.KeyRune, 'r', tcell.ModCtrl), "<C-r>"},
 		{tcell.NewEventKey(tcell.KeyEsc, 0, 0), "<Esc>"},
 		{tcell.NewEventKey(tcell.KeyEnter, 0, 0), "<CR>"},
+		{tcell.NewEventKey(tcell.KeyCtrlJ, 0, tcell.ModCtrl), "<C-j>"},
+		{tcell.NewEventKey(tcell.KeyLF, 0, 0), "<C-j>"},
 		{tcell.NewEventKey(tcell.KeyBackspace2, 0, 0), "<BS>"},
 		{tcell.NewEventKey(tcell.KeyBackspace, 0, 0), "<BS>"},
 		{tcell.NewEventKey(tcell.KeyTab, 0, 0), "<Tab>"},
@@ -555,4 +557,35 @@ func TestPlayButtonRunAndCopyCommand(t *testing.T) {
 	scr.InjectMouse(playX, playY, tcell.ButtonNone, 0)
 	waitScreen(t, scr, "PASS TestHello")
 	waitScreen(t, scr, "hello from test")
+}
+
+func TestBracketedPasteMultiline(t *testing.T) {
+	s := start(t, "\n")
+
+	// Terminals send LF (0x0a) as KeyCtrlJ inside bracketed paste, and CRLF as
+	// KeyEnter followed by KeyCtrlJ. Both must produce single line breaks.
+	s.scr.PostEventWait(tcell.NewEventPaste(true))
+	for _, ev := range []*tcell.EventKey{
+		tcell.NewEventKey(tcell.KeyRune, 'a', 0),
+		tcell.NewEventKey(tcell.KeyCtrlJ, 0, tcell.ModCtrl),
+		tcell.NewEventKey(tcell.KeyRune, 'b', 0),
+		tcell.NewEventKey(tcell.KeyEnter, 0, 0),
+		tcell.NewEventKey(tcell.KeyCtrlJ, 0, tcell.ModCtrl),
+		tcell.NewEventKey(tcell.KeyRune, 'c', 0),
+	} {
+		s.scr.PostEventWait(ev)
+	}
+	s.scr.PostEventWait(tcell.NewEventPaste(false))
+
+	s.typeKeys(":wq<CR>")
+	if err := <-s.done; err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), "a\nb\nc\n"; got != want {
+		t.Fatalf("saved file = %q, want %q", got, want)
+	}
 }

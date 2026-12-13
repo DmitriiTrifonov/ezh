@@ -246,7 +246,7 @@ func (c *Core) Resize(w, h int) {
 func (c *Core) Key(k string) {
 	defer c.doc.syncSyntax()
 	if c.pasting {
-		if r := keyText(k); r != 0 {
+		if r := pasteRune(k); r != 0 {
 			c.paste = append(c.paste, r)
 		}
 		return
@@ -494,6 +494,29 @@ func keyText(k string) rune {
 	return 0
 }
 
+// pasteRune is the character a key represents inside a bracketed paste,
+// keeping CR and LF separate so Paste can normalize CRLF without doubling
+// line breaks. Terminals send raw LF (0x0a), which tcell reports as Ctrl-J.
+func pasteRune(k string) rune {
+	switch k {
+	case "<CR>", "<C-m>":
+		return '\r'
+	case "<C-j>":
+		return '\n'
+	case "<Tab>", "<C-i>":
+		return '\t'
+	}
+	return keyText(k)
+}
+
+func normalizePaste(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+// Pasting reports whether a bracketed terminal paste is in progress.
+func (c *Core) Pasting() bool { return c.pasting }
+
 // Paste brackets a terminal paste: keys between Paste(true) and Paste(false)
 // are inserted as text before the cursor in one undo step, whatever the
 // mode, instead of being run as commands.
@@ -507,9 +530,32 @@ func (c *Core) Paste(start bool) {
 	if len(c.paste) == 0 {
 		return
 	}
-	text := string(c.paste)
+	text := normalizePaste(string(c.paste))
+	if c.question.active || c.approval.active || c.merge.active {
+		return
+	}
 	if c.inCmd {
 		c.cmd = append(c.cmd, []rune(strings.ReplaceAll(text, "\n", " "))...)
+		return
+	}
+	if c.palette.kind != 0 {
+		if c.paletteAcceptsQuery() {
+			c.palette.query = append(c.palette.query, []rune(strings.ReplaceAll(text, "\n", " "))...)
+			c.filterPalette()
+		}
+		return
+	}
+	if c.terminal.id != "" {
+		switch c.terminal.kind {
+		case panelChat:
+			if !c.chat.closed {
+				c.chat.input += text
+			}
+		case panelCommit:
+			if c.git.commit.focus == 1 {
+				c.git.commit.message = append(c.git.commit.message, []rune(text)...)
+			}
+		}
 		return
 	}
 	ed := c.doc.ed
