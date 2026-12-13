@@ -258,7 +258,7 @@ func (c *Core) paletteKey(key string) {
 		c.palette.query = c.palette.query[:0]
 		c.filterPalette()
 	default:
-		if c.palette.kind == paletteTest || c.palette.kind == paletteGitBranch || c.palette.kind == paletteGitDeleteBranch || c.palette.kind == paletteGitCommit {
+		if !c.paletteAcceptsQuery() {
 			switch key {
 			case "j":
 				c.paletteMove(1)
@@ -269,7 +269,7 @@ func (c *Core) paletteKey(key string) {
 			}
 			return
 		}
-		if r := keyText(key); r != 0 && r != '\n' && c.paletteAcceptsQuery() {
+		if r := keyText(key); r != 0 && r != '\n' {
 			c.palette.query = append(c.palette.query, r)
 			c.filterPalette()
 		}
@@ -486,7 +486,7 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 	g.Fill(x, y, width, 1, ' ', th.ModeNormal)
 	g.Text(x, y, x+width, title, th.ModeNormal)
 	qx := x + 1
-	if c.palette.kind == paletteTest && c.palette.detail != "" {
+	if !c.paletteAcceptsQuery() && c.palette.detail != "" {
 		g.Text(x+1, y+1, x+width-1, c.palette.detail, th.StatusDim)
 	} else {
 		qx = g.Text(x+1, y+1, x+width, prompt, th.Status)

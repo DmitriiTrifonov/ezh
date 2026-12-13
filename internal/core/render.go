@@ -350,9 +350,9 @@ func (c *Core) renderStatus(g *ui.Grid, s edit.Text, prim edit.Range) {
 func (c *Core) renderMessage(g *ui.Grid, cur *ui.Cursor) {
 	y := g.H - 1
 	if c.inCmd {
-		x := g.Text(0, y, g.W, ":", c.theme.Text)
+		x := g.Text(0, y, g.W, c.cmdPrompt(), c.theme.Text)
 		for _, r := range c.cmd {
-			x = g.Text(x, y, g.W, string(r), c.theme.Text)
+			x = g.SetRune(x, y, g.W, r, c.theme.Text)
 		}
 		*cur = ui.Cursor{X: min(x, g.W-1), Y: y, Shape: ui.CursorBar}
 		return

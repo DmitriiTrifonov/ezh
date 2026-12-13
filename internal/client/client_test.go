@@ -589,3 +589,169 @@ func TestBracketedPasteMultiline(t *testing.T) {
 		t.Fatalf("saved file = %q, want %q", got, want)
 	}
 }
+
+func TestProjectContextMenuOverSocket(t *testing.T) {
+	t.Setenv(config.EnvHome, t.TempDir())
+	paths, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte("module example.com/projdemo\n\ngo 1.21\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mainPath := filepath.Join(project, "main.go")
+	if err := os.WriteFile(mainPath, []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(project, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nestedPath := filepath.Join(project, "pkg", "hello.go")
+	if err := os.WriteFile(nestedPath, []byte("package pkg\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	edCfg := config.Default().Editor
+	edCfg.ToolStrip = false
+	sess, err := server.New(server.Options{
+		Paths:  paths,
+		Name:   "projctx",
+		Path:   mainPath,
+		Dir:    project,
+		Editor: edCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneSession := make(chan struct{})
+	go func() { _ = sess.Serve(context.Background()); close(doneSession) }()
+	defer func() {
+		sess.Stop()
+		select {
+		case <-doneSession:
+		case <-time.After(5 * time.Second):
+			t.Error("session did not stop")
+		}
+	}()
+
+	nc, err := server.WaitDial(paths, "projctx", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scr := tcell.NewSimulationScreen("UTF-8")
+	done := make(chan struct{})
+	attached := make(chan error, 1)
+	go func() { attached <- attach(scr, nc, Options{Mouse: true, Done: done}) }()
+	defer func() {
+		close(done)
+		select {
+		case <-attached:
+		case <-time.After(3 * time.Second):
+		}
+	}()
+
+	waitScreen(t, scr, "package main")
+
+	// Open the project tile and expand pkg.
+	injectKeys(scr, " e")
+	waitScreen(t, scr, "PROJECT")
+	waitScreen(t, scr, "pkg")
+
+	findRow := func(needle string) (int, int) {
+		t.Helper()
+		waitScreen(t, scr, needle)
+		cells, w, h := scr.GetContents()
+		for y := 0; y < h; y++ {
+			var row strings.Builder
+			for x := 0; x < w; x++ {
+				if len(cells[y*w+x].Runes) > 0 {
+					row.WriteRune(cells[y*w+x].Runes[0])
+				}
+			}
+			if idx := strings.Index(row.String(), needle); idx >= 0 {
+				return idx, y
+			}
+		}
+		t.Fatalf("could not find %q on screen:\n%s", needle, screenText(scr))
+		return -1, -1
+	}
+
+	// Click pkg to expand it.
+	px, py := findRow("▸ pkg")
+	scr.InjectMouse(px, py, tcell.ButtonPrimary, 0)
+	scr.InjectMouse(px, py, tcell.ButtonNone, 0)
+	waitScreen(t, scr, "hello.go")
+
+	// Right-click hello.go -> Copy Relative Path.
+	hx, hy := findRow("hello.go")
+	scr.InjectMouse(hx, hy, tcell.ButtonSecondary, 0)
+	scr.InjectMouse(hx, hy, tcell.ButtonNone, 0)
+	waitScreen(t, scr, "Copy Relative Path")
+	for range 5 {
+		scr.InjectKey(tcell.KeyDown, 0, 0)
+	}
+	scr.InjectKey(tcell.KeyEnter, 0, 0)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for string(scr.GetClipboardData()) != "pkg/hello.go" {
+		if time.Now().After(deadline) {
+			t.Fatalf("clipboard = %q, want %q\nscreen:\n%s", string(scr.GetClipboardData()), "pkg/hello.go", screenText(scr))
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Right-click hello.go -> Rename… -> rename to world.go via keyboard!
+	hx, hy = findRow("hello.go")
+	scr.InjectMouse(hx, hy, tcell.ButtonSecondary, 0)
+	scr.InjectMouse(hx, hy, tcell.ButtonNone, 0)
+	waitScreen(t, scr, "Rename…")
+	for range 3 {
+		scr.InjectKey(tcell.KeyDown, 0, 0)
+	}
+	scr.InjectKey(tcell.KeyEnter, 0, 0)
+	waitScreen(t, scr, "Rename: hello.go")
+	scr.InjectKey(tcell.KeyCtrlU, 0, tcell.ModCtrl)
+	injectKeys(scr, "world.go<CR>")
+	waitScreen(t, scr, "renamed to pkg/world.go")
+	if _, err := os.Stat(filepath.Join(project, "pkg", "world.go")); err != nil {
+		t.Fatalf("renamed file missing: %v", err)
+	}
+
+	// Right-click pkg -> New File… -> create added.go!
+	px, py = findRow("▾ pkg")
+	scr.InjectMouse(px, py, tcell.ButtonSecondary, 0)
+	scr.InjectMouse(px, py, tcell.ButtonNone, 0)
+	waitScreen(t, scr, "New File…")
+	scr.InjectKey(tcell.KeyEnter, 0, 0)
+	waitScreen(t, scr, "New file: ")
+	injectKeys(scr, "added.go<CR>")
+	waitScreen(t, scr, "2:added.go")
+	if _, err := os.Stat(filepath.Join(project, "pkg", "added.go")); err != nil {
+		t.Fatalf("new file missing: %v", err)
+	}
+
+	// Right-click world.go -> Delete… -> confirm Delete!
+	wx, wy := findRow("world.go")
+	scr.InjectMouse(wx, wy, tcell.ButtonSecondary, 0)
+	scr.InjectMouse(wx, wy, tcell.ButtonNone, 0)
+	waitScreen(t, scr, "Delete…")
+	for range 4 {
+		scr.InjectKey(tcell.KeyDown, 0, 0)
+	}
+	scr.InjectKey(tcell.KeyEnter, 0, 0)
+	waitScreen(t, scr, "Delete world.go?")
+	scr.InjectKey(tcell.KeyUp, 0, 0)
+	scr.InjectKey(tcell.KeyEnter, 0, 0)
+
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(project, "pkg", "world.go")); os.IsNotExist(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("world.go was not deleted\nscreen:\n%s", screenText(scr))
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}

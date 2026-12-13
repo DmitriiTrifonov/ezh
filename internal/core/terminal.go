@@ -691,6 +691,15 @@ func (c *Core) TerminalKey(key string) bool {
 		}
 		return true
 	}
+	if c.inCmd {
+		c.msg = ""
+		c.cmdKey(key)
+		return true
+	}
+	if c.palette.kind != 0 {
+		c.paletteKey(key)
+		return true
+	}
 	if key == "<F10>" {
 		c.FocusEditor()
 		return true

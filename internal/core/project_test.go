@@ -229,3 +229,90 @@ func TestComplexLayoutRenderDoesNotAllocate(t *testing.T) {
 		t.Errorf("%v allocations per frame", n)
 	}
 }
+
+func TestProjectContextMenuCopyRelativePathAndRootMenu(t *testing.T) {
+	c, path := newCore(t, "package main\n")
+	root := filepath.Dir(path)
+	sub := filepath.Join(root, "pkg", "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(sub, "hello.go")
+	if err := os.WriteFile(nested, []byte("package sub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	c.toggleProject()
+	projectSelect(t, c, "pkg")
+	c.projectActivate()
+	projectSelect(t, c, "sub")
+	c.projectActivate()
+	index := projectSelect(t, c, "hello.go")
+	rows(c)
+	x, y, _, h := c.terminalRect(c.terminalIndex(projectPanelID))
+
+	// Right-click on nested file and trigger Copy Relative Path via TerminalKey
+	// (the path used by server/api.go when the project tile is focused).
+	c.Mouse(Mouse{X: x + 2, Y: y + index, Action: Context})
+	if c.palette.kind != paletteProject || c.palette.detail != "pkg/sub/hello.go" {
+		t.Fatalf("palette = (kind=%v, detail=%q), want (paletteProject, %q)", c.palette.kind, c.palette.detail, "pkg/sub/hello.go")
+	}
+	for range 5 {
+		if !c.TerminalKey("j") {
+			t.Fatal("TerminalKey(j) did not handle paletteProject")
+		}
+	}
+	if !c.TerminalKey("<CR>") {
+		t.Fatal("TerminalKey(<CR>) did not handle paletteProject")
+	}
+	got, ok := c.TakeClipboard()
+	if !ok || got != "pkg/sub/hello.go" {
+		t.Fatalf("TakeClipboard = (%q, %v), want (%q, true)", got, ok, "pkg/sub/hello.go")
+	}
+	if reg, ok := c.doc.ed.Registers().Get('+'); !ok || len(reg.Values) != 1 || reg.Values[0] != "pkg/sub/hello.go" {
+		t.Fatalf("+ register = (%+v, %v)", reg, ok)
+	}
+
+	// Right-click on a directory copies its relative path too.
+	dirIdx := projectSelect(t, c, "sub")
+	c.Mouse(Mouse{X: x + 2, Y: y + dirIdx, Action: Context})
+	for range 4 {
+		c.TerminalKey("<Down>")
+	}
+	c.TerminalKey("<CR>")
+	if got, ok := c.TakeClipboard(); !ok || got != "pkg/sub" {
+		t.Fatalf("dir clipboard = (%q, %v), want (%q, true)", got, ok, "pkg/sub")
+	}
+
+	// Right-click on empty area below entries opens root menu to create files.
+	emptyY := y + h - 2
+	if emptyY <= y+len(c.project.entries)-1 {
+		t.Fatalf("expected empty row below %d entries in height %d", len(c.project.entries), h)
+	}
+	c.Mouse(Mouse{X: x + 2, Y: emptyY, Action: Context})
+	if c.palette.kind != paletteProject || len(c.palette.items) != 2 || c.palette.items[0].label != "New File…" {
+		t.Fatalf("root menu = (kind=%v, items=%+v)", c.palette.kind, c.palette.items)
+	}
+	// Select New File… and type filename via TerminalKey (with project focused).
+	c.TerminalKey("<CR>")
+	if !c.inCmd || c.cmdPrompt() != "New file: " {
+		t.Fatalf("inCmd=%v prompt=%q", c.inCmd, c.cmdPrompt())
+	}
+	var g ui.Grid
+	cur := c.Render(&g)
+	if cur.Shape != ui.CursorBar {
+		t.Fatalf("cursor while typing project input = %+v, want bar", cur)
+	}
+	// Extra backspace on empty input must not close or leak project.input.
+	c.TerminalKey("<BS>")
+	if !c.inCmd || c.project.input != projectInputNewFile {
+		t.Fatalf("backspace on empty aborted project input: inCmd=%v input=%v", c.inCmd, c.project.input)
+	}
+	for _, r := range "root_new.txt" {
+		c.TerminalKey(string(r))
+	}
+	c.TerminalKey("<CR>")
+	if _, err := os.Stat(filepath.Join(root, "root_new.txt")); err != nil {
+		t.Fatalf("root_new.txt not created: %v", err)
+	}
+}

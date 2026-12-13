@@ -46,6 +46,7 @@ type projectState struct {
 	statuses map[string]projectGitStatus
 	input    projectInputKind
 	base     string
+	target   string
 }
 
 const projectPanelID = "project"
@@ -268,15 +269,70 @@ const (
 	projectActionNewDirectory
 	projectActionRename
 	projectActionDelete
+	projectActionCopyRelPath
 	projectActionConfirmDelete
 )
+
+func (c *Core) cmdPrompt() string {
+	switch c.project.input {
+	case projectInputNewFile:
+		return "New file: "
+	case projectInputNewDirectory:
+		return "New directory: "
+	case projectInputRename:
+		return "Rename: "
+	}
+	return ":"
+}
+
+func (c *Core) projectRelPath(path string) string {
+	if c.project.root == "" || path == "" {
+		return path
+	}
+	rel, err := filepath.Rel(c.project.root, path)
+	if err != nil {
+		return path
+	}
+	return filepath.ToSlash(rel)
+}
+
+func (c *Core) projectSelectPath(path string) {
+	for i, entry := range c.project.entries {
+		if entry.path == path {
+			c.project.selected = i
+			rows := c.projectRows()
+			if c.project.selected < c.project.top {
+				c.project.top = c.project.selected
+			}
+			if c.project.selected >= c.project.top+rows {
+				c.project.top = c.project.selected - rows + 1
+			}
+			return
+		}
+	}
+}
+
+func (c *Core) expandProjectAncestors(dir string) {
+	if c.project.expanded == nil {
+		c.project.expanded = map[string]bool{}
+	}
+	for d := filepath.Clean(dir); c.projectLocalPath(d); d = filepath.Dir(d) {
+		c.project.expanded[d] = true
+		if d == c.project.root || d == filepath.Dir(d) {
+			break
+		}
+	}
+}
 
 func (c *Core) openProjectContext(x, y int) {
 	if c.project.selected < 0 || c.project.selected >= len(c.project.entries) {
 		return
 	}
 	entry := c.project.entries[c.project.selected]
-	c.palette = paletteState{kind: paletteProject, title: " " + entry.name + " ", x: x, y: y, width: 28}
+	title := " " + entry.name + " "
+	rel := c.projectRelPath(entry.path)
+	width := min(max(28, ui.TextWidth(title)+2, ui.TextWidth(rel)+2), 48)
+	c.palette = paletteState{kind: paletteProject, title: title, detail: rel, x: x, y: y, width: width}
 	if !entry.dir {
 		c.palette.all = append(c.palette.all, paletteItem{label: "Open", path: entry.path, action: projectActionOpen})
 	}
@@ -285,6 +341,21 @@ func (c *Core) openProjectContext(x, y int) {
 		paletteItem{label: "New Directory…", path: entry.path, action: projectActionNewDirectory},
 		paletteItem{label: "Rename…", path: entry.path, action: projectActionRename},
 		paletteItem{label: "Delete…", path: entry.path, action: projectActionDelete},
+		paletteItem{label: "Copy Relative Path", path: entry.path, action: projectActionCopyRelPath},
+	)
+	c.palette.items = append(c.palette.items, c.palette.all...)
+}
+
+func (c *Core) openProjectRootContext(x, y int) {
+	if c.project.root == "" {
+		return
+	}
+	title := " " + filepath.Base(c.project.root) + " "
+	width := min(max(28, ui.TextWidth(title)+2), 48)
+	c.palette = paletteState{kind: paletteProject, title: title, x: x, y: y, width: width}
+	c.palette.all = append(c.palette.all,
+		paletteItem{label: "New File…", path: c.project.root, action: projectActionNewFile},
+		paletteItem{label: "New Directory…", path: c.project.root, action: projectActionNewDirectory},
 	)
 	c.palette.items = append(c.palette.items, c.palette.all...)
 }
@@ -299,6 +370,7 @@ func (c *Core) projectContextAction(item paletteItem) {
 		c.FocusEditor()
 	case projectActionNewFile, projectActionNewDirectory:
 		c.project.base = item.path
+		c.project.target = ""
 		if info, err := os.Stat(item.path); err != nil || !info.IsDir() {
 			c.project.base = filepath.Dir(item.path)
 		}
@@ -310,25 +382,31 @@ func (c *Core) projectContextAction(item paletteItem) {
 		c.inCmd, c.cmd = true, c.cmd[:0]
 	case projectActionRename:
 		c.project.base = filepath.Dir(item.path)
+		c.project.target = item.path
 		c.project.input = projectInputRename
-		c.project.entries[c.project.selected].path = item.path
 		c.inCmd, c.cmd = true, append(c.cmd[:0], []rune(filepath.Base(item.path))...)
 	case projectActionDelete:
-		c.palette = paletteState{kind: paletteProjectDelete, title: " Delete " + filepath.Base(item.path) + "? ", x: c.palette.x, y: c.palette.y, width: 30}
+		rel := c.projectRelPath(item.path)
+		title := " Delete " + filepath.Base(item.path) + "? "
+		width := min(max(30, ui.TextWidth(title)+2, ui.TextWidth(rel)+2), 48)
+		c.palette = paletteState{kind: paletteProjectDelete, title: title, detail: rel, x: c.palette.x, y: c.palette.y, width: width}
 		c.palette.all = append(c.palette.all,
 			paletteItem{label: "Delete", path: item.path, action: projectActionConfirmDelete},
 			paletteItem{label: "Cancel"},
 		)
 		c.palette.items = append(c.palette.items, c.palette.all...)
 		c.palette.selected = 1
+	case projectActionCopyRelPath:
+		c.copyToClipboard(c.projectRelPath(item.path))
 	case projectActionConfirmDelete:
 		c.deleteProjectPath(item.path)
 	}
 }
 
 func (c *Core) applyProjectInput(name string) {
-	kind, base := c.project.input, c.project.base
+	kind, base, source := c.project.input, c.project.base, c.project.target
 	c.project.input = projectInputNone
+	c.project.target = ""
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return
@@ -353,7 +431,9 @@ func (c *Core) applyProjectInput(name string) {
 			c.fail("new file: " + err.Error())
 			return
 		}
+		c.expandProjectAncestors(filepath.Dir(target))
 		c.refreshProject()
+		c.projectSelectPath(target)
 		c.RequestGitRefresh(target)
 		if err := c.Open(target); err != nil {
 			c.fail(err.Error())
@@ -361,14 +441,16 @@ func (c *Core) applyProjectInput(name string) {
 		}
 		c.FocusEditor()
 	case projectInputNewDirectory:
-		if err := os.Mkdir(target, 0o755); err != nil {
+		if err := os.MkdirAll(target, 0o755); err != nil {
 			c.fail("new directory: " + err.Error())
 			return
 		}
+		c.expandProjectAncestors(filepath.Dir(target))
 		c.refreshProject()
-		c.info("created " + target)
+		c.projectSelectPath(target)
+		c.info("created " + c.projectRelPath(target))
 	case projectInputRename:
-		c.renameProjectPath(target, name)
+		c.renameProjectPath(source, target, name)
 	}
 }
 
@@ -377,11 +459,13 @@ func (c *Core) projectLocalPath(path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func (c *Core) renameProjectPath(target, name string) {
-	if c.project.selected < 0 || c.project.selected >= len(c.project.entries) {
-		return
+func (c *Core) renameProjectPath(source, target, name string) {
+	if source == "" {
+		if c.project.selected < 0 || c.project.selected >= len(c.project.entries) {
+			return
+		}
+		source = c.project.entries[c.project.selected].path
 	}
-	source := c.project.entries[c.project.selected].path
 	if source == c.project.root {
 		c.fail("project: cannot rename the project root")
 		return
@@ -397,14 +481,30 @@ func (c *Core) renameProjectPath(target, name string) {
 		c.fail("rename: " + err.Error())
 		return
 	}
+	if c.project.expanded != nil {
+		prefix := source + string(filepath.Separator)
+		moved := map[string]bool{}
+		for p, open := range c.project.expanded {
+			if p == source || strings.HasPrefix(p, prefix) {
+				delete(c.project.expanded, p)
+				if open {
+					moved[target+strings.TrimPrefix(p, source)] = true
+				}
+			}
+		}
+		for p := range moved {
+			c.project.expanded[p] = true
+		}
+	}
 	for _, tab := range c.tabs {
 		if tab.doc.Path == source || strings.HasPrefix(tab.doc.Path, source+string(filepath.Separator)) {
 			tab.doc.setPath(target + strings.TrimPrefix(tab.doc.Path, source))
 		}
 	}
 	c.refreshProject()
+	c.projectSelectPath(target)
 	c.RequestGitRefresh(target)
-	c.info("renamed to " + target)
+	c.info("renamed to " + c.projectRelPath(target))
 }
 
 func (c *Core) deleteProjectPath(path string) {
@@ -425,7 +525,7 @@ func (c *Core) deleteProjectPath(path string) {
 	c.project.selected = max(c.project.selected-1, 0)
 	c.refreshProject()
 	c.RequestGitRefresh(path)
-	c.info("deleted " + path)
+	c.info("deleted " + c.projectRelPath(path))
 }
 
 func (c *Core) projectCollapse() {
@@ -504,6 +604,11 @@ func (c *Core) renderProjectTile(g *ui.Grid, x, y, w, h int, focused bool) {
 func (c *Core) projectTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 	if m.Action == Press || m.Action == Context {
 		c.FocusTerminal(panel.id)
+		if c.inCmd {
+			c.inCmd = false
+			c.project.input = projectInputNone
+			c.project.target = ""
+		}
 	}
 	switch m.Action {
 	case WheelUp:
@@ -513,13 +618,18 @@ func (c *Core) projectTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 	case Press, Context:
 		row := m.Y - y
 		index := c.project.top + row
-		if row >= 0 && row < max(h-1, 0) && index >= 0 && index < len(c.project.entries) {
+		if row < 0 || row >= max(h-1, 0) {
+			return
+		}
+		if index >= 0 && index < len(c.project.entries) {
 			c.project.selected = index
 			if m.Action == Context {
 				c.openProjectContext(m.X, m.Y)
 			} else {
 				c.projectActivate()
 			}
+		} else if m.Action == Context {
+			c.openProjectRootContext(m.X, m.Y)
 		}
 	}
 }

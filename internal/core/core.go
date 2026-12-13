@@ -738,6 +738,7 @@ func (c *Core) cmdKey(k string) {
 	case "<Esc>", "<C-c>":
 		c.inCmd = false
 		c.project.input = projectInputNone
+		c.project.target = ""
 	case "<CR>":
 		c.inCmd = false
 		if c.project.input != projectInputNone {
@@ -747,7 +748,9 @@ func (c *Core) cmdKey(k string) {
 		c.exec(string(c.cmd))
 	case "<BS>":
 		if len(c.cmd) == 0 {
-			c.inCmd = false
+			if c.project.input == projectInputNone {
+				c.inCmd = false
+			}
 		} else {
 			c.cmd = c.cmd[:len(c.cmd)-1]
 		}

@@ -53,7 +53,7 @@ func (c *Core) renderBase(g *ui.Grid) ui.Cursor {
 	c.workspaceGrid.Resize(w, h)
 	cur := c.renderWorkspace(&c.workspaceGrid)
 	g.Blit(&c.workspaceGrid, x, y)
-	if _, focused := c.ActiveTerminal(); focused {
+	if _, focused := c.ActiveTerminal(); focused && !c.inCmd {
 		cur = ui.Cursor{Shape: ui.CursorHidden}
 	} else if cur.Shape != ui.CursorHidden {
 		cur.X += x
@@ -64,7 +64,7 @@ func (c *Core) renderBase(g *ui.Grid) ui.Cursor {
 		tx, ty, tw, th := c.terminalRect(i)
 		focused := c.terminals[i].id == c.terminal.id
 		terminalCur := c.renderTerminalPanel(g, &c.terminals[i], tx, ty, tw, th, focused)
-		if focused {
+		if focused && !c.inCmd {
 			cur = terminalCur
 		}
 	}
