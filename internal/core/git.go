@@ -71,9 +71,10 @@ const (
 )
 
 type commitFile struct {
-	path     string // repository-relative
-	included bool
-	status   string
+	path      string // repository-relative
+	included  bool
+	status    string
+	gitStatus projectGitStatus
 }
 
 type commitHintHit struct {

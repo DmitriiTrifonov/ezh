@@ -306,6 +306,68 @@ func TestCommitCollapsedChipKeepsDraft(t *testing.T) {
 	}
 }
 
+func TestCommitUntrackedDefaultAndColors(t *testing.T) {
+	c, _ := newCore(t, "one\n")
+	c.Resize(100, 24)
+	status := git.Status{
+		Branch: "main",
+		Files: []git.FileStatus{
+			{Path: "mod.go", Index: '.', Worktree: 'M', Unstaged: true},
+			{Path: "staged.go", Index: 'A', Worktree: '.', Staged: true},
+			{Path: "untracked.go", Index: '?', Worktree: '?', Untracked: true, Unstaged: true},
+			{Path: "deleted.go", Index: 'D', Worktree: '.', Staged: true},
+		},
+	}
+	setTestGit(t, c, status, nil, nil)
+	c.openCommit("")
+
+	wantIncluded := map[string]bool{
+		"mod.go":       true,
+		"staged.go":    true,
+		"untracked.go": false,
+		"deleted.go":   true,
+	}
+	for _, f := range c.git.commit.files {
+		if f.included != wantIncluded[f.path] {
+			t.Fatalf("%s included = %v, want %v", f.path, f.included, wantIncluded[f.path])
+		}
+	}
+
+	// Render with focus on message so no row has reverse selection styling,
+	// and verify each file row uses the git color scheme.
+	c.git.commit.focus = 1
+	var g ui.Grid
+	c.Render(&g)
+	idx := c.terminalIndex(commitPanelID)
+	if idx < 0 {
+		t.Fatal("commit tile not open")
+	}
+	x, y, _, _ := c.terminalRect(idx)
+	wantColors := []ui.Color{
+		c.theme.GitModified.Fg,
+		c.theme.GitAdded.Fg,
+		c.theme.GitAdded.Fg,
+		c.theme.GitDeleted.Fg,
+	}
+	for row, wantFg := range wantColors {
+		if got := g.At(x+1, y+row).Style.Fg; got != wantFg {
+			t.Errorf("row %d (%s) fg = %v, want %v", row, c.git.commit.files[row].path, got, wantFg)
+		}
+	}
+
+	// Manually checking an untracked file is preserved across status refreshes.
+	c.git.commit.focus = 0
+	c.git.commit.selected = 2
+	c.commitToggle()
+	if !c.git.commit.files[2].included {
+		t.Fatal("toggling untracked file did not check it")
+	}
+	c.SetGitStatus(status)
+	if !c.git.commit.files[2].included {
+		t.Fatal("status refresh reset manually checked untracked file")
+	}
+}
+
 func TestGitLogAndShowView(t *testing.T) {
 	c, _ := newCore(t, "one\n")
 	setTestGit(t, c, git.Status{Branch: "main"}, nil, nil)

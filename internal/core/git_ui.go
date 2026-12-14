@@ -1310,8 +1310,22 @@ func (c *Core) openCommit(message string) {
 	}
 }
 
+func gitFileStatusKind(file git.FileStatus) projectGitStatus {
+	switch {
+	case file.Conflicted || file.Worktree == 'D' || file.Index == 'D':
+		return projectGitDeleted
+	case file.Ignored:
+		return projectGitIgnored
+	case file.Untracked || file.Index == 'A':
+		return projectGitAdded
+	default:
+		return projectGitModified
+	}
+}
+
 // syncCommitFiles refreshes the checklist while keeping inclusions the user
-// already toggled.
+// already toggled. Tracked changes and staged additions start checked;
+// untracked files start unchecked until explicitly selected or staged.
 func (c *Core) syncCommitFiles() {
 	included := make(map[string]bool, len(c.git.commit.files))
 	for _, f := range c.git.commit.files {
@@ -1322,11 +1336,16 @@ func (c *Core) syncCommitFiles() {
 		if f.Ignored {
 			continue
 		}
-		include := true
+		include := !f.Untracked
 		if value, ok := included[f.Path]; ok {
 			include = value
 		}
-		files = append(files, commitFile{path: f.Path, included: include, status: f.Label()})
+		files = append(files, commitFile{
+			path:      f.Path,
+			included:  include,
+			status:    f.Label(),
+			gitStatus: gitFileStatusKind(f),
+		})
 	}
 	c.git.commit.files = files
 	c.git.commit.selected = min(max(c.git.commit.selected, 0), max(len(files)-1, 0))
@@ -1528,10 +1547,12 @@ func (c *Core) renderCommitTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Cur
 			break
 		}
 		f := &c.git.commit.files[index]
-		st := th.Status
+		st := c.gitStatusStyle(f.gitStatus)
 		if index == c.git.commit.selected && c.git.commit.focus == 0 {
-			st = th.Selection
-			st.Attr |= ui.Reverse
+			st.Bg = th.Selection.Bg
+			if focused {
+				st.Attr |= ui.Reverse
+			}
 		}
 		g.Fill(x, y+row, w, 1, ' ', st)
 		box := "[ ]"

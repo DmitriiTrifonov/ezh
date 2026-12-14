@@ -238,15 +238,7 @@ func (c *Core) updateProjectGitStatus() {
 	c.project.statuses = make(map[string]projectGitStatus, len(c.git.status))
 	for _, file := range c.git.status {
 		path := filepath.Join(c.project.root, filepath.FromSlash(file.Path))
-		status := projectGitModified
-		switch {
-		case file.Conflicted || file.Worktree == 'D':
-			status = projectGitDeleted
-		case file.Ignored:
-			status = projectGitIgnored
-		case file.Untracked || file.Index == 'A':
-			status = projectGitAdded
-		}
+		status := gitFileStatusKind(file)
 		c.project.statuses[path] = status
 		for dir := filepath.Dir(path); dir != c.project.root && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
 			if current := c.project.statuses[dir]; current == projectGitNone || current == projectGitIgnored && status != projectGitIgnored {
@@ -256,8 +248,22 @@ func (c *Core) updateProjectGitStatus() {
 	}
 }
 
+func (c *Core) gitStatusStyle(status projectGitStatus) ui.Style {
+	switch status {
+	case projectGitAdded:
+		return c.theme.GitAdded
+	case projectGitModified:
+		return c.theme.GitModified
+	case projectGitDeleted:
+		return c.theme.GitDeleted
+	case projectGitIgnored:
+		return c.theme.GitIgnored
+	default:
+		return c.theme.Text
+	}
+}
+
 func (c *Core) projectEntryStyle(entry *projectEntry) ui.Style {
-	st := c.theme.Text
 	status := c.project.statuses[entry.path]
 	if status == projectGitNone {
 		for dir := filepath.Dir(entry.path); dir != c.project.root && dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
@@ -267,17 +273,7 @@ func (c *Core) projectEntryStyle(entry *projectEntry) ui.Style {
 			}
 		}
 	}
-	switch status {
-	case projectGitAdded:
-		st = c.theme.GitAdded
-	case projectGitModified:
-		st = c.theme.GitModified
-	case projectGitDeleted:
-		st = c.theme.GitDeleted
-	case projectGitIgnored:
-		st = c.theme.GitIgnored
-	}
-	return st
+	return c.gitStatusStyle(status)
 }
 
 func (c *Core) projectActivate() {
