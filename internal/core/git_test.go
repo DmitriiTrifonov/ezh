@@ -422,6 +422,94 @@ func TestCommitUntrackedDefaultAndColors(t *testing.T) {
 	}
 }
 
+func TestCommitFileContextMenuStageUnstageExclude(t *testing.T) {
+	c, _ := newCore(t, "one\n")
+	c.Resize(100, 24)
+	status := git.Status{
+		Branch: "main",
+		Files: []git.FileStatus{
+			{Path: "mod.go", Index: '.', Worktree: 'M', Unstaged: true},
+			{Path: "staged.go", Index: 'A', Worktree: '.', Staged: true},
+			{Path: "untracked.go", Index: '?', Worktree: '?', Untracked: true, Unstaged: true},
+		},
+	}
+	setTestGit(t, c, status, nil, nil)
+	root := c.git.root
+	c.openCommit("")
+	for {
+		if _, ok := c.TakeGitRequest(); !ok {
+			break
+		}
+	}
+	var g ui.Grid
+	c.Render(&g)
+	idx := c.terminalIndex(commitPanelID)
+	if idx < 0 {
+		t.Fatal("commit tile not open")
+	}
+	x, y, _, _ := c.terminalRect(idx)
+
+	pickRowMenu := func(row int, label string) {
+		t.Helper()
+		c.Mouse(Mouse{X: x + 3, Y: y + row, Action: Context})
+		if c.palette.kind != paletteCommitFile {
+			t.Fatalf("row %d palette kind = %v, want paletteCommitFile", row, c.palette.kind)
+		}
+		mi := -1
+		for i, it := range c.palette.items {
+			if it.label == label {
+				mi = i
+				break
+			}
+		}
+		if mi < 0 {
+			t.Fatalf("row %d menu item %q not found in %+v", row, label, c.palette.items)
+		}
+		c.palette.selected = mi
+		c.TerminalKey("<CR>")
+	}
+
+	// Row 0 is "Changes (2)" header: right-click must not open a file menu.
+	c.Mouse(Mouse{X: x + 3, Y: y + 0, Action: Context})
+	if c.palette.kind != 0 {
+		t.Fatalf("right-click on section header opened palette %v", c.palette.kind)
+	}
+
+	// Row 4 is untracked.go -> "Stage (git add)" checks it and queues GitStageFile.
+	pickRowMenu(4, "Stage (git add)")
+	req, ok := c.TakeGitRequest()
+	if !ok || req.Kind != GitStageFile || req.Path != filepath.Join(root, "untracked.go") {
+		t.Fatalf("stage untracked req = (%+v, %v)", req, ok)
+	}
+	if !c.git.commit.files[2].included {
+		t.Fatal("staging untracked file did not check it")
+	}
+
+	// Row 2 is staged.go -> "Unstage (git reset)" unchecks it and queues GitUnstageFile.
+	pickRowMenu(2, "Unstage (git reset)")
+	req, ok = c.TakeGitRequest()
+	if !ok || req.Kind != GitUnstageFile || req.Path != filepath.Join(root, "staged.go") {
+		t.Fatalf("unstage staged.go req = (%+v, %v)", req, ok)
+	}
+	if c.git.commit.files[1].included {
+		t.Fatal("unstaging staged.go did not uncheck it")
+	}
+
+	// Row 1 is mod.go -> "Exclude from commit" unchecks it without running git;
+	// then "Include in commit" checks it again.
+	pickRowMenu(1, "Exclude from commit")
+	if c.git.commit.files[0].included {
+		t.Fatal("Exclude from commit did not uncheck mod.go")
+	}
+	if req, ok := c.TakeGitRequest(); ok {
+		t.Fatalf("Exclude from commit unexpectedly queued git req %+v", req)
+	}
+	pickRowMenu(1, "Include in commit")
+	if !c.git.commit.files[0].included {
+		t.Fatal("Include in commit did not check mod.go")
+	}
+}
+
 func TestGitLogAndShowView(t *testing.T) {
 	c, _ := newCore(t, "one\n")
 	setTestGit(t, c, git.Status{Branch: "main"}, nil, nil)

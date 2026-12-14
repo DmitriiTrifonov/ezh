@@ -76,6 +76,9 @@ type commitFile struct {
 	status    string
 	gitStatus projectGitStatus
 	untracked bool
+	staged    bool
+	unstaged  bool
+	deleted   bool
 }
 
 type commitRow struct {

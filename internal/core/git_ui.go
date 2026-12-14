@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/DmitriiTrifonov/ezh/internal/git"
@@ -1354,6 +1355,9 @@ func (c *Core) syncCommitFiles() {
 			status:    f.Label(),
 			gitStatus: gitFileStatusKind(f),
 			untracked: f.Untracked,
+			staged:    f.Staged,
+			unstaged:  f.Unstaged,
+			deleted:   f.Worktree == 'D' || f.Index == 'D',
 		}
 		if f.Untracked {
 			untracked = append(untracked, entry)
@@ -1750,6 +1754,97 @@ var commitFooterHints = []struct {
 	{label: "Esc cancels", action: commitHintCancel},
 }
 
+const (
+	commitMenuStage = iota + 1
+	commitMenuUnstage
+	commitMenuToggleInclude
+	commitMenuOpen
+	commitMenuDiff
+)
+
+func (c *Core) openCommitFileContext(f commitFile, x, y int) {
+	title := " " + filepath.Base(f.path) + " "
+	var items []paletteItem
+	if f.untracked || f.unstaged {
+		items = append(items, paletteItem{label: "Stage (git add)", path: f.path, action: commitMenuStage})
+	}
+	if f.staged {
+		items = append(items, paletteItem{label: "Unstage (git reset)", path: f.path, action: commitMenuUnstage})
+	}
+	if f.included {
+		items = append(items, paletteItem{label: "Exclude from commit", path: f.path, action: commitMenuToggleInclude})
+	} else {
+		items = append(items, paletteItem{label: "Include in commit", path: f.path, action: commitMenuToggleInclude})
+	}
+	if !f.deleted {
+		items = append(items, paletteItem{label: "Open file", path: f.path, action: commitMenuOpen})
+	}
+	if !f.untracked {
+		items = append(items, paletteItem{label: "Show diff", path: f.path, action: commitMenuDiff})
+	}
+	width := max(28, ui.TextWidth(title)+2, ui.TextWidth(f.path)+2)
+	for _, it := range items {
+		width = max(width, ui.TextWidth(it.label)+2)
+	}
+	width = min(width, max(c.w-2, 16))
+	c.palette = paletteState{
+		kind:   paletteCommitFile,
+		title:  title,
+		detail: f.path,
+		x:      x,
+		y:      y,
+		width:  width,
+	}
+	c.palette.all = append(c.palette.all, items...)
+	c.palette.items = append(c.palette.items, c.palette.all...)
+}
+
+func (c *Core) commitFileByPath(rel string) *commitFile {
+	for i := range c.git.commit.files {
+		if c.git.commit.files[i].path == rel {
+			return &c.git.commit.files[i]
+		}
+	}
+	return nil
+}
+
+func (c *Core) commitFileContextAction(item paletteItem) {
+	if item.path == "" || c.git.root == "" {
+		return
+	}
+	abs := filepath.Join(c.git.root, filepath.FromSlash(item.path))
+	switch item.action {
+	case commitMenuStage:
+		if f := c.commitFileByPath(item.path); f != nil {
+			f.included = true
+		}
+		c.git.req = &GitRequest{Kind: GitStageFile, Path: abs}
+		c.info("staging " + item.path)
+	case commitMenuUnstage:
+		if f := c.commitFileByPath(item.path); f != nil {
+			f.included = false
+		}
+		c.git.req = &GitRequest{Kind: GitUnstageFile, Path: abs}
+		c.info("unstaging " + item.path)
+	case commitMenuToggleInclude:
+		if f := c.commitFileByPath(item.path); f != nil {
+			f.included = !f.included
+		}
+	case commitMenuOpen:
+		if err := c.Open(abs); err != nil {
+			c.fail(err.Error())
+			return
+		}
+		c.FocusEditor()
+	case commitMenuDiff:
+		staged := false
+		if f := c.commitFileByPath(item.path); f != nil && f.staged && !f.unstaged {
+			staged = true
+		}
+		c.openGitDiff(staged, abs)
+	}
+}
+
 // commitTileMouse handles clicks and the wheel inside the commit tile.
 func (c *Core) commitTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 	if m.Action == Press || m.Action == Context {
@@ -1760,6 +1855,22 @@ func (c *Core) commitTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 		c.git.commit.top = max(c.git.commit.top-wheelStep, 0)
 	case WheelDown:
 		c.git.commit.top = min(c.git.commit.top+wheelStep, max(len(c.git.commit.rows)-1, 0))
+	case Context:
+		if c.git.commit.busy {
+			return
+		}
+		row := m.Y - y
+		contentRows := max(h-1, 0)
+		listRows := min(c.commitListRows(), max(contentRows-3, 1))
+		index := c.git.commit.top + row
+		if row >= 0 && row < listRows && index >= 0 && index < len(c.git.commit.rows) {
+			r := c.git.commit.rows[index]
+			if !r.header && r.file >= 0 && r.file < len(c.git.commit.files) {
+				c.git.commit.focus = 0
+				c.git.commit.selected = index
+				c.openCommitFileContext(c.git.commit.files[r.file], m.X, m.Y)
+			}
+		}
 	case Press:
 		for _, hint := range c.git.commit.hints {
 			if m.Y == hint.y && m.X >= hint.x && m.X < hint.x+hint.w {
