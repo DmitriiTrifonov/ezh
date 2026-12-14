@@ -1568,14 +1568,43 @@ func (c *Core) renderCommitTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Cur
 	}
 
 	footer := y + h - 1
+	c.git.commit.hints = c.git.commit.hints[:0]
 	if c.git.commit.busy {
 		g.Text(x+1, footer, x+w, "committing…", th.Status)
 	} else if c.git.commit.err != "" {
 		g.Text(x+1, footer, x+w, c.git.commit.err, th.Error)
 	} else {
-		g.Text(x+1, footer, x+w, "Ctrl-s commits · Ctrl-a amends · Esc cancels", th.StatusDim)
+		cx := x + 1
+		limit := x + w
+		for i, hint := range commitFooterHints {
+			if i > 0 {
+				cx = g.Text(cx, footer, limit, " · ", th.StatusDim)
+			}
+			start := cx
+			cx = g.Text(cx, footer, limit, hint.label, th.StatusDim)
+			if cx > start {
+				c.git.commit.hints = append(c.git.commit.hints, commitHintHit{
+					x: start, y: footer, w: cx - start, action: hint.action,
+				})
+			}
+		}
 	}
 	return cursor
+}
+
+const (
+	commitHintCommit = iota + 1
+	commitHintAmend
+	commitHintCancel
+)
+
+var commitFooterHints = []struct {
+	label  string
+	action int
+}{
+	{label: "Ctrl-s commits", action: commitHintCommit},
+	{label: "Ctrl-a amends", action: commitHintAmend},
+	{label: "Esc cancels", action: commitHintCancel},
 }
 
 // commitTileMouse handles clicks and the wheel inside the commit tile.
@@ -1589,6 +1618,21 @@ func (c *Core) commitTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 	case WheelDown:
 		c.git.commit.top = min(c.git.commit.top+wheelStep, max(len(c.git.commit.files)-1, 0))
 	case Press:
+		for _, hint := range c.git.commit.hints {
+			if m.Y == hint.y && m.X >= hint.x && m.X < hint.x+hint.w {
+				switch hint.action {
+				case commitHintCommit:
+					c.startCommit()
+				case commitHintAmend:
+					if !c.git.commit.busy {
+						c.git.commit.amend = !c.git.commit.amend
+					}
+				case commitHintCancel:
+					c.cancelCommit()
+				}
+				return
+			}
+		}
 		row := m.Y - y
 		contentRows := max(h-1, 0)
 		listRows := min(c.commitListRows(), max(contentRows-3, 1))

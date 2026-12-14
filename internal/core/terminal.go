@@ -437,6 +437,22 @@ func (c *Core) scrollTerminal(id string, delta int) {
 	}
 }
 
+func (c *Core) scrollTerminalLive(id string) {
+	for i := range c.terminals {
+		if c.terminals[i].id != id {
+			continue
+		}
+		panel := &c.terminals[i]
+		panel.scrolled = false
+		panel.scrollTop = panel.frame.HistoryRows
+		if c.terminal.id == id {
+			c.terminal.scrolled = false
+			c.terminal.scrollTop = panel.scrollTop
+		}
+		return
+	}
+}
+
 type dockGeo struct {
 	stripW             int
 	hasLeft, hasRight  bool
@@ -1041,24 +1057,178 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 	}
 	// Close button in the last status cell.
 	g.Set(x+w-1, y+rows, '×', c.theme.Error)
-	if focused {
-		hint := "F10 editor · Ctrl-q a hide · x close · f full "
-		if c.terminalFull {
-			hint = "F10 editor · Ctrl-q f tile "
-		}
-		if panel.scrolled {
-			hint = "Shift-PgDn live · F10 editor "
-		}
-		hintWidth := ui.TextWidth(hint)
-		if statusEnd-x+hintWidth+1 <= w-1 {
-			g.Text(x+w-1-hintWidth, y+rows, x+w-1, hint, statusStyle)
-		}
-	}
+	c.renderPanelHints(g, panel, x, y+rows, w, statusEnd, focused, statusStyle)
 	f := &panel.frame
 	if panel.kind == panelTerminal && focused && !panel.scrolled && f.CursorVisible && f.CursorX >= 0 && f.CursorX < w && f.CursorY >= 0 && f.CursorY < rows {
 		cur = ui.Cursor{X: x + f.CursorX, Y: y + f.CursorY, Shape: ui.CursorBar}
 	}
 	return cur
+}
+
+type panelHintAction uint8
+
+const (
+	panelHintFocusEditor panelHintAction = iota + 1
+	panelHintHide
+	panelHintClose
+	panelHintToggleFull
+	panelHintLive
+	panelHintTestRerun
+	panelHintTestCopy
+	panelHintTestStop
+)
+
+type panelHintItem struct {
+	label  string
+	action panelHintAction
+}
+
+type panelHintHit struct {
+	panelID string
+	x, y, w int
+	action  panelHintAction
+}
+
+var (
+	panelHintsDocked = []panelHintItem{
+		{label: "F10 editor", action: panelHintFocusEditor},
+		{label: "Ctrl-q a hide", action: panelHintHide},
+		{label: "x close", action: panelHintClose},
+		{label: "f full", action: panelHintToggleFull},
+	}
+	panelHintsFull = []panelHintItem{
+		{label: "F10 editor", action: panelHintFocusEditor},
+		{label: "Ctrl-q f tile", action: panelHintToggleFull},
+	}
+	panelHintsScrolled = []panelHintItem{
+		{label: "Shift-PgDn live", action: panelHintLive},
+		{label: "F10 editor", action: panelHintFocusEditor},
+	}
+	panelHintsTestIdle = []panelHintItem{
+		{label: "r rerun", action: panelHintTestRerun},
+		{label: "c copy", action: panelHintTestCopy},
+	}
+	panelHintsTestRunning = []panelHintItem{
+		{label: "s stop", action: panelHintTestStop},
+		{label: "c copy", action: panelHintTestCopy},
+	}
+)
+
+func hintGroupWidth(items []panelHintItem) int {
+	if len(items) == 0 {
+		return 0
+	}
+	w := 0
+	for i, it := range items {
+		if i > 0 {
+			w += 3 // " · "
+		}
+		w += ui.TextWidth(it.label)
+	}
+	return w
+}
+
+// renderPanelHints draws clickable hints on the right side of a panel's status
+// bar. It runs on the render path and must not allocate in steady state.
+func (c *Core) renderPanelHints(g *ui.Grid, panel *terminalState, x, y, w, statusEnd int, focused bool, st ui.Style) {
+	var extra, primary []panelHintItem
+	if panel.kind == panelTest && c.test.hasCurrent {
+		if c.test.running {
+			extra = panelHintsTestRunning
+		} else {
+			extra = panelHintsTestIdle
+		}
+	}
+	if focused {
+		switch {
+		case panel.scrolled:
+			primary = panelHintsScrolled
+		case c.terminalFull:
+			primary = panelHintsFull
+		default:
+			primary = panelHintsDocked
+		}
+	}
+	avail := w - 1 - (statusEnd - x) - 1
+	if avail <= 1 {
+		return
+	}
+	extraW := hintGroupWidth(extra)
+	primaryW := hintGroupWidth(primary)
+	var useExtra, usePrimary bool
+	totalW := 0
+	switch {
+	case extraW > 0 && primaryW > 0 && extraW+3+primaryW+1 <= avail:
+		useExtra, usePrimary = true, true
+		totalW = extraW + 3 + primaryW + 1
+	case primaryW > 0 && primaryW+1 <= avail:
+		usePrimary = true
+		totalW = primaryW + 1
+	case extraW > 0 && extraW+1 <= avail:
+		useExtra = true
+		totalW = extraW + 1
+	default:
+		return
+	}
+	limit := x + w - 1
+	cx := limit - totalW
+	drawn := false
+	drawGroup := func(items []panelHintItem) {
+		for _, it := range items {
+			if drawn {
+				cx = g.Text(cx, y, limit, " · ", st)
+			}
+			start := cx
+			cx = g.Text(cx, y, limit, it.label, st)
+			if cx > start {
+				c.panelHints = append(c.panelHints, panelHintHit{
+					panelID: panel.id, x: start, y: y, w: cx - start, action: it.action,
+				})
+			}
+			drawn = true
+		}
+	}
+	if useExtra {
+		drawGroup(extra)
+	}
+	if usePrimary {
+		drawGroup(primary)
+	}
+}
+
+func (c *Core) triggerPanelHint(panelID string, x, y int) bool {
+	for _, h := range c.panelHints {
+		if h.panelID != panelID || y != h.y || x < h.x || x >= h.x+h.w {
+			continue
+		}
+		switch h.action {
+		case panelHintFocusEditor:
+			c.FocusEditor()
+		case panelHintHide:
+			c.collapseTerminal(panelID)
+		case panelHintClose:
+			c.closePanel(panelID)
+		case panelHintToggleFull:
+			c.FocusTerminal(panelID)
+			if !c.ToggleTerminalFull() {
+				c.fail("no visible agent panels")
+			}
+		case panelHintLive:
+			c.scrollTerminalLive(panelID)
+		case panelHintTestRerun:
+			if c.test.hasCurrent {
+				c.runTestCaseForPath(c.test.current, c.test.currentPath)
+			}
+		case panelHintTestCopy:
+			if c.test.hasCurrent {
+				c.copyToClipboard(c.test.current.Shell)
+			}
+		case panelHintTestStop:
+			c.stopTest()
+		}
+		return true
+	}
+	return false
 }
 
 func (c *Core) terminalMouse(m Mouse) bool {
@@ -1075,10 +1245,14 @@ func (c *Core) terminalMouse(m Mouse) bool {
 				c.collapseTerminal(panel.id)
 				return true
 			}
-			// The bottom row is the status bar: only its close button reacts.
+			// The bottom row is the status bar: close button and clickable hints.
 			if m.Y == c.h-1 {
-				if m.Action == Press && m.X == c.w-1 {
-					c.closePanel(panel.id)
+				if m.Action == Press {
+					if m.X == c.w-1 {
+						c.closePanel(panel.id)
+					} else {
+						c.triggerPanelHint(panel.id, m.X, m.Y)
+					}
 				}
 				return true
 			}
@@ -1149,13 +1323,13 @@ func (c *Core) terminalMouse(m Mouse) bool {
 				c.collapseTerminal(panel.id)
 				return true
 			}
-			// The bottom row is the status bar: only its close button reacts,
-			// but a click still focuses the panel.
+			// The bottom row is the status bar: close button and clickable hints;
+			// clicking empty status space focuses the panel.
 			if m.Y == y+h-1 {
 				if m.Action == Press {
 					if m.X == x+w-1 {
 						c.closePanel(panel.id)
-					} else {
+					} else if !c.triggerPanelHint(panel.id, m.X, m.Y) {
 						c.FocusTerminal(panel.id)
 					}
 				}

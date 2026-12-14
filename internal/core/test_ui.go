@@ -98,9 +98,21 @@ type testOutputLine struct {
 
 const (
 	testMenuRun = iota + 1
+	testMenuRunArgs
+	testMenuRunRoot
+	testMenuRunRootArgs
 	testMenuCopy
+	testMenuCopyRoot
 	testMenuStop
 )
+
+type scriptArgPrompt struct {
+	active  bool
+	path    string
+	workDir string
+	prompt  string
+	tc      task.TestCase
+}
 
 type testState struct {
 	activeRunID string
@@ -118,9 +130,11 @@ type testState struct {
 	followBottom bool
 	statusText   string
 
-	menuCase task.TestCase
-	menuPath string
-	req      *TestRequest
+	menuCase  task.TestCase
+	menuPath  string
+	argPrompt scriptArgPrompt
+	lastArgs  map[string]string
+	req       *TestRequest
 }
 
 // testRoot is the project root used to format relative test commands.
@@ -258,8 +272,35 @@ func (c *Core) openTestContext(tc task.TestCase, path string, x, y int) {
 	runLabel := "▶ Run " + tc.Name
 	copyLabel := "Copy command for terminal"
 	title := " " + tc.Name + " "
-	width := max(ui.TextWidth(title), ui.TextWidth(runLabel)+2)
-	width = max(width, ui.TextWidth(copyLabel)+2)
+	var items []paletteItem
+	items = append(items, paletteItem{label: runLabel, action: testMenuRun})
+	if tc.Kind == "script" {
+		items = append(items, paletteItem{label: "▶ Run " + tc.Name + " with arguments…", action: testMenuRunArgs})
+		root := c.testRoot()
+		if root != "" && path != "" && filepath.Clean(root) != filepath.Clean(filepath.Dir(path)) {
+			items = append(items,
+				paletteItem{label: "▶ Run " + tc.Name + " from project root", action: testMenuRunRoot},
+				paletteItem{label: "▶ Run " + tc.Name + " from root with arguments…", action: testMenuRunRootArgs},
+			)
+		}
+		items = append(items, paletteItem{label: copyLabel, action: testMenuCopy})
+		if root != "" && path != "" && filepath.Clean(root) != filepath.Clean(filepath.Dir(path)) {
+			items = append(items, paletteItem{label: "Copy command (project root)", action: testMenuCopyRoot})
+		}
+	} else {
+		items = append(items, paletteItem{label: copyLabel, action: testMenuCopy})
+	}
+	if c.test.running {
+		stopLabel := "Stop running test"
+		if c.test.current.Kind == "script" {
+			stopLabel = "Stop running script"
+		}
+		items = append(items, paletteItem{label: stopLabel, action: testMenuStop})
+	}
+	width := ui.TextWidth(title)
+	for _, it := range items {
+		width = max(width, ui.TextWidth(it.label)+2)
+	}
 	if tc.Shell != "" {
 		width = max(width, min(ui.TextWidth("$ "+tc.Shell)+2, 64))
 	}
@@ -272,18 +313,61 @@ func (c *Core) openTestContext(tc task.TestCase, path string, x, y int) {
 		y:      y,
 		width:  width,
 	}
-	c.palette.all = append(c.palette.all,
-		paletteItem{label: runLabel, action: testMenuRun},
-		paletteItem{label: copyLabel, action: testMenuCopy},
-	)
-	if c.test.running {
-		stopLabel := "Stop running test"
-		if c.test.current.Kind == "script" {
-			stopLabel = "Stop running script"
-		}
-		c.palette.all = append(c.palette.all, paletteItem{label: stopLabel, action: testMenuStop})
-	}
+	c.palette.all = append(c.palette.all, items...)
 	c.palette.items = append(c.palette.items, c.palette.all...)
+}
+
+func (c *Core) shellCaseFor(tc task.TestCase, path, workDir string, extraArgs []string) task.TestCase {
+	var src []byte
+	if c.doc != nil && c.doc.Path == path && c.doc.buf != nil {
+		src = c.doc.buf.Snapshot().Bytes()
+	} else if path != "" {
+		src, _ = os.ReadFile(path)
+	}
+	if built, ok := task.ShellScriptCase(path, c.testRoot(), workDir, src, extraArgs); ok {
+		return built
+	}
+	return tc
+}
+
+func (c *Core) openScriptArgsPrompt(tc task.TestCase, path, workDir string, fromRoot bool) {
+	c.cancelCmd()
+	prompt := "Args (" + tc.Name + "): "
+	if fromRoot {
+		prompt = "Args (" + tc.Name + " · root): "
+	}
+	c.test.argPrompt = scriptArgPrompt{
+		active:  true,
+		path:    path,
+		workDir: workDir,
+		prompt:  prompt,
+		tc:      tc,
+	}
+	c.inCmd = true
+	prev := ""
+	if c.test.lastArgs != nil {
+		prev = c.test.lastArgs[path]
+	}
+	c.cmd = append(c.cmd[:0], []rune(prev)...)
+}
+
+func (c *Core) applyScriptArgsInput(raw string) {
+	ap := c.test.argPrompt
+	c.test.argPrompt = scriptArgPrompt{}
+	if !ap.active {
+		return
+	}
+	args, err := task.SplitShellArgs(raw)
+	if err != nil {
+		c.fail("args: " + err.Error())
+		return
+	}
+	if c.test.lastArgs == nil {
+		c.test.lastArgs = make(map[string]string)
+	}
+	c.test.lastArgs[ap.path] = strings.TrimSpace(raw)
+	tc := c.shellCaseFor(ap.tc, ap.path, ap.workDir, args)
+	c.runTestCaseForPath(tc, ap.path)
 }
 
 func (c *Core) testContextAction(item paletteItem) {
@@ -292,8 +376,16 @@ func (c *Core) testContextAction(item paletteItem) {
 	switch item.action {
 	case testMenuRun:
 		c.runTestCaseForPath(tc, path)
+	case testMenuRunArgs:
+		c.openScriptArgsPrompt(tc, path, filepath.Dir(path), false)
+	case testMenuRunRoot:
+		c.runTestCaseForPath(c.shellCaseFor(tc, path, c.testRoot(), nil), path)
+	case testMenuRunRootArgs:
+		c.openScriptArgsPrompt(tc, path, c.testRoot(), true)
 	case testMenuCopy:
 		c.copyToClipboard(tc.Shell)
+	case testMenuCopyRoot:
+		c.copyToClipboard(c.shellCaseFor(tc, path, c.testRoot(), nil).Shell)
 	case testMenuStop:
 		c.stopTest()
 	}

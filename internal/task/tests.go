@@ -158,32 +158,104 @@ func parseShellShebang(src []byte) ([]string, bool) {
 	return out, true
 }
 
-func discoverShellScript(path, root string, src []byte) []TestCase {
+// ShellScriptCase builds a runnable TestCase for a shell script at path in
+// workDir (defaulting to filepath.Dir(path)) with optional extra arguments.
+func ShellScriptCase(path, root, workDir string, src []byte, extraArgs []string) (TestCase, bool) {
+	if path == "" {
+		return TestCase{}, false
+	}
 	base := filepath.Base(path)
 	lower := strings.ToLower(base)
 	interp, hasShebang := parseShellShebang(src)
 	if !hasShebang {
 		if !isShellScriptFile(lower) {
-			return nil
+			return TestCase{}, false
 		}
 		interp = []string{shellForExtension(lower)}
 	}
-	workDir := root
-	if workDir == "" {
-		workDir = filepath.Dir(path)
+	dir := workDir
+	if dir == "" {
+		dir = filepath.Dir(path)
 	}
-	rel := relFilePath(workDir, path)
-	cmd := make([]string, 0, len(interp)+1)
+	target := relFilePath(dir, path)
+	cmd := make([]string, 0, len(interp)+1+len(extraArgs))
 	cmd = append(cmd, interp...)
-	cmd = append(cmd, rel)
-	return []TestCase{{
+	cmd = append(cmd, target)
+	cmd = append(cmd, extraArgs...)
+	return TestCase{
 		Name:    base,
 		Line:    0,
 		Kind:    "script",
 		Command: cmd,
-		Dir:     workDir,
-		Shell:   FormatShellCommand(cmd, workDir, root),
-	}}
+		Dir:     dir,
+		Shell:   FormatShellCommand(cmd, dir, root),
+	}, true
+}
+
+func discoverShellScript(path, root string, src []byte) []TestCase {
+	tc, ok := ShellScriptCase(path, root, filepath.Dir(path), src, nil)
+	if !ok {
+		return nil
+	}
+	return []TestCase{tc}
+}
+
+// SplitShellArgs splits a shell-style argument string (supporting single
+// quotes, double quotes, and backslash escapes) into argv elements.
+func SplitShellArgs(s string) ([]string, error) {
+	var args []string
+	var cur strings.Builder
+	inToken := false
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			} else {
+				cur.WriteByte(c)
+			}
+		case quote == '"':
+			if c == '"' {
+				quote = 0
+			} else if c == '\\' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\' || s[i+1] == '$' || s[i+1] == '`') {
+				i++
+				cur.WriteByte(s[i])
+			} else {
+				cur.WriteByte(c)
+			}
+		case c == '\'' || c == '"':
+			quote = c
+			inToken = true
+		case c == '\\' && i+1 < len(s):
+			i++
+			cur.WriteByte(s[i])
+			inToken = true
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			if inToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		default:
+			cur.WriteByte(c)
+			inToken = true
+		}
+	}
+	if quote != 0 {
+		return nil, &shellQuoteError{quote: quote}
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+	return args, nil
+}
+
+type shellQuoteError struct{ quote byte }
+
+func (e *shellQuoteError) Error() string {
+	return "unterminated " + string(e.quote) + " quote"
 }
 
 // FormatShellCommand formats a command for POSIX shells (sh/bash/zsh), quoting

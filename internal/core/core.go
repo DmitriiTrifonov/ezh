@@ -57,6 +57,7 @@ type Core struct {
 	toolStripY             [toolStripCount]int
 	collapsed              []collapsedPanel
 	collapsedHits          []collapsedHit
+	panelHints             []panelHintHit
 	gitStatusStart         int
 	gitStatusEnd           int
 	review                 reviewState
@@ -798,23 +799,32 @@ func (c *Core) diskChanged(d *Doc, km vim.Keymap) {
 	}
 }
 
+func (c *Core) cancelCmd() {
+	c.inCmd = false
+	c.project.input = projectInputNone
+	c.project.target = ""
+	c.test.argPrompt = scriptArgPrompt{}
+}
+
 // cmdKey edits the : command line.
 func (c *Core) cmdKey(k string) {
 	switch k {
 	case "<Esc>", "<C-c>":
-		c.inCmd = false
-		c.project.input = projectInputNone
-		c.project.target = ""
+		c.cancelCmd()
 	case "<CR>":
 		c.inCmd = false
 		if c.project.input != projectInputNone {
 			c.applyProjectInput(string(c.cmd))
 			return
 		}
+		if c.test.argPrompt.active {
+			c.applyScriptArgsInput(string(c.cmd))
+			return
+		}
 		c.exec(string(c.cmd))
 	case "<BS>":
 		if len(c.cmd) == 0 {
-			if c.project.input == projectInputNone {
+			if c.project.input == projectInputNone && !c.test.argPrompt.active {
 				c.inCmd = false
 			}
 		} else {

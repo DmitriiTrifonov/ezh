@@ -860,8 +860,15 @@ func TestShellScriptPlayButtonOverSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	project := t.TempDir()
-	scriptPath := filepath.Join(project, "greet.sh")
-	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho hello-from-shell\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte("module example.com/shplay\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scriptsDir := filepath.Join(project, "scripts")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(scriptsDir, "greet.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho \"dir=$(basename \"$(pwd)\") args=$*\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -931,11 +938,23 @@ func TestShellScriptPlayButtonOverSocket(t *testing.T) {
 		t.Fatalf("could not find ▶ play button on line 1:\n%s", screenText(scr))
 	}
 
-	// Left-click ▶ -> runs the shell script and displays output.
+	// Left-click ▶ -> runs in scripts/ directory by default.
 	scr.InjectMouse(playX, playY, tcell.ButtonPrimary, 0)
 	scr.InjectMouse(playX, playY, tcell.ButtonNone, 0)
-	waitScreen(t, scr, "hello-from-shell")
+	waitScreen(t, scr, "dir=scripts args=")
 	waitScreen(t, scr, "OK greet.sh")
+
+	// Right-click ▶ -> Run from root with arguments…
+	scr.InjectMouse(playX, playY, tcell.ButtonSecondary, 0)
+	scr.InjectMouse(playX, playY, tcell.ButtonNone, 0)
+	waitScreen(t, scr, "from root with arguments")
+	for range 3 {
+		scr.InjectKey(tcell.KeyDown, 0, 0)
+	}
+	scr.InjectKey(tcell.KeyEnter, 0, 0)
+	waitScreen(t, scr, "Args (greet.sh · root): ")
+	injectKeys(scr, `--flag "hi there"<CR>`)
+	waitScreen(t, scr, "dir="+filepath.Base(project)+" args=--flag hi there")
 
 	// Run an ad-hoc shell command via `:shell "..."` and verify output.
 	injectKeys(scr, `:shell "echo adhoc-one && echo adhoc-two"<CR>`)

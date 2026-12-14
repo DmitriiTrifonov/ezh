@@ -76,6 +76,11 @@ type commitFile struct {
 	status   string
 }
 
+type commitHintHit struct {
+	x, y, w int
+	action  int
+}
+
 type commitState struct {
 	active   bool
 	files    []commitFile
@@ -86,6 +91,7 @@ type commitState struct {
 	amend    bool
 	busy     bool
 	err      string
+	hints    []commitHintHit
 }
 
 type gitViewKind uint8

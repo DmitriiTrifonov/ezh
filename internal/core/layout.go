@@ -41,6 +41,7 @@ func (c *Core) renderBase(g *ui.Grid) ui.Cursor {
 	g.Resize(c.w, c.h)
 	g.Fill(0, 0, g.W, g.H, ' ', c.theme.Text)
 	c.collapsedHits = c.collapsedHits[:0]
+	c.panelHints = c.panelHints[:0]
 	if index := c.fullTerminalIndex(); index >= 0 && c.review.kind == reviewNone {
 		return c.renderTerminalPanel(g, &c.terminals[index], 0, 0, c.w, c.h, true)
 	}

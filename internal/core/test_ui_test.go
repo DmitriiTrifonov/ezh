@@ -298,3 +298,96 @@ func TestShellCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestShellScriptContextMenuRootAndArgs(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/demo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	subDir := filepath.Join(root, "scripts")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(subDir, "build.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/usr/bin/env bash\necho $*\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default().Editor
+	cfg.ToolStrip = false
+	c, err := New(cfg, scriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Resize(90, 24)
+
+	col, ok := c.testGutterCol(c.text())
+	if !ok {
+		t.Fatal("testGutterCol = false for nested script")
+	}
+
+	// Default left-click runs from the script's own directory.
+	c.Mouse(Mouse{X: col, Y: 0, Action: Press})
+	c.Mouse(Mouse{X: col, Y: 0, Action: Release})
+	req, ok := c.TakeTestRequest()
+	if !ok || req.Case.Dir != subDir || req.Case.Shell != "cd scripts && bash build.sh" {
+		t.Fatalf("default click req = %+v, %v", req, ok)
+	}
+
+	pickMenu := func(label string) {
+		t.Helper()
+		c.Mouse(Mouse{X: col, Y: 0, Action: Context})
+		if c.palette.kind != paletteTest {
+			t.Fatalf("palette kind = %v, want paletteTest", c.palette.kind)
+		}
+		idx := -1
+		for i, it := range c.palette.items {
+			if it.label == label {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			t.Fatalf("menu item %q not found in %+v", label, c.palette.items)
+		}
+		c.palette.selected = idx
+		keys(c, "<CR>")
+	}
+
+	// Run from project root.
+	pickMenu("▶ Run build.sh from project root")
+	req, ok = c.TakeTestRequest()
+	if !ok || req.Case.Dir != root || req.Case.Shell != "bash scripts/build.sh" {
+		t.Fatalf("run from root req = %+v, %v", req, ok)
+	}
+
+	// Copy command (project root).
+	pickMenu("Copy command (project root)")
+	if got, ok := c.TakeClipboard(); !ok || got != "bash scripts/build.sh" {
+		t.Fatalf("copy root clipboard = (%q, %v)", got, ok)
+	}
+
+	// Run with arguments from script dir.
+	pickMenu("▶ Run build.sh with arguments…")
+	if !c.inCmd || c.cmdPrompt() != "Args (build.sh): " {
+		t.Fatalf("args prompt = (inCmd=%v, prompt=%q)", c.inCmd, c.cmdPrompt())
+	}
+	keys(c, `--env prod "hello world"<CR>`)
+	req, ok = c.TakeTestRequest()
+	if !ok || req.Case.Dir != subDir || req.Case.Shell != "cd scripts && bash build.sh --env prod 'hello world'" {
+		t.Fatalf("run with args req = %+v, %v", req, ok)
+	}
+
+	// Re-opening from root with arguments pre-fills previous args; Ctrl-u replaces them.
+	pickMenu("▶ Run build.sh from root with arguments…")
+	if !c.inCmd || c.cmdPrompt() != "Args (build.sh · root): " {
+		t.Fatalf("root args prompt = (inCmd=%v, prompt=%q)", c.inCmd, c.cmdPrompt())
+	}
+	if got := string(c.cmd); got != `--env prod "hello world"` {
+		t.Fatalf("pre-filled args = %q", got)
+	}
+	keys(c, `<C-u>--dry<CR>`)
+	req, ok = c.TakeTestRequest()
+	if !ok || req.Case.Dir != root || req.Case.Shell != "bash scripts/build.sh --dry" {
+		t.Fatalf("run from root with args req = %+v, %v", req, ok)
+	}
+}

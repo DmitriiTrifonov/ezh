@@ -261,24 +261,24 @@ func TestDiscoverShellScripts(t *testing.T) {
 			rel:       "scripts/build.sh",
 			src:       "echo hello\n",
 			wantName:  "build.sh",
-			wantCmd:   []string{"sh", "scripts/build.sh"},
-			wantShell: "sh scripts/build.sh",
+			wantCmd:   []string{"sh", "build.sh"},
+			wantShell: "cd scripts && sh build.sh",
 		},
 		{
 			name:      "sh with env bash shebang",
 			rel:       "scripts/build.sh",
 			src:       "#!/usr/bin/env bash\nset -euo pipefail\n",
 			wantName:  "build.sh",
-			wantCmd:   []string{"bash", "scripts/build.sh"},
-			wantShell: "bash scripts/build.sh",
+			wantCmd:   []string{"bash", "build.sh"},
+			wantShell: "cd scripts && bash build.sh",
 		},
 		{
 			name:      "sh with env -S flags",
 			rel:       "scripts/build.sh",
 			src:       "#!/usr/bin/env -S bash -eu\necho ok\n",
 			wantName:  "build.sh",
-			wantCmd:   []string{"bash", "-eu", "scripts/build.sh"},
-			wantShell: "bash -eu scripts/build.sh",
+			wantCmd:   []string{"bash", "-eu", "build.sh"},
+			wantShell: "cd scripts && bash -eu build.sh",
 		},
 		{
 			name:      "sh with bin sh flag",
@@ -309,8 +309,8 @@ func TestDiscoverShellScripts(t *testing.T) {
 			rel:       "bin/deploy",
 			src:       "#!/usr/bin/env zsh\necho deploy\n",
 			wantName:  "deploy",
-			wantCmd:   []string{"zsh", "bin/deploy"},
-			wantShell: "zsh bin/deploy",
+			wantCmd:   []string{"zsh", "deploy"},
+			wantShell: "cd bin && zsh deploy",
 		},
 		{
 			name:      "empty sh file",
@@ -325,8 +325,8 @@ func TestDiscoverShellScripts(t *testing.T) {
 			rel:       "my scripts/run me.sh",
 			src:       "#!/bin/bash\necho hi\n",
 			wantName:  "run me.sh",
-			wantCmd:   []string{"bash", "my scripts/run me.sh"},
-			wantShell: "bash 'my scripts/run me.sh'",
+			wantCmd:   []string{"bash", "run me.sh"},
+			wantShell: "cd 'my scripts' && bash 'run me.sh'",
 		},
 	}
 	for _, tc := range cases {
@@ -346,9 +346,44 @@ func TestDiscoverShellScripts(t *testing.T) {
 			if c.Shell != tc.wantShell {
 				t.Errorf("shell = %q, want %q", c.Shell, tc.wantShell)
 			}
-			if c.Dir != root {
-				t.Errorf("dir = %q, want %q", c.Dir, root)
+			if wantDir := filepath.Dir(path); c.Dir != wantDir {
+				t.Errorf("dir = %q, want %q", c.Dir, wantDir)
 			}
 		})
+	}
+
+	// ShellScriptCase with explicit project root and extra args.
+	path := filepath.Join(root, "scripts", "build.sh")
+	got, ok := ShellScriptCase(path, root, root, []byte("#!/usr/bin/env bash\n"), []string{"--env", "prod", "hello world"})
+	if !ok {
+		t.Fatal("ShellScriptCase returned false")
+	}
+	wantCmd := []string{"bash", "scripts/build.sh", "--env", "prod", "hello world"}
+	if !reflect.DeepEqual(got.Command, wantCmd) || got.Dir != root || got.Shell != "bash scripts/build.sh --env prod 'hello world'" {
+		t.Errorf("ShellScriptCase(root, args) = %+v", got)
+	}
+}
+
+func TestSplitShellArgs(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want []string
+	}{
+		{``, nil},
+		{`  --env prod  `, []string{"--env", "prod"}},
+		{`--msg "hello world" 'a b'`, []string{"--msg", "hello world", "a b"}},
+		{`foo\ bar "a\"b"`, []string{"foo bar", `a"b`}},
+		{`"" ''`, []string{"", ""}},
+	} {
+		got, err := SplitShellArgs(tc.in)
+		if err != nil {
+			t.Fatalf("SplitShellArgs(%q) err: %v", tc.in, err)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("SplitShellArgs(%q) = %#v, want %#v", tc.in, got, tc.want)
+		}
+	}
+	if _, err := SplitShellArgs(`"unterminated`); err == nil {
+		t.Fatal("expected error for unterminated quote")
 	}
 }

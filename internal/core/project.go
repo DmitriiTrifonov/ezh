@@ -308,6 +308,9 @@ const (
 )
 
 func (c *Core) cmdPrompt() string {
+	if c.test.argPrompt.active {
+		return c.test.argPrompt.prompt
+	}
 	switch c.project.input {
 	case projectInputNewFile:
 		return "New file: "
@@ -637,9 +640,7 @@ func (c *Core) projectTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 	if m.Action == Press || m.Action == Context {
 		c.FocusTerminal(panel.id)
 		if c.inCmd {
-			c.inCmd = false
-			c.project.input = projectInputNone
-			c.project.target = ""
+			c.cancelCmd()
 		}
 	}
 	switch m.Action {

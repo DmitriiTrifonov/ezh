@@ -414,10 +414,16 @@ func (s *Session) register(cc *clientConn) {
 				resolvedAgent, resolvedPath, changesetResolved = c.TakeChangesetResolved()
 				return
 			}
+			wasScrolled := false
+			if activeID, ok := c.ActiveTerminal(); ok {
+				if vp, ok := c.TerminalViewport(activeID); ok && vp >= 0 {
+					wasScrolled = true
+				}
+			}
 			c.Mouse(core.Mouse{X: in.X, Y: in.Y, Action: action, Ctrl: in.Ctrl})
 			if ev, ok := c.TakeTerminalMouse(); ok {
 				forward = &ev
-			} else if action == core.WheelUp || action == core.WheelDown {
+			} else if action == core.WheelUp || action == core.WheelDown || (action == core.Press && wasScrolled) {
 				terminalID, _ = c.ActiveTerminal()
 			}
 		})

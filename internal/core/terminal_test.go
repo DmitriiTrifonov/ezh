@@ -655,3 +655,159 @@ func TestTerminalMouseResizeDirections(t *testing.T) {
 		})
 	}
 }
+
+func findHint(t *testing.T, c *Core, action panelHintAction) panelHintHit {
+	t.Helper()
+	for _, h := range c.panelHints {
+		if h.action == action {
+			return h
+		}
+	}
+	t.Fatalf("panel hint action %d not rendered: %+v", action, c.panelHints)
+	return panelHintHit{}
+}
+
+func TestPanelStatusHintsClickable(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.Resize(140, 30)
+	frame := markedTerminalFrame('A')
+	frame.HistoryRows = 20
+	c.ShowTerminal("agent-1", "sh", frame)
+	if err := c.SetTerminalDirection("bottom"); err != nil {
+		t.Fatal(err)
+	}
+	var g ui.Grid
+	c.Render(&g)
+
+	// Click "F10 editor" -> returns focus to editor.
+	h := findHint(t, c, panelHintFocusEditor)
+	c.Mouse(Mouse{X: h.x + 1, Y: h.y, Action: Press})
+	if _, active := c.ActiveTerminal(); active {
+		t.Fatal("clicking F10 editor did not return focus to editor")
+	}
+
+	// Refocus -> click "f full" -> fullscreen.
+	c.FocusTerminal("agent-1")
+	c.Render(&g)
+	h = findHint(t, c, panelHintToggleFull)
+	c.Mouse(Mouse{X: h.x + 1, Y: h.y, Action: Press})
+	if !c.terminalFull {
+		t.Fatal("clicking f full did not enter fullscreen")
+	}
+
+	// In fullscreen -> click "Ctrl-q f tile" -> tiled.
+	c.Render(&g)
+	h = findHint(t, c, panelHintToggleFull)
+	c.Mouse(Mouse{X: h.x + 1, Y: h.y, Action: Press})
+	if c.terminalFull {
+		t.Fatal("clicking Ctrl-q f tile did not leave fullscreen")
+	}
+
+	// Scroll back -> click "Shift-PgDn live" -> live screen.
+	c.scrollTerminal("agent-1", -5)
+	if vp, ok := c.TerminalViewport("agent-1"); !ok || vp < 0 {
+		t.Fatalf("expected scrollback viewport, got (%d, %v)", vp, ok)
+	}
+	c.Render(&g)
+	h = findHint(t, c, panelHintLive)
+	c.Mouse(Mouse{X: h.x + 1, Y: h.y, Action: Press})
+	if vp, ok := c.TerminalViewport("agent-1"); !ok || vp != -1 {
+		t.Fatalf("clicking Shift-PgDn live left viewport at (%d, %v), want -1", vp, ok)
+	}
+
+	// Click "Ctrl-q a hide" -> collapses panel.
+	c.Render(&g)
+	h = findHint(t, c, panelHintHide)
+	c.Mouse(Mouse{X: h.x + 1, Y: h.y, Action: Press})
+	if len(c.collapsed) != 1 || c.collapsed[0].id != "agent-1" {
+		t.Fatalf("clicking Ctrl-q a hide collapsed = %+v", c.collapsed)
+	}
+
+	// Reopen and click "x close" -> queues AgentClose.
+	c.ShowTerminal("agent-1", "sh", frame)
+	c.Render(&g)
+	h = findHint(t, c, panelHintClose)
+	c.Mouse(Mouse{X: h.x + 1, Y: h.y, Action: Press})
+	if req, ok := c.TakeAgentRequest(); !ok || req.Action != AgentClose || req.ID != "agent-1" {
+		t.Fatalf("clicking x close queued (%+v, %v), want AgentClose agent-1", req, ok)
+	}
+}
+
+func TestTestPanelHintsClickable(t *testing.T) {
+	c, path := newTestCore(t, "hello.sh", "#!/bin/sh\necho hi\n")
+	c.Resize(120, 30)
+	keys(c, ":test<CR>")
+	req, ok := c.TakeTestRequest()
+	if !ok {
+		t.Fatal("expected initial test request")
+	}
+	c.TestStarted("run-1", path, req.Case)
+
+	// While running (unfocused panel): click "s stop" -> queues TestStop.
+	var g ui.Grid
+	c.Render(&g)
+	h := findHint(t, c, panelHintTestStop)
+	c.Mouse(Mouse{X: h.x + 1, Y: h.y, Action: Press})
+	if stopReq, ok := c.TakeTestRequest(); !ok || stopReq.Action != TestStop {
+		t.Fatalf("clicking s stop queued (%+v, %v), want TestStop", stopReq, ok)
+	}
+
+	// After finishing (unfocused panel): click "c copy" and "r rerun".
+	c.TestFinished("run-1", path, req.Case.Name, 0, 0, "hi\n", "")
+	c.Render(&g)
+	h = findHint(t, c, panelHintTestCopy)
+	c.Mouse(Mouse{X: h.x + 1, Y: h.y, Action: Press})
+	if clip, ok := c.TakeClipboard(); !ok || clip != req.Case.Shell {
+		t.Fatalf("clicking c copy clipboard = (%q, %v), want %q", clip, ok, req.Case.Shell)
+	}
+	h = findHint(t, c, panelHintTestRerun)
+	c.Mouse(Mouse{X: h.x + 1, Y: h.y, Action: Press})
+	if rerunReq, ok := c.TakeTestRequest(); !ok || rerunReq.Action != TestRun {
+		t.Fatalf("clicking r rerun queued (%+v, %v), want TestRun", rerunReq, ok)
+	}
+}
+
+func TestCommitFooterHintsClickable(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.Resize(150, 30)
+	c.git.root = t.TempDir()
+	c.openCommit("feat: clickable")
+	c.git.commit.files = []commitFile{{path: "main.go", included: true, status: "M"}}
+
+	var g ui.Grid
+	c.Render(&g)
+	findCommitHint := func(action int) commitHintHit {
+		t.Helper()
+		for _, h := range c.git.commit.hints {
+			if h.action == action {
+				return h
+			}
+		}
+		t.Fatalf("commit hint %d not rendered: %+v", action, c.git.commit.hints)
+		return commitHintHit{}
+	}
+
+	// Click "Ctrl-a amends" -> toggles amend.
+	h := findCommitHint(commitHintAmend)
+	c.Mouse(Mouse{X: h.x + 1, Y: h.y, Action: Press})
+	if !c.git.commit.amend {
+		t.Fatal("clicking Ctrl-a amends did not toggle amend")
+	}
+
+	// Click "Ctrl-s commits" -> queues GitCommit.
+	c.Render(&g)
+	h = findCommitHint(commitHintCommit)
+	c.Mouse(Mouse{X: h.x + 1, Y: h.y, Action: Press})
+	if req, ok := c.TakeGitRequest(); !ok || req.Kind != GitCommit || !req.Amend {
+		t.Fatalf("clicking Ctrl-s commits queued (%+v, %v), want GitCommit with Amend=true", req, ok)
+	}
+
+	// Reset busy and click "Esc cancels" -> closes commit tile.
+	c.CommitFailed(nil)
+	c.Render(&g)
+	h = findCommitHint(commitHintCancel)
+	c.Mouse(Mouse{X: h.x + 1, Y: h.y, Action: Press})
+	if c.commitOpen() {
+		t.Fatal("clicking Esc cancels did not close commit tile")
+	}
+}

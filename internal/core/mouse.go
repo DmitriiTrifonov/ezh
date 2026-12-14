@@ -144,9 +144,7 @@ func (c *Core) editorMouse(m Mouse) {
 	}
 
 	if m.Action == Press && c.inCmd {
-		c.inCmd = false
-		c.project.input = projectInputNone
-		c.project.target = ""
+		c.cancelCmd()
 	}
 	if m.Action == Press {
 		if index, ok := c.tabCloseAt(m.X-c.editorX(), m.Y); ok {
