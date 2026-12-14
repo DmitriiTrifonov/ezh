@@ -21,26 +21,40 @@ type TestCase struct {
 	Shell   string   // copyable command for a terminal started in project root
 }
 
-// DiscoverTests scans src for runnable tests in path and builds both the
-// direct argv Command and the copyable terminal Shell command.
+// DiscoverTests scans src for runnable tests (and shell scripts) in path and
+// builds both the direct argv Command and the copyable terminal Shell command.
 // root is the project root used to format relative package/file paths; when
 // empty, filepath.Dir(path) is used. Returned cases are sorted by Line with at
 // most one entry per line.
 func DiscoverTests(path, root string, src []byte) []TestCase {
-	if path == "" || len(src) == 0 {
+	if path == "" {
 		return nil
 	}
 	base := filepath.Base(path)
 	lower := strings.ToLower(base)
 	switch {
 	case strings.HasSuffix(lower, "_test.go"):
+		if len(src) == 0 {
+			return nil
+		}
 		return discoverGoTests(path, root, src)
 	case strings.HasSuffix(lower, ".rs"):
+		if len(src) == 0 {
+			return nil
+		}
 		return discoverRustTests(path, root, src)
 	case isPythonTestFile(lower):
+		if len(src) == 0 {
+			return nil
+		}
 		return discoverPythonTests(path, root, src)
 	case isJSTestFile(lower):
+		if len(src) == 0 {
+			return nil
+		}
 		return discoverJSTests(path, root, src)
+	case isShellScriptFile(lower) || bytes.HasPrefix(src, []byte("#!")):
+		return discoverShellScript(path, root, src)
 	default:
 		return nil
 	}
@@ -58,6 +72,118 @@ func isJSTestFile(lowerBase string) bool {
 		}
 	}
 	return false
+}
+
+func isShellScriptFile(lowerBase string) bool {
+	for _, ext := range []string{".sh", ".bash", ".zsh", ".ksh", ".dash", ".ash", ".fish"} {
+		if strings.HasSuffix(lowerBase, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func isKnownShell(name string) bool {
+	switch strings.ToLower(name) {
+	case "sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fish", "csh", "tcsh":
+		return true
+	}
+	return false
+}
+
+func shellForExtension(lowerBase string) string {
+	switch {
+	case strings.HasSuffix(lowerBase, ".bash"):
+		return "bash"
+	case strings.HasSuffix(lowerBase, ".zsh"):
+		return "zsh"
+	case strings.HasSuffix(lowerBase, ".ksh"):
+		return "ksh"
+	case strings.HasSuffix(lowerBase, ".dash"):
+		return "dash"
+	case strings.HasSuffix(lowerBase, ".ash"):
+		return "ash"
+	case strings.HasSuffix(lowerBase, ".fish"):
+		return "fish"
+	default:
+		return "sh"
+	}
+}
+
+// parseShellShebang extracts the shell interpreter and flags from a `#!`
+// header line. It returns ok=false when src does not start with a shell
+// shebang (for example, python3 or node scripts).
+func parseShellShebang(src []byte) ([]string, bool) {
+	if !bytes.HasPrefix(src, []byte("#!")) {
+		return nil, false
+	}
+	first := src
+	if nl := bytes.IndexByte(first, '\n'); nl >= 0 {
+		first = first[:nl]
+	}
+	line := strings.TrimSpace(strings.TrimRight(string(first[2:]), "\r"))
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return nil, false
+	}
+	if filepath.Base(fields[0]) == "env" {
+		i := 1
+		for i < len(fields) && strings.HasPrefix(fields[i], "-") {
+			i++
+		}
+		if i >= len(fields) {
+			return nil, false
+		}
+		prog := fields[i]
+		if !isKnownShell(filepath.Base(prog)) {
+			return nil, false
+		}
+		out := make([]string, 0, len(fields)-i)
+		out = append(out, prog)
+		out = append(out, fields[i+1:]...)
+		return out, true
+	}
+	prog := fields[0]
+	base := filepath.Base(prog)
+	if !isKnownShell(base) {
+		return nil, false
+	}
+	dir := filepath.Dir(prog)
+	if dir == "/bin" || dir == "/usr/bin" {
+		prog = base
+	}
+	out := make([]string, 0, len(fields))
+	out = append(out, prog)
+	out = append(out, fields[1:]...)
+	return out, true
+}
+
+func discoverShellScript(path, root string, src []byte) []TestCase {
+	base := filepath.Base(path)
+	lower := strings.ToLower(base)
+	interp, hasShebang := parseShellShebang(src)
+	if !hasShebang {
+		if !isShellScriptFile(lower) {
+			return nil
+		}
+		interp = []string{shellForExtension(lower)}
+	}
+	workDir := root
+	if workDir == "" {
+		workDir = filepath.Dir(path)
+	}
+	rel := relFilePath(workDir, path)
+	cmd := make([]string, 0, len(interp)+1)
+	cmd = append(cmd, interp...)
+	cmd = append(cmd, rel)
+	return []TestCase{{
+		Name:    base,
+		Line:    0,
+		Kind:    "script",
+		Command: cmd,
+		Dir:     workDir,
+		Shell:   FormatShellCommand(cmd, workDir, root),
+	}}
 }
 
 // FormatShellCommand formats a command for POSIX shells (sh/bash/zsh), quoting

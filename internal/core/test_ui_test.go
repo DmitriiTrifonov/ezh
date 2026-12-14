@@ -207,3 +207,94 @@ func TestTestGutterRenderDoesNotAllocate(t *testing.T) {
 		t.Fatalf("Render with test gutter and Tests tile allocated %.1f times/frame, want 0", allocs)
 	}
 }
+
+func TestShellScriptGutterPlayButton(t *testing.T) {
+	src := "#!/usr/bin/env bash\necho hello\n"
+	c, path := newTestCore(t, "hello.sh", src)
+
+	var g ui.Grid
+	c.Render(&g)
+
+	col, ok := c.testGutterCol(c.text())
+	if !ok {
+		t.Fatal("testGutterCol = false for shell script")
+	}
+	if cell := g.At(col, 0); cell.Ch != '▶' {
+		t.Fatalf("line 0 col %d = %q, want '▶'", col, cell.Ch)
+	}
+	if cell := g.At(col, 1); cell.Ch == '▶' {
+		t.Fatalf("line 1 should not have a play button")
+	}
+
+	// Left-click ▶ on line 1 queues a script run.
+	c.Mouse(Mouse{X: col, Y: 0, Action: Press})
+	c.Mouse(Mouse{X: col, Y: 0, Action: Release})
+	req, ok := c.TakeTestRequest()
+	if !ok || req.Action != TestRun || req.Case.Kind != "script" || req.Case.Name != "hello.sh" {
+		t.Fatalf("TakeTestRequest = %+v, %v; want script hello.sh", req, ok)
+	}
+	if req.Case.Shell != "bash hello.sh" {
+		t.Fatalf("shell = %q, want %q", req.Case.Shell, "bash hello.sh")
+	}
+
+	// Status bar reflects script run completion.
+	c.TestStarted("run-1", path, req.Case)
+	c.TestFinished("run-1", path, "hello.sh", 0, 5*time.Millisecond, "hello\n", "")
+	if !strings.Contains(c.testStatusLine(), "RUN · OK hello.sh") {
+		t.Fatalf("status = %q, want RUN · OK hello.sh", c.testStatusLine())
+	}
+	if mark, st := c.testMark(0); mark != '▶' || st != c.theme.TestPass {
+		t.Fatalf("testMark(0) after pass = (%q, %+v), want pass style", mark, st)
+	}
+
+	// Right-click ▶ opens menu with Run & Copy command.
+	c.Mouse(Mouse{X: col, Y: 0, Action: Context})
+	if c.palette.kind != paletteTest || len(c.palette.items) < 2 {
+		t.Fatalf("palette = (kind=%v, items=%+v)", c.palette.kind, c.palette.items)
+	}
+	if c.palette.items[0].label != "▶ Run hello.sh" {
+		t.Fatalf("menu item 0 = %q, want %q", c.palette.items[0].label, "▶ Run hello.sh")
+	}
+}
+
+func TestShellCommand(t *testing.T) {
+	c, _ := newTestCore(t, "main.go", "package main\n")
+
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{`:shell "echo hi && pwd"`, `echo hi && pwd`},
+		{`:shell 'echo "hello world"'`, `echo "hello world"`},
+		{`:shell "echo \"hi\""`, `echo "hi"`},
+		{`:shell "a" && "b"`, `"a" && "b"`},
+		{`:shell echo "a b"`, `echo "a b"`},
+		{`:sh ls -la`, `ls -la`},
+	} {
+		keys(c, tc.input+"<CR>")
+		req, ok := c.TakeTestRequest()
+		if !ok || req.Action != TestRun || req.Case.Kind != "script" {
+			t.Fatalf("%s: TakeTestRequest = (%+v, %v), want TestRun script", tc.input, req, ok)
+		}
+		if len(req.Case.Command) != 3 || req.Case.Command[0] != "sh" || req.Case.Command[1] != "-c" || req.Case.Command[2] != tc.want {
+			t.Fatalf("%s: Command = %q, want [sh -c %q]", tc.input, req.Case.Command, tc.want)
+		}
+		if req.Case.Shell != tc.want {
+			t.Fatalf("%s: Shell = %q, want %q", tc.input, req.Case.Shell, tc.want)
+		}
+		if req.Path != "" {
+			t.Fatalf("%s: Path = %q, want empty (must not auto-save unrelated file)", tc.input, req.Path)
+		}
+	}
+
+	// Empty :shell or :shell "" shows usage without queueing a run.
+	for _, empty := range []string{":shell<CR>", `:shell ""<CR>`} {
+		keys(c, empty)
+		if req, ok := c.TakeTestRequest(); ok {
+			t.Fatalf("%s unexpectedly queued %+v", empty, req)
+		}
+		if msg, isErr := c.Message(); !isErr || !strings.Contains(msg, "usage: :shell") {
+			t.Fatalf("%s message = (%q, %v), want usage error", empty, msg, isErr)
+		}
+	}
+}

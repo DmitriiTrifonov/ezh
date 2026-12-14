@@ -1016,6 +1016,8 @@ func (c *Core) exec(line string) {
 		c.taskCommand(arg)
 	case "test":
 		c.testCommand(arg)
+	case "shell", "sh":
+		c.shellCommand(arg)
 	case "review", "changeset":
 		if err := c.openChangesetList(arg); err != nil {
 			c.fail(err.Error())

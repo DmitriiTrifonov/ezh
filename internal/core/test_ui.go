@@ -277,7 +277,11 @@ func (c *Core) openTestContext(tc task.TestCase, path string, x, y int) {
 		paletteItem{label: copyLabel, action: testMenuCopy},
 	)
 	if c.test.running {
-		c.palette.all = append(c.palette.all, paletteItem{label: "Stop running test", action: testMenuStop})
+		stopLabel := "Stop running test"
+		if c.test.current.Kind == "script" {
+			stopLabel = "Stop running script"
+		}
+		c.palette.all = append(c.palette.all, paletteItem{label: stopLabel, action: testMenuStop})
 	}
 	c.palette.items = append(c.palette.items, c.palette.all...)
 }
@@ -326,7 +330,11 @@ func (c *Core) runTestCaseForPath(tc task.TestCase, path string) {
 	c.test.hasCurrent = true
 	c.test.followBottom = true
 	c.test.results[testKey{path: path, name: tc.Name}] = testRunning
-	c.test.statusText = " TESTS · running " + tc.Name + " "
+	prefix := " TESTS · "
+	if tc.Kind == "script" {
+		prefix = " RUN · "
+	}
+	c.test.statusText = prefix + "running " + tc.Name + " "
 	c.test.lines = []testOutputLine{
 		{text: "$ " + tc.Shell, kind: testLineHeader},
 		{text: "running…", kind: testLineDim},
@@ -358,7 +366,11 @@ func (c *Core) TestStarted(runID, path string, tc task.TestCase) {
 		c.test.results = make(map[testKey]testStatus)
 	}
 	c.test.results[testKey{path: path, name: tc.Name}] = testRunning
-	c.test.statusText = " TESTS · running " + tc.Name + " "
+	prefix := " TESTS · "
+	if tc.Kind == "script" {
+		prefix = " RUN · "
+	}
+	c.test.statusText = prefix + "running " + tc.Name + " "
 	c.ensureTestPanel()
 }
 
@@ -389,15 +401,29 @@ func (c *Core) TestFinished(runID, path, name string, exitCode int, dur time.Dur
 	c.test.exitCode = exitCode
 	c.test.duration = dur
 	durStr := formatTestDuration(dur)
+	isScript := c.test.hasCurrent && c.test.current.Kind == "script" && c.test.currentPath == path && c.test.current.Name == name
 	if status == testPassed {
-		c.test.statusText = fmt.Sprintf(" TESTS · PASS %s (%s) ", name, durStr)
-		c.info(fmt.Sprintf("PASS %s (%s)", name, durStr))
+		if isScript {
+			c.test.statusText = fmt.Sprintf(" RUN · OK %s (%s) ", name, durStr)
+			c.info(fmt.Sprintf("OK %s (%s)", name, durStr))
+		} else {
+			c.test.statusText = fmt.Sprintf(" TESTS · PASS %s (%s) ", name, durStr)
+			c.info(fmt.Sprintf("PASS %s (%s)", name, durStr))
+		}
 	} else {
 		if exitCode >= 0 {
-			c.test.statusText = fmt.Sprintf(" TESTS · FAIL %s (exit %d, %s) ", name, exitCode, durStr)
+			if isScript {
+				c.test.statusText = fmt.Sprintf(" RUN · FAIL %s (exit %d, %s) ", name, exitCode, durStr)
+			} else {
+				c.test.statusText = fmt.Sprintf(" TESTS · FAIL %s (exit %d, %s) ", name, exitCode, durStr)
+			}
 			c.fail(fmt.Sprintf("FAIL %s (exit %d, %s)", name, exitCode, durStr))
 		} else {
-			c.test.statusText = fmt.Sprintf(" TESTS · STOPPED %s ", name)
+			if isScript {
+				c.test.statusText = fmt.Sprintf(" RUN · STOPPED %s ", name)
+			} else {
+				c.test.statusText = fmt.Sprintf(" TESTS · STOPPED %s ", name)
+			}
 			c.info(fmt.Sprintf("stopped %s", name))
 		}
 	}
@@ -600,6 +626,65 @@ func (c *Core) testCommand(arg string) {
 	default:
 		c.fail("usage: " + testUsage)
 	}
+}
+
+// shellCommand executes an arbitrary POSIX shell command (e.g. `:shell "ls -la"`
+// or `:shell echo hi`) in the project root and streams its output into the
+// bottom runner tile.
+func (c *Core) shellCommand(arg string) {
+	cmd := unwrapShellCommand(arg)
+	if cmd == "" {
+		c.fail("usage: :shell <command>")
+		return
+	}
+	name := cmd
+	if runes := []rune(name); len(runes) > 40 {
+		name = string(runes[:39]) + "…"
+	}
+	tc := task.TestCase{
+		Name:    name,
+		Kind:    "script",
+		Command: []string{"sh", "-c", cmd},
+		Dir:     c.testRoot(),
+		Shell:   cmd,
+	}
+	c.runTestCaseForPath(tc, "")
+}
+
+// unwrapShellCommand strips a single pair of outer matching quotes when the
+// whole argument is wrapped (such as `:shell "echo hi && pwd"`), while leaving
+// unquoted commands or commands with multiple quoted segments intact.
+func unwrapShellCommand(arg string) string {
+	s := strings.TrimSpace(arg)
+	if len(s) < 2 {
+		return s
+	}
+	q := s[0]
+	if (q != '"' && q != '\'') || s[len(s)-1] != q {
+		return s
+	}
+	if q == '\'' {
+		if strings.IndexByte(s[1:len(s)-1], '\'') >= 0 {
+			return s
+		}
+		return s[1 : len(s)-1]
+	}
+	var b strings.Builder
+	for i := 1; i < len(s)-1; i++ {
+		if s[i] == '\\' && i+1 < len(s)-1 {
+			next := s[i+1]
+			if next == '"' || next == '\\' {
+				b.WriteByte(next)
+				i++
+				continue
+			}
+		}
+		if s[i] == '"' {
+			return s
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 func (c *Core) openTestList() {

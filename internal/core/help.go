@@ -42,7 +42,8 @@ var quickHelp = []paletteItem{
 	{label: "F5 / F9 / F10 / F11", detail: "debug / breakpoint / step over / step into"},
 	{label: "Shift-F5 / Shift-F11", detail: "stop debugging / step out"},
 	{label: "Space b / :debug", detail: "debug panel / debugger commands"},
-	{label: ":test / gutter ▶", detail: "run test (right-click ▶ copies terminal command)"},
+	{label: ":test / gutter ▶", detail: "run test or shell script (right-click ▶ copies command)"},
+	{label: ":shell <cmd>", detail: "run shell command in output panel"},
 	{label: "Space i / :agent", detail: "agent panels / run an agent"},
 	{label: "Ctrl-q d / :detach", detail: "detach the client; session keeps running"},
 	{label: ":plugins", detail: "list loaded plugin commands"},
@@ -186,9 +187,9 @@ selection-based core; the select keymap uses the same motions and operators.
 
 ## Testing
 -------
-Runnable tests in Go, Rust, Python and JS/TS show a ▶ play button in the gutter.
-Left-click ▶ to run the test in the Tests tool window; right-click ▶ to open a
-menu to run it or copy the command for your terminal.
+Runnable tests in Go, Rust, Python and JS/TS — and shell scripts on line 1 —
+show a ▶ play button in the gutter. Left-click ▶ to run in the Tests tool window;
+right-click ▶ to open a menu to run it or copy the command for your terminal.
 
   :test [run]           run the test at the cursor
   :test copy            copy the terminal command for the test at the cursor
@@ -196,6 +197,7 @@ menu to run it or copy the command for your terminal.
   :test list            pick a test in the current file
   :test stop            stop the running test
   :tile test [side]     open or dock the Tests panel
+  :shell <command>      run a shell command in the project root (quotes optional)
 
 ## Project and tabs
 ------------------

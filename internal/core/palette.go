@@ -120,6 +120,7 @@ var editorActions = []paletteItem{
 	{label: "Test: List Tests in File", command: "test list", detail: ":test list"},
 	{label: "Test: Show Output Panel", command: "test panel", detail: ":tile test"},
 	{label: "Test: Stop Running Test", command: "test stop", detail: ":test stop"},
+	{label: "Run Shell Command", command: "shell ", detail: ":shell <cmd>"},
 	{label: "Run Agent", command: "agent run", detail: "agents.default"},
 	{label: "List Agents", command: "agent list", detail: "Space i"},
 	{label: "List Plugin Commands", command: "plugins", detail: ":plugins"},
@@ -392,8 +393,8 @@ func (c *Core) paletteActivate() {
 		}
 		return
 	}
-	if strings.TrimSpace(item.command) == "rename" {
-		c.inCmd, c.cmd = true, append(c.cmd[:0], []rune("rename ")...)
+	if strings.HasSuffix(item.command, " ") {
+		c.inCmd, c.cmd = true, append(c.cmd[:0], []rune(item.command)...)
 		return
 	}
 	c.exec(item.command)

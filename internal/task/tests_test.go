@@ -238,4 +238,117 @@ func TestNonTestFileReturnsNil(t *testing.T) {
 	if got := DiscoverTests(filepath.Join(root, "main.go"), root, []byte("package main\nfunc TestFake() {}\n")); len(got) != 0 {
 		t.Fatalf("non-test go file returned %+v", got)
 	}
+	if got := DiscoverTests(filepath.Join(root, "tool.py"), root, []byte("#!/usr/bin/env python3\nprint('hi')\n")); len(got) != 0 {
+		t.Fatalf("python shebang file returned %+v", got)
+	}
+	if got := DiscoverTests(filepath.Join(root, "tool"), root, []byte("#!/usr/bin/env node\nconsole.log(1)\n")); len(got) != 0 {
+		t.Fatalf("node shebang file returned %+v", got)
+	}
+}
+
+func TestDiscoverShellScripts(t *testing.T) {
+	root := t.TempDir()
+	cases := []struct {
+		name      string
+		rel       string
+		src       string
+		wantName  string
+		wantCmd   []string
+		wantShell string
+	}{
+		{
+			name:      "sh without shebang",
+			rel:       "scripts/build.sh",
+			src:       "echo hello\n",
+			wantName:  "build.sh",
+			wantCmd:   []string{"sh", "scripts/build.sh"},
+			wantShell: "sh scripts/build.sh",
+		},
+		{
+			name:      "sh with env bash shebang",
+			rel:       "scripts/build.sh",
+			src:       "#!/usr/bin/env bash\nset -euo pipefail\n",
+			wantName:  "build.sh",
+			wantCmd:   []string{"bash", "scripts/build.sh"},
+			wantShell: "bash scripts/build.sh",
+		},
+		{
+			name:      "sh with env -S flags",
+			rel:       "scripts/build.sh",
+			src:       "#!/usr/bin/env -S bash -eu\necho ok\n",
+			wantName:  "build.sh",
+			wantCmd:   []string{"bash", "-eu", "scripts/build.sh"},
+			wantShell: "bash -eu scripts/build.sh",
+		},
+		{
+			name:      "sh with bin sh flag",
+			rel:       "run.sh",
+			src:       "#!/bin/sh -e\necho ok\n",
+			wantName:  "run.sh",
+			wantCmd:   []string{"sh", "-e", "run.sh"},
+			wantShell: "sh -e run.sh",
+		},
+		{
+			name:      "custom shell path preserved",
+			rel:       "run.sh",
+			src:       "#!/opt/homebrew/bin/bash -e\necho ok\n",
+			wantName:  "run.sh",
+			wantCmd:   []string{"/opt/homebrew/bin/bash", "-e", "run.sh"},
+			wantShell: "/opt/homebrew/bin/bash -e run.sh",
+		},
+		{
+			name:      "zsh extension without shebang",
+			rel:       "setup.zsh",
+			src:       "echo zsh\n",
+			wantName:  "setup.zsh",
+			wantCmd:   []string{"zsh", "setup.zsh"},
+			wantShell: "zsh setup.zsh",
+		},
+		{
+			name:      "extensionless file with shell shebang",
+			rel:       "bin/deploy",
+			src:       "#!/usr/bin/env zsh\necho deploy\n",
+			wantName:  "deploy",
+			wantCmd:   []string{"zsh", "bin/deploy"},
+			wantShell: "zsh bin/deploy",
+		},
+		{
+			name:      "empty sh file",
+			rel:       "empty.sh",
+			src:       "",
+			wantName:  "empty.sh",
+			wantCmd:   []string{"sh", "empty.sh"},
+			wantShell: "sh empty.sh",
+		},
+		{
+			name:      "spaces in path are quoted",
+			rel:       "my scripts/run me.sh",
+			src:       "#!/bin/bash\necho hi\n",
+			wantName:  "run me.sh",
+			wantCmd:   []string{"bash", "my scripts/run me.sh"},
+			wantShell: "bash 'my scripts/run me.sh'",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(root, filepath.FromSlash(tc.rel))
+			got := DiscoverTests(path, root, []byte(tc.src))
+			if len(got) != 1 {
+				t.Fatalf("got %d cases (%+v), want 1", len(got), got)
+			}
+			c := got[0]
+			if c.Name != tc.wantName || c.Line != 0 || c.Kind != "script" {
+				t.Errorf("got (%q, line %d, kind %q), want (%q, 0, script)", c.Name, c.Line, c.Kind, tc.wantName)
+			}
+			if !reflect.DeepEqual(c.Command, tc.wantCmd) {
+				t.Errorf("cmd = %v, want %v", c.Command, tc.wantCmd)
+			}
+			if c.Shell != tc.wantShell {
+				t.Errorf("shell = %q, want %q", c.Shell, tc.wantShell)
+			}
+			if c.Dir != root {
+				t.Errorf("dir = %q, want %q", c.Dir, root)
+			}
+		})
+	}
 }

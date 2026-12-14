@@ -7,6 +7,7 @@ The command line accepts one initial file; open more inside the session:
 :vsplit [file]       :only          :wincmd h|l|w|c
 :project             :search        :actions
 :test [run|copy|rerun|stop|list|panel]
+:shell <command>     # run a shell command in the project root (quotes optional)
 :set number          :set nonumber
 :set wrap            :set nowrap
 :help [topic]        # full manual; F1 / Space ? open a quick reference

@@ -852,3 +852,93 @@ func TestPasteInGitBranchTileOverSocket(t *testing.T) {
 		t.Fatalf("current branch = %q, want %q", got, "feat/pasted-branch")
 	}
 }
+
+func TestShellScriptPlayButtonOverSocket(t *testing.T) {
+	t.Setenv(config.EnvHome, t.TempDir())
+	paths, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	scriptPath := filepath.Join(project, "greet.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\necho hello-from-shell\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	edCfg := config.Default().Editor
+	edCfg.ToolStrip = false
+	sess, err := server.New(server.Options{
+		Paths:  paths,
+		Name:   "shplay",
+		Path:   scriptPath,
+		Dir:    project,
+		Editor: edCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneSession := make(chan struct{})
+	go func() { _ = sess.Serve(context.Background()); close(doneSession) }()
+	defer func() {
+		sess.Stop()
+		select {
+		case <-doneSession:
+		case <-time.After(5 * time.Second):
+			t.Error("session did not stop")
+		}
+	}()
+
+	nc, err := server.WaitDial(paths, "shplay", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scr := tcell.NewSimulationScreen("UTF-8")
+	done := make(chan struct{})
+	attached := make(chan error, 1)
+	go func() { attached <- attach(scr, nc, Options{Mouse: true, Done: done}) }()
+	defer func() {
+		close(done)
+		select {
+		case <-attached:
+		case <-time.After(3 * time.Second):
+		}
+	}()
+
+	waitScreen(t, scr, "#!/bin/sh")
+	waitScreen(t, scr, "▶")
+
+	// Find ▶ on the first script line.
+	cells, w, h := scr.GetContents()
+	playX, playY := -1, -1
+	for y := 0; y < h; y++ {
+		var row strings.Builder
+		for x := 0; x < w; x++ {
+			if len(cells[y*w+x].Runes) > 0 {
+				row.WriteRune(cells[y*w+x].Runes[0])
+			}
+		}
+		if strings.Contains(row.String(), "#!/bin/sh") {
+			for x := 0; x < w; x++ {
+				if len(cells[y*w+x].Runes) > 0 && cells[y*w+x].Runes[0] == '▶' {
+					playX, playY = x, y
+					break
+				}
+			}
+			break
+		}
+	}
+	if playX < 0 {
+		t.Fatalf("could not find ▶ play button on line 1:\n%s", screenText(scr))
+	}
+
+	// Left-click ▶ -> runs the shell script and displays output.
+	scr.InjectMouse(playX, playY, tcell.ButtonPrimary, 0)
+	scr.InjectMouse(playX, playY, tcell.ButtonNone, 0)
+	waitScreen(t, scr, "hello-from-shell")
+	waitScreen(t, scr, "OK greet.sh")
+
+	// Run an ad-hoc shell command via `:shell "..."` and verify output.
+	injectKeys(scr, `:shell "echo adhoc-one && echo adhoc-two"<CR>`)
+	waitScreen(t, scr, "adhoc-one")
+	waitScreen(t, scr, "adhoc-two")
+}
