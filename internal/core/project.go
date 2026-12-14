@@ -94,6 +94,40 @@ func (c *Core) toggleProject() {
 	c.showProjectPanel()
 }
 
+// revealInProject opens and focuses the project tile, expands ancestor
+// directories of the current file, and selects it in the tree.
+func (c *Core) revealInProject() {
+	if c.doc == nil || c.doc.Path == "" {
+		c.fail("project: buffer has no file")
+		return
+	}
+	if c.project.root == "" {
+		c.initProject()
+	}
+	target := filepath.Clean(c.doc.Path)
+	if abs, err := filepath.Abs(target); err == nil {
+		target = abs
+	}
+	if !c.projectLocalPath(target) {
+		if resolvedRoot, err := filepath.EvalSymlinks(c.project.root); err == nil {
+			if resolvedTarget, err := filepath.EvalSymlinks(target); err == nil {
+				if rel, err := filepath.Rel(resolvedRoot, resolvedTarget); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					target = filepath.Join(c.project.root, rel)
+				}
+			}
+		}
+	}
+	if !c.projectLocalPath(target) || target == c.project.root {
+		c.fail("project: file is outside the project")
+		return
+	}
+	c.expandProjectAncestors(filepath.Dir(target))
+	c.showProjectPanel()
+	if !c.projectSelectPath(target) {
+		c.fail("project: file not found in tree")
+	}
+}
+
 // showProjectPanel opens the project tree as a tile.
 func (c *Core) showProjectPanel() {
 	if c.project.root == "" {
@@ -296,20 +330,18 @@ func (c *Core) projectRelPath(path string) string {
 	return filepath.ToSlash(rel)
 }
 
-func (c *Core) projectSelectPath(path string) {
+func (c *Core) projectSelectPath(path string) bool {
 	for i, entry := range c.project.entries {
 		if entry.path == path {
 			c.project.selected = i
 			rows := c.projectRows()
-			if c.project.selected < c.project.top {
-				c.project.top = c.project.selected
+			if c.project.selected < c.project.top || c.project.selected >= c.project.top+rows {
+				c.project.top = min(max(c.project.selected-rows/2, 0), max(len(c.project.entries)-rows, 0))
 			}
-			if c.project.selected >= c.project.top+rows {
-				c.project.top = c.project.selected - rows + 1
-			}
-			return
+			return true
 		}
 	}
+	return false
 }
 
 func (c *Core) expandProjectAncestors(dir string) {

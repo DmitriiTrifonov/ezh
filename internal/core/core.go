@@ -939,7 +939,14 @@ func (c *Core) exec(line string) {
 	case "lsp":
 		c.lspCommand(arg)
 	case "project", "tree":
-		c.toggleProject()
+		switch arg {
+		case "":
+			c.toggleProject()
+		case "reveal", "select", "find":
+			c.revealInProject()
+		default:
+			c.fail("usage: :project [reveal]")
+		}
 	case "set":
 		switch arg {
 		case "number", "nu":

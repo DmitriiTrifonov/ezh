@@ -70,6 +70,7 @@ var editorActions = []paletteItem{
 	{label: "Quick Reference", command: "shortcuts", detail: "F1 · Space ?"},
 	{label: "Save File", command: "write", detail: "Ctrl-s"},
 	{label: "Toggle Project", command: "project", detail: "Space e"},
+	{label: "Reveal in Project", command: "project reveal", detail: ":project reveal"},
 	{label: "Split Editor Right", command: "vsplit", detail: ":vsplit [file]"},
 	{label: "Next Tab", command: "tabnext", detail: "gt · :tabnext"},
 	{label: "Previous Tab", command: "tabprev", detail: "gT · :tabprev"},
@@ -166,7 +167,7 @@ func (c *Core) openActions() {
 
 func (c *Core) openContext(x, y int) {
 	c.palette = paletteState{kind: paletteContext, x: x, y: y, width: 30}
-	commands := []string{"write", "vsplit", "tabclose", "search", "actions", "project", "definition", "references", "codeaction", "rename ", "format", "problems", "git status", "git diff", "git log", "git commit", "git merge"}
+	commands := []string{"write", "vsplit", "tabclose", "search", "actions", "project", "project reveal", "definition", "references", "codeaction", "rename ", "format", "problems", "git status", "git diff", "git log", "git commit", "git merge"}
 	for _, command := range commands {
 		for _, action := range editorActions {
 			if action.command == command {

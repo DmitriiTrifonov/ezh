@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/git"
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
 )
@@ -314,5 +315,74 @@ func TestProjectContextMenuCopyRelativePathAndRootMenu(t *testing.T) {
 	c.TerminalKey("<CR>")
 	if _, err := os.Stat(filepath.Join(root, "root_new.txt")); err != nil {
 		t.Fatalf("root_new.txt not created: %v", err)
+	}
+}
+
+func TestRevealInProjectFromEditorContextMenu(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/test\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deepDir := filepath.Join(root, "pkg", "deep")
+	if err := os.MkdirAll(deepDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	deepFile := filepath.Join(deepDir, "leaf.go")
+	if err := os.WriteFile(deepFile, []byte("package deep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(config.Default().Editor, deepFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Resize(90, 24)
+
+	if c.projectOpen() {
+		t.Fatal("expected project tile to start closed")
+	}
+
+	// Right-click in the editor area to open the context menu.
+	ox, oy, _, _ := c.editorArea()
+	c.Mouse(Mouse{X: ox + 4, Y: oy + 1, Action: Context})
+	if c.palette.kind != paletteContext {
+		t.Fatalf("palette kind = %v, want paletteContext", c.palette.kind)
+	}
+	index := -1
+	for i, item := range c.palette.items {
+		if item.label == "Reveal in Project" {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		t.Fatalf("Reveal in Project missing from editor context menu: %+v", c.palette.items)
+	}
+
+	// Click "Reveal in Project" in the context menu.
+	px, py, _, _ := c.paletteRect()
+	c.Mouse(Mouse{X: px + 2, Y: py + 2 + index, Action: Press})
+
+	if !c.projectOpen() || !c.projectFocused() {
+		t.Fatalf("project tile not opened/focused: open=%v focused=%v", c.projectOpen(), c.projectFocused())
+	}
+	if c.project.selected < 0 || c.project.selected >= len(c.project.entries) {
+		t.Fatalf("invalid project selection %d of %d", c.project.selected, len(c.project.entries))
+	}
+	if got := c.project.entries[c.project.selected].path; got != deepFile {
+		t.Fatalf("selected path = %q, want %q", got, deepFile)
+	}
+
+	// Revealing a file outside the project root reports a clear error.
+	outside := filepath.Join(t.TempDir(), "other.go")
+	if err := os.WriteFile(outside, []byte("package other\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Open(outside); err != nil {
+		t.Fatal(err)
+	}
+	c.FocusEditor()
+	keys(c, ":project reveal<CR>")
+	if msg, isErr := c.Message(); !isErr || !strings.Contains(msg, "outside the project") {
+		t.Fatalf("outside reveal message = (%q, %v), want outside-project error", msg, isErr)
 	}
 }
