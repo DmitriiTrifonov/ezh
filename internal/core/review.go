@@ -1,6 +1,8 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
@@ -92,6 +94,11 @@ func (c *Core) AcceptReview(version uint64, newText string) (int64, error) {
 	if current != version {
 		return 0, &reviewStaleError{}
 	}
+	if c.doc != nil && c.doc.Path != "" {
+		if err := os.MkdirAll(filepath.Dir(c.doc.Path), 0o755); err != nil {
+			return 0, err
+		}
+	}
 	if _, err := c.EditAt(version, 0, c.doc.buf.Len(), newText, AuthorAgent); err != nil {
 		return 0, err
 	}
@@ -101,6 +108,20 @@ func (c *Core) AcceptReview(version uint64, newText string) (int64, error) {
 	}
 	c.CloseReview()
 	return n, nil
+}
+
+// CloseTabByPath force-closes the tab for path when other tabs remain open.
+func (c *Core) CloseTabByPath(path string) {
+	if len(c.tabs) <= 1 || path == "" {
+		return
+	}
+	clean := filepath.Clean(path)
+	for i, t := range c.tabs {
+		if t.doc != nil && t.doc.Path != "" && filepath.Clean(t.doc.Path) == clean {
+			c.closeTabIndex(i, true)
+			return
+		}
+	}
 }
 
 type reviewStaleError struct{}

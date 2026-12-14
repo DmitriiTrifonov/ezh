@@ -1,7 +1,10 @@
 package core
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -15,6 +18,7 @@ type agentChange struct {
 	baseline    string
 	baseVersion uint64
 	version     uint64
+	created     bool // newly created file; declining all removes it from disk
 }
 
 type changesetState struct {
@@ -61,10 +65,22 @@ func (c *Core) NoteAgentEdit(agentName, path, baseline string, baseVersion, vers
 	if ch := files[path]; ch != nil {
 		ch.version = version
 		c.bumpChangeset()
+		if c.review.kind == reviewChangeset && c.review.agent == agentName && c.review.path == path {
+			c.review.version = version
+			_ = c.rebuildChangesetReview(c.currentText())
+		}
 		return
 	}
 	files[path] = &agentChange{agent: agentName, path: path, baseline: baseline, baseVersion: baseVersion, version: version}
 	c.bumpChangeset()
+}
+
+// MarkAgentCreated marks a pending changeset entry as a newly created file so
+// declining all hunks removes it from disk instead of leaving an empty file.
+func (c *Core) MarkAgentCreated(agentName, path string) {
+	if ch := c.changeset.files[agentName][path]; ch != nil {
+		ch.created = true
+	}
 }
 
 // ChangesetAgent returns the first agent with pending changes.
@@ -419,7 +435,10 @@ func (c *Core) acceptChangesetHunk() {
 	}
 	h := c.review.hunks[c.review.selected]
 	baseLines, trailing := splitTextLines(c.review.base)
-	curLines, _ := splitTextLines(c.currentText())
+	curLines, curTrailing := splitTextLines(c.currentText())
+	if len(baseLines) == 0 {
+		trailing = curTrailing
+	}
 	if h.oldStart > len(baseLines) || h.newStart > len(curLines) || h.oldEnd > len(baseLines) || h.newEnd > len(curLines) {
 		c.review.status = " ERROR the changes moved; close the review and open it again"
 		return
@@ -492,7 +511,23 @@ func (c *Core) revertAllHunks() {
 }
 
 func (c *Core) declineAllHunks() {
-	path := c.review.path
+	agentName, path := c.review.agent, c.review.path
+	if ch := c.changeset.files[agentName][path]; ch != nil && ch.created {
+		delete(c.changeset.files[agentName], path)
+		if len(c.changeset.files[agentName]) == 0 {
+			delete(c.changeset.files, agentName)
+		}
+		c.bumpChangeset()
+		c.changesetResolvedAgent, c.changesetResolvedPath = agentName, path
+		c.review = reviewState{}
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			c.fail("remove declined file: " + err.Error())
+			return
+		}
+		c.CloseTabByPath(path)
+		c.requestGitRefresh()
+		return
+	}
 	c.revertAllHunks()
 	if c.review.kind == reviewNone {
 		if _, _, err := c.SaveBufferPath(path); err != nil {

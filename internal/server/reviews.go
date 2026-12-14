@@ -2,7 +2,8 @@ package server
 
 import (
 	"errors"
-	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 
 	"github.com/DmitriiTrifonov/ezh/internal/agent"
@@ -11,9 +12,10 @@ import (
 )
 
 type reviewProposal struct {
-	request agent.DiffRequest
-	version uint64
-	result  chan string
+	request      agent.DiffRequest
+	version      uint64
+	openedNewTab string // non-empty when OpenReview opened a non-existent file's tab
+	result       chan string
 }
 
 func (s *Session) OpenReview(req agent.DiffRequest) (<-chan string, error) {
@@ -23,25 +25,47 @@ func (s *Session) OpenReview(req agent.DiffRequest) (<-chan string, error) {
 	s.reviewsMu.Lock()
 	defer s.reviewsMu.Unlock()
 	s.closeAllReviews()
+
+	target := req.NewFilePath
+	if !filepath.IsAbs(target) && s.dir != "" {
+		target = filepath.Join(s.dir, target)
+	}
+	target = filepath.Clean(target)
+	_, statErr := os.Stat(target)
+	notOnDisk := errors.Is(statErr, fs.ErrNotExist)
+
 	var oldText string
 	var version uint64
-	var matched bool
+	var openedNewTab string
+	var openErr error
 	if !s.run(func(c *core.Core) {
 		b := c.BufferInfo()
-		matched = filepath.Clean(req.OldFilePath) == filepath.Clean(b.Path) || filepath.Clean(req.NewFilePath) == filepath.Clean(b.Path)
-		if matched {
-			oldText, version = c.BufferText()
+		if filepath.Clean(b.Path) != target && filepath.Clean(b.Path) != filepath.Clean(req.OldFilePath) {
+			_, _, alreadyOpenErr := c.BufferTextPath(target)
+			if err := c.Open(target); err != nil {
+				openErr = err
+				return
+			}
+			if alreadyOpenErr != nil && notOnDisk {
+				openedNewTab = target
+			}
 		}
+		oldText, version = c.BufferText()
 	}) {
 		return nil, errors.New("session is stopping")
 	}
-	if !matched {
-		return nil, fmt.Errorf("document is not open: %s", req.NewFilePath)
+	if openErr != nil {
+		return nil, openErr
 	}
-	proposal := &reviewProposal{request: req, version: version, result: make(chan string, 1)}
+	proposal := &reviewProposal{
+		request:      req,
+		version:      version,
+		openedNewTab: openedNewTab,
+		result:       make(chan string, 1),
+	}
 	s.reviews[req.TabName] = proposal
 	if !s.run(func(c *core.Core) {
-		c.ShowReview(req.TabName, filepath.Base(req.NewFilePath), oldText, req.NewFileContent)
+		c.ShowReview(req.TabName, filepath.Base(target), oldText, req.NewFileContent)
 	}) {
 		delete(s.reviews, req.TabName)
 		return nil, errors.New("session is stopping")
@@ -81,6 +105,9 @@ func (s *Session) finishReview(id string, decision core.ReviewDecision) {
 		if active, ok := c.ActiveReview(); ok && active == id {
 			c.CloseReview()
 		}
+		if p.openedNewTab != "" {
+			c.CloseTabByPath(p.openedNewTab)
+		}
 	}) {
 		return
 	}
@@ -105,6 +132,9 @@ func (s *Session) rejectReview(tabName string) bool {
 	s.run(func(c *core.Core) {
 		if active, ok := c.ActiveReview(); ok && active == tabName {
 			c.CloseReview()
+		}
+		if p.openedNewTab != "" {
+			c.CloseTabByPath(p.openedNewTab)
 		}
 	})
 	p.result <- agent.DiffRejected

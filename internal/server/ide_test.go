@@ -426,3 +426,65 @@ func TestReviewDisconnectOnlyClosesItsOwner(t *testing.T) {
 		t.Fatalf("decision %q", result)
 	}
 }
+
+func TestOpenReviewUnopenedAndNewFile(t *testing.T) {
+	opt, s, _, cleanup := newTestSession(t, "main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+
+	// 1. Unopened existing file on disk.
+	dir := filepath.Dir(opt.Path)
+	otherPath := filepath.Join(dir, "other.go")
+	if err := os.WriteFile(otherPath, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	decision, err := s.OpenReview(agent.DiffRequest{
+		OldFilePath: otherPath, NewFilePath: otherPath, NewFileContent: "new\n", TabName: "other",
+	})
+	if err != nil {
+		t.Fatalf("OpenReview unopened file: %v", err)
+	}
+	waitForReview(t, s, "other")
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "y"})
+	if got := <-decision; got != agent.FileSaved {
+		t.Fatalf("unopened file decision = %q, want %q", got, agent.FileSaved)
+	}
+	if got, err := os.ReadFile(otherPath); err != nil || string(got) != "new\n" {
+		t.Fatalf("unopened file content = %q, err=%v", got, err)
+	}
+
+	// 2. Non-existent file in a new subdirectory: reject does not create it on disk.
+	newPath := filepath.Join(dir, "nested", "brand_new.go")
+	decision, err = s.OpenReview(agent.DiffRequest{
+		OldFilePath: newPath, NewFilePath: newPath, NewFileContent: "package nested\n", TabName: "new-rej",
+	})
+	if err != nil {
+		t.Fatalf("OpenReview new file (reject): %v", err)
+	}
+	waitForReview(t, s, "new-rej")
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "n"})
+	if got := <-decision; got != agent.DiffRejected {
+		t.Fatalf("new file reject decision = %q, want %q", got, agent.DiffRejected)
+	}
+	if _, err := os.Stat(newPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rejected new file was written to disk: err=%v", err)
+	}
+
+	// 3. Non-existent file in a new subdirectory: accept creates directories and saves it.
+	decision, err = s.OpenReview(agent.DiffRequest{
+		OldFilePath: newPath, NewFilePath: newPath, NewFileContent: "package nested\n", TabName: "new-acc",
+	})
+	if err != nil {
+		t.Fatalf("OpenReview new file (accept): %v", err)
+	}
+	waitForReview(t, s, "new-acc")
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "y"})
+	if got := <-decision; got != agent.FileSaved {
+		t.Fatalf("new file accept decision = %q, want %q", got, agent.FileSaved)
+	}
+	if got, err := os.ReadFile(newPath); err != nil || string(got) != "package nested\n" {
+		t.Fatalf("accepted new file content = %q, err=%v", got, err)
+	}
+}

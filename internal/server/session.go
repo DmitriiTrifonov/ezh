@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -101,6 +102,8 @@ type Session struct {
 
 	syntaxReqs chan core.SyntaxRequest
 
+	extEdits chan externalEdit
+
 	plugins        *plugin.Host
 	pluginReqs     chan core.PluginRequest
 	pluginVersions map[string]uint64
@@ -134,7 +137,13 @@ type Session struct {
 	pluginWg sync.WaitGroup // the plugin worker
 	debugWg  sync.WaitGroup // the debugger worker
 	syntaxWg sync.WaitGroup // the background syntax parser
+	extWg    sync.WaitGroup // background review loader for unopened/new agent edits
 	idePort  atomic.Int64
+}
+
+type externalEdit struct {
+	agentID string
+	path    string
 }
 
 type call struct {
@@ -205,6 +214,7 @@ func New(opt Options) (*Session, error) {
 	s.testReqs = make(chan core.TestRequest, 8)
 	s.testRuns = make(map[string]testRunMeta)
 	s.testOutNotify = make(chan struct{}, 1)
+	s.extEdits = make(chan externalEdit, 32)
 	s.tasks = task.NewRunner(task.Options{
 		Root:     s.dir,
 		LogDir:   filepath.Join(opt.Paths.State, "tasks"),
@@ -273,6 +283,7 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 		s.gitWg.Wait()
 		s.debugWg.Wait()
 		s.syntaxWg.Wait()
+		s.extWg.Wait()
 		s.CloseAllReviews()
 		s.agents.Close()
 		s.tasks.Close()
@@ -331,6 +342,11 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 	go func() {
 		defer s.syntaxWg.Done()
 		s.serveSyntax()
+	}()
+	s.extWg.Add(1)
+	go func() {
+		defer s.extWg.Done()
+		s.serveExternalEdits()
 	}()
 	if s.git != nil {
 		s.gitWg.Add(1)
@@ -453,7 +469,8 @@ func (s *Session) detachWatching(id string) {
 func (s *Session) loop() {
 	var reload <-chan time.Time
 	var timer *time.Timer
-	pending := make(map[string]bool)
+	pendingOpen := make(map[string]string) // open path -> externalReviewAgent at event time
+	pendingExt := make(map[string]string)  // unopened/new project path -> externalReviewAgent
 	persisted := false
 	persist := func() {
 		if persisted {
@@ -551,8 +568,16 @@ func (s *Session) loop() {
 				events = nil
 				continue
 			}
-			if path, ok := s.w.match(ev.Name); ok {
-				pending[path] = true
+			agentID := s.externalReviewAgent()
+			if openPath, projPaths := s.w.handleEvent(ev); openPath != "" {
+				if prev := pendingOpen[openPath]; prev == "" || agentID != "" {
+					pendingOpen[openPath] = agentID
+				}
+				reset()
+			} else if len(projPaths) > 0 && agentID != "" {
+				for _, p := range projPaths {
+					pendingExt[p] = agentID
+				}
 				reset()
 			}
 		case err, ok := <-errs:
@@ -566,8 +591,11 @@ func (s *Session) loop() {
 			}
 		case <-reload:
 			reload = nil
-			for path := range pending {
-				agentID := s.externalReviewAgent()
+			for path, evAgent := range pendingOpen {
+				agentID := evAgent
+				if agentID == "" {
+					agentID = s.externalReviewAgent()
+				}
 				before, oldText, beforeErr := s.core.BufferTextPath(path)
 				s.core.DiskChangedPath(path)
 				if agentID != "" && beforeErr == nil {
@@ -578,7 +606,14 @@ func (s *Session) loop() {
 						}
 					}
 				}
-				delete(pending, path)
+				delete(pendingOpen, path)
+			}
+			for path, agentID := range pendingExt {
+				delete(pendingExt, path)
+				select {
+				case s.extEdits <- externalEdit{agentID: agentID, path: path}:
+				default:
+				}
 			}
 			s.collectLSP(s.core)
 			s.collectGit(s.core)
@@ -590,9 +625,100 @@ func (s *Session) loop() {
 	}
 }
 
-// syncWatch follows opened, closed and replaced editor buffers.
+// syncWatch follows opened, closed and replaced editor buffers, plus the
+// project tree while an external review agent is running.
 func (s *Session) syncWatch() {
-	s.w.setAll(s.core.WatchPaths())
+	projRoot := ""
+	if s.externalReviewAgent() != "" {
+		projRoot = s.dir
+	}
+	s.w.sync(s.core.WatchPaths(), projRoot)
+}
+
+const maxExternalReviewBytes = 1 << 20 // 1 MiB
+
+// serveExternalEdits handles unopened or newly-created project files touched on
+// disk by a running agent off the core goroutine.
+func (s *Session) serveExternalEdits() {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case ev := <-s.extEdits:
+			s.handleExternalEdit(ev)
+		}
+	}
+}
+
+func (s *Session) handleExternalEdit(ev externalEdit) {
+	if ev.agentID == "" || ev.path == "" {
+		return
+	}
+	fi, err := os.Stat(ev.path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxExternalReviewBytes {
+		return
+	}
+	data, err := os.ReadFile(ev.path)
+	if err != nil || len(data) > maxExternalReviewBytes {
+		return
+	}
+	sample := data
+	if len(sample) > 8192 {
+		sample = sample[:8192]
+	}
+	if bytes.IndexByte(sample, 0) >= 0 {
+		return // skip binary files
+	}
+	if s.git != nil {
+		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+		ignored := s.git.IsIgnored(ctx, ev.path)
+		cancel()
+		if ignored {
+			return
+		}
+	}
+	alreadyOpen := false
+	if !s.run(func(c *core.Core) {
+		_, _, err := c.BufferTextPath(ev.path)
+		alreadyOpen = err == nil
+	}) {
+		return
+	}
+	if alreadyOpen {
+		return
+	}
+	baseline := ""
+	tracked := false
+	if s.git != nil {
+		ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+		baseline, tracked, _ = s.git.ShowHEAD(ctx, ev.path)
+		cancel()
+		if tracked && baseline == string(data) {
+			return
+		}
+	}
+	s.run(func(c *core.Core) {
+		if _, _, err := c.BufferTextPath(ev.path); err == nil {
+			return
+		}
+		if err := c.Open(ev.path); err != nil {
+			return
+		}
+		after, newText, err := c.BufferTextPath(ev.path)
+		if err != nil {
+			return
+		}
+		if tracked && baseline == newText {
+			return
+		}
+		c.NoteAgentEdit(ev.agentID, ev.path, baseline, 0, after.Version)
+		if s.git != nil && !tracked {
+			c.MarkAgentCreated(ev.agentID, ev.path)
+		}
+		if _, active := c.ActiveReview(); !active {
+			_, _ = c.OpenChangeset(ev.agentID)
+		}
+	})
 }
 
 // run executes fn on the core goroutine and waits for it.

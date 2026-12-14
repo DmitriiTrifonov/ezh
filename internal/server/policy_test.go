@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
 	"github.com/DmitriiTrifonov/ezh/internal/proto"
 	"github.com/DmitriiTrifonov/ezh/internal/rpc"
@@ -155,6 +158,111 @@ func TestPTYExternalEditOpensReview(t *testing.T) {
 	}
 	if string(data) != "a\nb\n" {
 		t.Fatalf("decline did not restore the external edit: %q", data)
+	}
+}
+
+func TestPTYExternalEditUnopenedAndNewFiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-b", "main")
+	mainPath := filepath.Join(dir, "main.go")
+	otherPath := filepath.Join(dir, "other.go")
+	if err := os.WriteFile(mainPath, []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherPath, []byte("package main\nvar x = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("ignored.log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, dir, "add", ".")
+	runGit(t, dir, "commit", "-m", "initial")
+
+	t.Setenv(config.EnvHome, t.TempDir())
+	paths, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opt := Options{Paths: paths, Name: "test", Path: mainPath, Dir: dir, Editor: config.Default().Editor}
+	sess, err := New(opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = sess.Serve(context.Background()); close(done) }()
+	defer func() {
+		sess.Stop()
+		<-done
+	}()
+
+	started, err := sess.startAgent([]string{"sh", "-c", "sleep 30"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if p, _, ok := sess.agents.Get(started.ID); ok {
+			_ = p.Close()
+		}
+	}()
+
+	tui := dialSession(t, opt.Paths, opt.Name)
+	defer tui.Close()
+	initialize(t, tui)
+	frames := attachTUI(t, tui, 120, 18, "")
+
+	// 1. Agent edits an unopened tracked file -> diff tab opens with HEAD baseline; N reverts to HEAD.
+	if err := os.WriteFile(otherPath, []byte("package main\nvar x = 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "REVIEW other.go  hunk 1/1")
+	notify(t, tui, proto.MethodInputKey, proto.InputKey{Key: "N"})
+	waitForFrame(t, frames, "NORMAL")
+	if got, err := os.ReadFile(otherPath); err != nil || string(got) != "package main\nvar x = 1\n" {
+		t.Fatalf("declined unopened tracked file = %q, err=%v", got, err)
+	}
+
+	// 2. Agent creates a brand-new file in a new subdirectory -> diff tab opens; N removes it from disk.
+	newDir := filepath.Join(dir, "pkg", "newpkg")
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	createdPath := filepath.Join(newDir, "created.go")
+	if err := os.WriteFile(createdPath, []byte("package newpkg\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "REVIEW created.go")
+	notify(t, tui, proto.MethodInputKey, proto.InputKey{Key: "N"})
+	waitForFrame(t, frames, "NORMAL")
+	if _, err := os.Stat(createdPath); !os.IsNotExist(err) {
+		t.Fatalf("declined newly created file still exists: err=%v", err)
+	}
+
+	// 3. Agent creates another new file -> Y accepts and keeps it on disk.
+	acceptedPath := filepath.Join(dir, "accepted.go")
+	if err := os.WriteFile(acceptedPath, []byte("package main\n// ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "REVIEW accepted.go")
+	notify(t, tui, proto.MethodInputKey, proto.InputKey{Key: "Y"})
+	waitForFrame(t, frames, "NORMAL")
+	if got, err := os.ReadFile(acceptedPath); err != nil || string(got) != "package main\n// ok\n" {
+		t.Fatalf("accepted new file = %q, err=%v", got, err)
+	}
+
+	// 4. Git-ignored and binary files must NOT open a review.
+	if err := os.WriteFile(filepath.Join(dir, "ignored.log"), []byte("noise\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "binary.bin"), []byte{0x7f, 'E', 'L', 'F', 0, 1, 2}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	active, _ := sess.call(func(c *core.Core) any { _, ok := c.ActiveReview(); return ok })
+	if active.(bool) {
+		t.Fatal("git-ignored or binary file unexpectedly opened a review")
 	}
 }
 

@@ -162,6 +162,30 @@ func (r *Repo) HasHead(ctx context.Context) bool {
 	return err == nil
 }
 
+// ShowHEAD returns the contents of path at HEAD, with tracked=false when path
+// is not tracked in HEAD (e.g. a newly created file or an unborn repository).
+func (r *Repo) ShowHEAD(ctx context.Context, path string) (string, bool, error) {
+	rel, ok := r.Relative(path)
+	if !ok {
+		return "", false, nil
+	}
+	out, err := r.output(ctx, "show", "HEAD:"+rel)
+	if err != nil {
+		return "", false, nil
+	}
+	return string(out), true, nil
+}
+
+// IsIgnored reports whether path is matched by .gitignore rules.
+func (r *Repo) IsIgnored(ctx context.Context, path string) bool {
+	rel, ok := r.Relative(path)
+	if !ok {
+		return false
+	}
+	_, err := r.output(ctx, "check-ignore", "-q", "--", rel)
+	return err == nil
+}
+
 // StatusText is a short human summary for the status line and messages.
 func (s Status) StatusText() string {
 	if s.Branch == "" {
