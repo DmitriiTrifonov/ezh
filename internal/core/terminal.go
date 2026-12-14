@@ -341,6 +341,9 @@ func (c *Core) ActiveTerminal() (string, bool) {
 
 // ActivePTY returns the agent whose PTY panel has keyboard focus.
 func (c *Core) ActivePTY() (string, bool) {
+	if c.inCmd || c.palette.kind != 0 || c.question.active || c.approval.active || c.wrapPrompt.active || c.merge.active {
+		return "", false
+	}
 	return c.terminal.id, c.terminal.id != "" && c.terminal.kind == panelTerminal
 }
 

@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -753,5 +754,101 @@ func TestProjectContextMenuOverSocket(t *testing.T) {
 			t.Fatalf("world.go was not deleted\nscreen:\n%s", screenText(scr))
 		}
 		time.Sleep(15 * time.Millisecond)
+	}
+}
+
+func TestPasteInGitBranchTileOverSocket(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	t.Setenv(config.EnvHome, t.TempDir())
+	paths, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = project
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-b", "main")
+	mainPath := filepath.Join(project, "main.go")
+	if err := os.WriteFile(mainPath, []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "main.go")
+	runGit("commit", "-m", "initial")
+
+	edCfg := config.Default().Editor
+	edCfg.ToolStrip = false
+	sess, err := server.New(server.Options{
+		Paths:  paths,
+		Name:   "gitpaste",
+		Path:   mainPath,
+		Dir:    project,
+		Editor: edCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneSession := make(chan struct{})
+	go func() { _ = sess.Serve(context.Background()); close(doneSession) }()
+	defer func() {
+		sess.Stop()
+		select {
+		case <-doneSession:
+		case <-time.After(5 * time.Second):
+			t.Error("session did not stop")
+		}
+	}()
+
+	nc, err := server.WaitDial(paths, "gitpaste", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scr := tcell.NewSimulationScreen("UTF-8")
+	done := make(chan struct{})
+	attached := make(chan error, 1)
+	go func() { attached <- attach(scr, nc, Options{Mouse: true, Done: done}) }()
+	defer func() {
+		close(done)
+		select {
+		case <-attached:
+		case <-time.After(3 * time.Second):
+		}
+	}()
+
+	waitScreen(t, scr, "package main")
+
+	// Open the Git tile and press 'n' to open the New Branch inline form.
+	injectKeys(scr, " gl")
+	waitScreen(t, scr, "+Branch")
+	scr.InjectKey(tcell.KeyRune, 'n', 0)
+	waitScreen(t, scr, "branch-name")
+
+	// Simulate Cmd+V bracketed paste (with a trailing LF as macOS often sends).
+	scr.PostEventWait(tcell.NewEventPaste(true))
+	for _, r := range "feat/pasted-branch" {
+		scr.PostEventWait(tcell.NewEventKey(tcell.KeyRune, r, 0))
+	}
+	scr.PostEventWait(tcell.NewEventKey(tcell.KeyCtrlJ, 0, tcell.ModCtrl))
+	scr.PostEventWait(tcell.NewEventPaste(false))
+
+	waitScreen(t, scr, "feat/pasted-branch")
+	scr.InjectKey(tcell.KeyEnter, 0, 0)
+	waitScreen(t, scr, "created branch feat/pasted-branch")
+
+	if got := runGit("branch", "--show-current"); got != "feat/pasted-branch" {
+		t.Fatalf("current branch = %q, want %q", got, "feat/pasted-branch")
 	}
 }

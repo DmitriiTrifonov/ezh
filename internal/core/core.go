@@ -540,6 +540,12 @@ func normalizePaste(s string) string {
 	return strings.ReplaceAll(s, "\r", "\n")
 }
 
+func singleLinePaste(s string) string {
+	s = strings.Trim(s, "\n")
+	s = strings.ReplaceAll(s, "\n", " ")
+	return strings.ReplaceAll(s, "\t", " ")
+}
+
 // Pasting reports whether a bracketed terminal paste is in progress.
 func (c *Core) Pasting() bool { return c.pasting }
 
@@ -557,16 +563,16 @@ func (c *Core) Paste(start bool) {
 		return
 	}
 	text := normalizePaste(string(c.paste))
-	if c.question.active || c.approval.active || c.merge.active {
+	if c.question.active || c.approval.active || c.wrapPrompt.active || c.merge.active {
 		return
 	}
 	if c.inCmd {
-		c.cmd = append(c.cmd, []rune(strings.ReplaceAll(text, "\n", " "))...)
+		c.cmd = append(c.cmd, []rune(singleLinePaste(text))...)
 		return
 	}
 	if c.palette.kind != 0 {
 		if c.paletteAcceptsQuery() {
-			c.palette.query = append(c.palette.query, []rune(strings.ReplaceAll(text, "\n", " "))...)
+			c.palette.query = append(c.palette.query, []rune(singleLinePaste(text))...)
 			c.filterPalette()
 		}
 		return
@@ -578,8 +584,12 @@ func (c *Core) Paste(start bool) {
 				c.chat.input += text
 			}
 		case panelCommit:
-			if c.git.commit.focus == 1 {
+			if c.git.commit.focus == 1 && !c.git.commit.busy {
 				c.git.commit.message = append(c.git.commit.message, []rune(text)...)
+			}
+		case panelGit:
+			if c.git.branchForm.active {
+				c.git.branchForm.name = append(c.git.branchForm.name, []rune(singleLinePaste(text))...)
 			}
 		}
 		return

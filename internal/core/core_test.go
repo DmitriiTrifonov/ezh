@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/DmitriiTrifonov/ezh/internal/config"
+	"github.com/DmitriiTrifonov/ezh/internal/term"
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
 	"github.com/DmitriiTrifonov/ezh/internal/vim"
 )
@@ -468,6 +469,83 @@ func TestPasteTargets(t *testing.T) {
 		}
 		if got := text(c); got != "buf\n" {
 			t.Fatalf("editor buffer modified by commit paste: %q", got)
+		}
+	})
+
+	t.Run("git branch form accepts paste and trims outer newlines", func(t *testing.T) {
+		c, _ := newCore(t, "buf\n")
+		c.git.root = t.TempDir()
+		c.openGitBranchForm("main")
+		c.Paste(true)
+		for _, k := range vim.Keys("feat/my-branch<C-j>") {
+			if !c.TerminalKey(k) {
+				t.Fatalf("TerminalKey(%q) = false while pasting", k)
+			}
+		}
+		c.Paste(false)
+		if got := string(c.git.branchForm.name); got != "feat/my-branch" {
+			t.Fatalf("branch form name = %q, want %q", got, "feat/my-branch")
+		}
+		if got := text(c); got != "buf\n" {
+			t.Fatalf("editor buffer modified by branch paste: %q", got)
+		}
+	})
+
+	t.Run("git tile ignores paste when branch form is closed", func(t *testing.T) {
+		c, _ := newCore(t, "buf\n")
+		c.git.root = t.TempDir()
+		c.openGitBranchesTile()
+		c.Paste(true)
+		for _, k := range vim.Keys("ignored") {
+			c.TerminalKey(k)
+		}
+		c.Paste(false)
+		if got := text(c); got != "buf\n" {
+			t.Fatalf("editor buffer modified by git tile paste: %q", got)
+		}
+	})
+
+	t.Run("commit tile click message focuses input for paste", func(t *testing.T) {
+		c, _ := newCore(t, "buf\n")
+		c.Resize(80, 24)
+		c.git.root = t.TempDir()
+		c.openCommit("")
+		idx := c.terminalIndex(commitPanelID)
+		if idx < 0 {
+			t.Fatal("commit tile not open")
+		}
+		x, y, _, h := c.terminalRect(idx)
+		c.Mouse(Mouse{X: x + 2, Y: y + h - 3, Action: Press})
+		if c.git.commit.focus != 1 {
+			t.Fatalf("commit focus after clicking message = %d, want 1", c.git.commit.focus)
+		}
+		c.Paste(true)
+		for _, k := range vim.Keys("fix: paste<C-j>details") {
+			c.TerminalKey(k)
+		}
+		c.Paste(false)
+		if got := string(c.git.commit.message); got != "fix: paste\ndetails" {
+			t.Fatalf("commit message = %q, want %q", got, "fix: paste\ndetails")
+		}
+	})
+
+	t.Run("palette over PTY tile routes paste to core", func(t *testing.T) {
+		c, _ := newCore(t, "buf\n")
+		c.ShowTerminal("agent-1", "sh", term.Frame{Width: 40, Height: 10})
+		if _, pty := c.ActivePTY(); !pty {
+			t.Fatal("expected ActivePTY() = true when PTY has focus")
+		}
+		c.openGitBasePicker(0, 0)
+		if _, pty := c.ActivePTY(); pty {
+			t.Fatal("expected ActivePTY() = false while palette is open")
+		}
+		c.Paste(true)
+		for _, k := range vim.Keys("origin/main<C-j>") {
+			c.TerminalKey(k)
+		}
+		c.Paste(false)
+		if got := string(c.palette.query); got != "origin/main" {
+			t.Fatalf("palette query = %q, want %q", got, "origin/main")
 		}
 	})
 

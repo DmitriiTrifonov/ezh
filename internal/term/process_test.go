@@ -88,7 +88,7 @@ func waitForText(t *testing.T, p *Process, output <-chan struct{}, want string) 
 
 func TestKeyBytes(t *testing.T) {
 	for key, want := range map[string]string{
-		"x": "x", "<CR>": "\r", "<C-c>": "\x03", "<A-x>": "\x1bx",
+		"x": "x", "<": "<", "<lt>": "<", "<CR>": "\r", "<C-c>": "\x03", "<A-x>": "\x1bx",
 		"<Left>": "\x1b[D", "<S-Tab>": "\x1b[Z",
 	} {
 		if got := string(KeyBytes(key)); got != want {

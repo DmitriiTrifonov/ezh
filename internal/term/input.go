@@ -38,6 +38,8 @@ func KeyBytes(key string) []byte {
 		return []byte("\x1b[3~")
 	case "<Insert>":
 		return []byte("\x1b[2~")
+	case "<lt>":
+		return []byte{'<'}
 	}
 	if len(key) == 5 && strings.HasPrefix(key, "<C-") && key[4] == '>' && key[3] >= 'a' && key[3] <= 'z' {
 		return []byte{key[3] - 'a' + 1}
@@ -45,7 +47,7 @@ func KeyBytes(key string) []byte {
 	if len(key) >= 5 && strings.HasPrefix(key, "<A-") && key[len(key)-1] == '>' {
 		return append([]byte{0x1b}, []byte(key[3:len(key)-1])...)
 	}
-	if strings.HasPrefix(key, "<") {
+	if len(key) > 1 && strings.HasPrefix(key, "<") && strings.HasSuffix(key, ">") {
 		return nil
 	}
 	return []byte(key)

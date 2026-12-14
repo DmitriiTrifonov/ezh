@@ -1590,11 +1590,15 @@ func (c *Core) commitTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 		c.git.commit.top = min(c.git.commit.top+wheelStep, max(len(c.git.commit.files)-1, 0))
 	case Press:
 		row := m.Y - y
+		contentRows := max(h-1, 0)
+		listRows := min(c.commitListRows(), max(contentRows-3, 1))
 		index := c.git.commit.top + row
-		if row >= 0 && row < c.commitListRows() && index >= 0 && index < len(c.git.commit.files) {
+		if row >= 0 && row < listRows && index >= 0 && index < len(c.git.commit.files) {
 			c.git.commit.focus = 0
 			c.git.commit.selected = index
 			c.commitToggle()
+		} else if row >= listRows && row < contentRows {
+			c.git.commit.focus = 1
 		}
 	}
 }
