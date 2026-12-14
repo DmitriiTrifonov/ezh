@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/DmitriiTrifonov/ezh/internal/git"
@@ -1324,14 +1325,21 @@ func gitFileStatusKind(file git.FileStatus) projectGitStatus {
 }
 
 // syncCommitFiles refreshes the checklist while keeping inclusions the user
-// already toggled. Tracked changes and staged additions start checked;
-// untracked files start unchecked until explicitly selected or staged.
+// already toggled. Tracked changes and staged additions come first and start
+// checked; untracked files are grouped in a separate Untracked section below
+// and start unchecked until explicitly selected or staged.
 func (c *Core) syncCommitFiles() {
 	included := make(map[string]bool, len(c.git.commit.files))
 	for _, f := range c.git.commit.files {
 		included[f.path] = f.included
 	}
-	files := c.git.commit.files[:0]
+	selectedPath := ""
+	if c.git.commit.selected >= 0 && c.git.commit.selected < len(c.git.commit.rows) {
+		if fi := c.git.commit.rows[c.git.commit.selected].file; fi >= 0 && fi < len(c.git.commit.files) {
+			selectedPath = c.git.commit.files[fi].path
+		}
+	}
+	var tracked, untracked []commitFile
 	for _, f := range c.git.status {
 		if f.Ignored {
 			continue
@@ -1340,16 +1348,76 @@ func (c *Core) syncCommitFiles() {
 		if value, ok := included[f.Path]; ok {
 			include = value
 		}
-		files = append(files, commitFile{
+		entry := commitFile{
 			path:      f.Path,
 			included:  include,
 			status:    f.Label(),
 			gitStatus: gitFileStatusKind(f),
-		})
+			untracked: f.Untracked,
+		}
+		if f.Untracked {
+			untracked = append(untracked, entry)
+		} else {
+			tracked = append(tracked, entry)
+		}
 	}
+	files := c.git.commit.files[:0]
+	files = append(files, tracked...)
+	files = append(files, untracked...)
 	c.git.commit.files = files
-	c.git.commit.selected = min(max(c.git.commit.selected, 0), max(len(files)-1, 0))
-	c.git.commit.top = min(c.git.commit.top, max(len(files)-1, 0))
+
+	rows := c.git.commit.rows[:0]
+	if len(tracked) > 0 {
+		rows = append(rows, commitRow{
+			header: true,
+			label:  fmt.Sprintf("Changes (%d)", len(tracked)),
+			file:   -1,
+		})
+		for i := range tracked {
+			rows = append(rows, commitRow{file: i})
+		}
+	}
+	if len(untracked) > 0 {
+		rows = append(rows, commitRow{
+			header:    true,
+			untracked: true,
+			label:     fmt.Sprintf("Untracked (%d)", len(untracked)),
+			file:      -1,
+		})
+		base := len(tracked)
+		for i := range untracked {
+			rows = append(rows, commitRow{file: base + i})
+		}
+	}
+	c.git.commit.rows = rows
+
+	if selectedPath != "" {
+		for i, r := range rows {
+			if !r.header && r.file >= 0 && files[r.file].path == selectedPath {
+				c.git.commit.selected = i
+				break
+			}
+		}
+	}
+	c.ensureCommitSelection()
+	c.git.commit.top = min(c.git.commit.top, max(len(rows)-1, 0))
+}
+
+func (c *Core) ensureCommitSelection() {
+	if len(c.git.commit.rows) == 0 {
+		c.git.commit.selected = 0
+		c.git.commit.top = 0
+		return
+	}
+	if c.git.commit.selected < 0 || c.git.commit.selected >= len(c.git.commit.rows) || c.git.commit.rows[c.git.commit.selected].header {
+		for i, r := range c.git.commit.rows {
+			if !r.header {
+				c.git.commit.selected = i
+				break
+			}
+		}
+	}
+	c.commitScroll()
 }
 
 func (c *Core) commitKey(key string) {
@@ -1435,10 +1503,31 @@ func (c *Core) commitInput(key string) {
 }
 
 func (c *Core) commitMove(delta int) {
-	if len(c.git.commit.files) == 0 {
+	n := len(c.git.commit.rows)
+	if n == 0 || delta == 0 {
 		return
 	}
-	c.git.commit.selected = min(max(c.git.commit.selected+delta, 0), len(c.git.commit.files)-1)
+	step := 1
+	if delta < 0 {
+		step = -1
+		delta = -delta
+	}
+	cur := c.git.commit.selected
+	for range delta {
+		next := cur + step
+		for next >= 0 && next < n && c.git.commit.rows[next].header {
+			next += step
+		}
+		if next < 0 || next >= n {
+			break
+		}
+		cur = next
+	}
+	c.git.commit.selected = cur
+	c.commitScroll()
+}
+
+func (c *Core) commitScroll() {
 	rows := c.commitListRows()
 	if c.git.commit.selected < c.git.commit.top {
 		c.git.commit.top = c.git.commit.selected
@@ -1446,14 +1535,36 @@ func (c *Core) commitMove(delta int) {
 	if c.git.commit.selected >= c.git.commit.top+rows {
 		c.git.commit.top = c.git.commit.selected - rows + 1
 	}
+	if c.git.commit.top == 1 && len(c.git.commit.rows) > 0 && c.git.commit.rows[0].header && c.git.commit.selected == 1 {
+		c.git.commit.top = 0
+	}
 }
 
 func (c *Core) commitToggle() {
-	if c.git.commit.selected < 0 || c.git.commit.selected >= len(c.git.commit.files) {
+	if c.git.commit.selected < 0 || c.git.commit.selected >= len(c.git.commit.rows) {
 		return
 	}
-	f := &c.git.commit.files[c.git.commit.selected]
+	r := c.git.commit.rows[c.git.commit.selected]
+	if r.header || r.file < 0 || r.file >= len(c.git.commit.files) {
+		return
+	}
+	f := &c.git.commit.files[r.file]
 	f.included = !f.included
+}
+
+func (c *Core) commitToggleGroup(untracked bool) {
+	all := false
+	for _, f := range c.git.commit.files {
+		if f.untracked == untracked && !f.included {
+			all = true
+			break
+		}
+	}
+	for i := range c.git.commit.files {
+		if c.git.commit.files[i].untracked == untracked {
+			c.git.commit.files[i].included = all
+		}
+	}
 }
 
 func (c *Core) commitToggleAll() {
@@ -1543,10 +1654,21 @@ func (c *Core) renderCommitTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Cur
 	}
 	for row := 0; row < listRows; row++ {
 		index := c.git.commit.top + row
-		if index >= len(c.git.commit.files) {
+		if index >= len(c.git.commit.rows) {
 			break
 		}
-		f := &c.git.commit.files[index]
+		r := &c.git.commit.rows[index]
+		if r.header {
+			st := th.StatusDim
+			st.Attr |= ui.Bold
+			g.Fill(x, y+row, w, 1, ' ', st)
+			g.Text(x+1, y+row, x+w-1, r.label, st)
+			continue
+		}
+		if r.file < 0 || r.file >= len(c.git.commit.files) {
+			continue
+		}
+		f := &c.git.commit.files[r.file]
 		st := c.gitStatusStyle(f.gitStatus)
 		if index == c.git.commit.selected && c.git.commit.focus == 0 {
 			st.Bg = th.Selection.Bg
@@ -1559,7 +1681,7 @@ func (c *Core) renderCommitTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Cur
 		if f.included {
 			box = "[x]"
 		}
-		cx := g.Text(x+1, y+row, x+w-1, box, st)
+		cx := g.Text(x+2, y+row, x+w-1, box, st)
 		cx = g.Text(cx+1, y+row, x+w-1, f.status, st)
 		g.Text(cx+2, y+row, x+w-1, f.path, st)
 	}
@@ -1637,7 +1759,7 @@ func (c *Core) commitTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 	case WheelUp:
 		c.git.commit.top = max(c.git.commit.top-wheelStep, 0)
 	case WheelDown:
-		c.git.commit.top = min(c.git.commit.top+wheelStep, max(len(c.git.commit.files)-1, 0))
+		c.git.commit.top = min(c.git.commit.top+wheelStep, max(len(c.git.commit.rows)-1, 0))
 	case Press:
 		for _, hint := range c.git.commit.hints {
 			if m.Y == hint.y && m.X >= hint.x && m.X < hint.x+hint.w {
@@ -1658,10 +1780,15 @@ func (c *Core) commitTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 		contentRows := max(h-1, 0)
 		listRows := min(c.commitListRows(), max(contentRows-3, 1))
 		index := c.git.commit.top + row
-		if row >= 0 && row < listRows && index >= 0 && index < len(c.git.commit.files) {
+		if row >= 0 && row < listRows && index >= 0 && index < len(c.git.commit.rows) {
 			c.git.commit.focus = 0
-			c.git.commit.selected = index
-			c.commitToggle()
+			r := c.git.commit.rows[index]
+			if r.header {
+				c.commitToggleGroup(r.untracked)
+			} else {
+				c.git.commit.selected = index
+				c.commitToggle()
+			}
 		} else if row >= listRows && row < contentRows {
 			c.git.commit.focus = 1
 		}

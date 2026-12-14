@@ -312,20 +312,48 @@ func TestCommitUntrackedDefaultAndColors(t *testing.T) {
 	status := git.Status{
 		Branch: "main",
 		Files: []git.FileStatus{
+			{Path: "untracked.go", Index: '?', Worktree: '?', Untracked: true, Unstaged: true},
 			{Path: "mod.go", Index: '.', Worktree: 'M', Unstaged: true},
 			{Path: "staged.go", Index: 'A', Worktree: '.', Staged: true},
-			{Path: "untracked.go", Index: '?', Worktree: '?', Untracked: true, Unstaged: true},
+			{Path: "extra.go", Index: '?', Worktree: '?', Untracked: true, Unstaged: true},
 			{Path: "deleted.go", Index: 'D', Worktree: '.', Staged: true},
 		},
 	}
 	setTestGit(t, c, status, nil, nil)
 	c.openCommit("")
 
+	// Files are grouped: tracked changes first, then untracked.
+	wantOrder := []string{"mod.go", "staged.go", "deleted.go", "untracked.go", "extra.go"}
+	if len(c.git.commit.files) != len(wantOrder) {
+		t.Fatalf("commit files = %+v, want %d", c.git.commit.files, len(wantOrder))
+	}
+	for i, wantPath := range wantOrder {
+		if c.git.commit.files[i].path != wantPath {
+			t.Fatalf("file[%d] = %q, want %q", i, c.git.commit.files[i].path, wantPath)
+		}
+	}
+
+	// Rows include section headers: Changes (3) + 3 files + Untracked (2) + 2 files = 7 rows.
+	if len(c.git.commit.rows) != 7 {
+		t.Fatalf("commit rows = %+v, want 7", c.git.commit.rows)
+	}
+	if !c.git.commit.rows[0].header || c.git.commit.rows[0].label != "Changes (3)" {
+		t.Fatalf("row[0] = %+v, want Changes (3) header", c.git.commit.rows[0])
+	}
+	if !c.git.commit.rows[4].header || c.git.commit.rows[4].label != "Untracked (2)" {
+		t.Fatalf("row[4] = %+v, want Untracked (2) header", c.git.commit.rows[4])
+	}
+	// Initial selection lands on the first file row (index 1), not the header.
+	if c.git.commit.selected != 1 {
+		t.Fatalf("initial selected = %d, want 1", c.git.commit.selected)
+	}
+
 	wantIncluded := map[string]bool{
 		"mod.go":       true,
 		"staged.go":    true,
-		"untracked.go": false,
 		"deleted.go":   true,
+		"untracked.go": false,
+		"extra.go":     false,
 	}
 	for _, f := range c.git.commit.files {
 		if f.included != wantIncluded[f.path] {
@@ -333,8 +361,14 @@ func TestCommitUntrackedDefaultAndColors(t *testing.T) {
 		}
 	}
 
+	// Moving down across the Untracked header skips row 4 and lands on row 5 (untracked.go).
+	c.commitMove(3)
+	if c.git.commit.selected != 5 {
+		t.Fatalf("selected after moving across Untracked header = %d, want 5", c.git.commit.selected)
+	}
+
 	// Render with focus on message so no row has reverse selection styling,
-	// and verify each file row uses the git color scheme.
+	// and verify header and file row colors.
 	c.git.commit.focus = 1
 	var g ui.Grid
 	c.Render(&g)
@@ -343,28 +377,48 @@ func TestCommitUntrackedDefaultAndColors(t *testing.T) {
 		t.Fatal("commit tile not open")
 	}
 	x, y, _, _ := c.terminalRect(idx)
-	wantColors := []ui.Color{
-		c.theme.GitModified.Fg,
-		c.theme.GitAdded.Fg,
-		c.theme.GitAdded.Fg,
-		c.theme.GitDeleted.Fg,
+	wantRowFg := map[int]ui.Color{
+		0: c.theme.StatusDim.Fg,   // Changes (3)
+		1: c.theme.GitModified.Fg, // mod.go
+		2: c.theme.GitAdded.Fg,    // staged.go
+		3: c.theme.GitDeleted.Fg,  // deleted.go
+		4: c.theme.StatusDim.Fg,   // Untracked (2)
+		5: c.theme.GitAdded.Fg,    // untracked.go
+		6: c.theme.GitAdded.Fg,    // extra.go
 	}
-	for row, wantFg := range wantColors {
-		if got := g.At(x+1, y+row).Style.Fg; got != wantFg {
-			t.Errorf("row %d (%s) fg = %v, want %v", row, c.git.commit.files[row].path, got, wantFg)
+	for row, wantFg := range wantRowFg {
+		if got := g.At(x+2, y+row).Style.Fg; got != wantFg {
+			t.Errorf("row %d fg = %v, want %v", row, got, wantFg)
 		}
 	}
 
-	// Manually checking an untracked file is preserved across status refreshes.
+	// Clicking the Untracked (2) header checks both untracked files without changing tracked files.
+	c.Mouse(Mouse{X: x + 2, Y: y + 4, Action: Press})
+	if !c.git.commit.files[3].included || !c.git.commit.files[4].included {
+		t.Fatalf("clicking Untracked header did not check untracked files: %+v", c.git.commit.files[3:])
+	}
+	if !c.git.commit.files[0].included {
+		t.Fatal("clicking Untracked header modified tracked file inclusion")
+	}
+	// Clicking again unchecks both untracked files.
+	c.Mouse(Mouse{X: x + 2, Y: y + 4, Action: Press})
+	if c.git.commit.files[3].included || c.git.commit.files[4].included {
+		t.Fatalf("second click on Untracked header did not uncheck untracked files: %+v", c.git.commit.files[3:])
+	}
+
+	// Manually checking one untracked file is preserved across status refreshes.
 	c.git.commit.focus = 0
-	c.git.commit.selected = 2
+	c.git.commit.selected = 5 // untracked.go
 	c.commitToggle()
-	if !c.git.commit.files[2].included {
+	if !c.git.commit.files[3].included {
 		t.Fatal("toggling untracked file did not check it")
 	}
 	c.SetGitStatus(status)
-	if !c.git.commit.files[2].included {
+	if !c.git.commit.files[3].included {
 		t.Fatal("status refresh reset manually checked untracked file")
+	}
+	if c.git.commit.selected != 5 {
+		t.Fatalf("status refresh lost selected row: got %d, want 5", c.git.commit.selected)
 	}
 }
 

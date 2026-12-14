@@ -75,6 +75,14 @@ type commitFile struct {
 	included  bool
 	status    string
 	gitStatus projectGitStatus
+	untracked bool
+}
+
+type commitRow struct {
+	header    bool
+	untracked bool   // true for the Untracked section header
+	label     string // pre-formatted section header so rendering never allocates
+	file      int    // index into commitState.files, or -1 for header
 }
 
 type commitHintHit struct {
@@ -85,8 +93,9 @@ type commitHintHit struct {
 type commitState struct {
 	active   bool
 	files    []commitFile
-	selected int
-	top      int
+	rows     []commitRow
+	selected int // index into rows
+	top      int // index into rows
 	focus    int // 0 files, 1 message
 	message  []rune
 	amend    bool
