@@ -367,6 +367,23 @@ func TestMouse(t *testing.T) {
 	}
 }
 
+func TestCopyEditorSelection(t *testing.T) {
+	c, _ := newCore(t, "one two\nтри\n")
+	c.Mouse(Mouse{X: 5, Y: 0, Action: Press})
+	c.Mouse(Mouse{X: 6, Y: 1, Action: Drag})
+	c.Mouse(Mouse{X: 6, Y: 1, Action: Release})
+	c.Key("<C-c>")
+	if got, ok := c.TakeClipboard(); !ok || got != "ne two\nтри" {
+		t.Fatalf("clipboard = (%q, %v)", got, ok)
+	}
+	if c.Mode() != vim.Visual {
+		t.Fatalf("copying left selection mode: %v", c.Mode())
+	}
+	if got := c.doc.ed.Register('+').Values; len(got) != 1 || got[0] != "ne two\nтри" {
+		t.Fatalf("clipboard register = %q", got)
+	}
+}
+
 func TestWheel(t *testing.T) {
 	c, _ := newCore(t, strings.Repeat("x\n", 100))
 	c.Mouse(Mouse{Action: WheelDown})

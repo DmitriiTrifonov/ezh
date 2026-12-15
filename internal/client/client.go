@@ -7,6 +7,7 @@ package client
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"syscall"
 	"time"
 	"unicode"
@@ -144,6 +145,8 @@ func (t *term) handle(ev tcell.Event) {
 		case "":
 		case "<C-z>":
 			t.suspend()
+		case "<Paste>":
+			t.core.PasteText(readClipboard(t.scr))
 		default:
 			t.core.Key(k)
 		}
@@ -283,6 +286,9 @@ var named = map[tcell.Key]string{
 // keyName converts a tcell key to the keymaps' notation, "" for keys ezh
 // does not use.
 func keyName(ev *tcell.EventKey) string {
+	if key := platformClipboardKey(ev, runtime.GOOS); key != "" {
+		return key
+	}
 	k, r, mod := ev.Key(), ev.Rune(), ev.Modifiers()
 	if mod&tcell.ModShift != 0 {
 		switch k {
@@ -320,6 +326,26 @@ func keyName(ev *tcell.EventKey) string {
 		return fmt.Sprintf("<C-%c>", 'a'+rune(k-1))
 	}
 	return ""
+}
+
+func platformClipboardKey(ev *tcell.EventKey, goos string) string {
+	if ev.Key() != tcell.KeyRune {
+		return ""
+	}
+	r := unicode.ToLower(ev.Rune())
+	if r != 'c' && r != 'v' {
+		return ""
+	}
+	mod := ev.Modifiers()
+	matched := goos == "darwin" && mod&tcell.ModMeta != 0 ||
+		goos == "linux" && mod&tcell.ModCtrl != 0 && mod&tcell.ModShift != 0
+	if !matched {
+		return ""
+	}
+	if r == 'c' {
+		return "<C-c>"
+	}
+	return "<Paste>"
 }
 
 // ctrlKey maps a letter from the current layout to the Latin key in the same

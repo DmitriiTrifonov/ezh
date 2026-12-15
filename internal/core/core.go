@@ -491,7 +491,13 @@ func (c *Core) Key(k string) {
 			return
 		}
 	case "<C-c>":
-		if !insert && !c.km.Pending() && c.km.Mode() == vim.Normal {
+		if !c.km.Pending() {
+			if selection := c.Selection(); !selection.IsEmpty {
+				c.copyToClipboard(selection.Text)
+				return
+			}
+		}
+		if !insert && c.km.Mode() == vim.Normal {
 			c.info("type :q to quit, :q! to discard changes")
 			return
 		}
@@ -579,7 +585,16 @@ func (c *Core) Paste(start bool) {
 	if len(c.paste) == 0 {
 		return
 	}
-	text := normalizePaste(string(c.paste))
+	c.PasteText(string(c.paste))
+}
+
+// PasteText inserts text as one paste operation without interpreting it as keys.
+func (c *Core) PasteText(text string) {
+	defer c.doc.syncSyntax()
+	text = normalizePaste(text)
+	if text == "" {
+		return
+	}
 	if c.question.active || c.approval.active || c.wrapPrompt.active || c.merge.active {
 		return
 	}

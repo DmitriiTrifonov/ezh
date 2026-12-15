@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,69 @@ func TestKeyName(t *testing.T) {
 		if got := keyName(tc.ev); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.ev.Name(), got, tc.want)
 		}
+	}
+}
+
+func TestPlatformClipboardKey(t *testing.T) {
+	for _, tc := range []struct {
+		goos string
+		r    rune
+		mod  tcell.ModMask
+		want string
+	}{
+		{"darwin", 'c', tcell.ModMeta, "<C-c>"},
+		{"darwin", 'v', tcell.ModMeta, "<Paste>"},
+		{"darwin", 'v', tcell.ModCtrl | tcell.ModShift, ""},
+		{"linux", 'C', tcell.ModCtrl | tcell.ModShift, "<C-c>"},
+		{"linux", 'V', tcell.ModCtrl | tcell.ModShift, "<Paste>"},
+		{"linux", 'v', tcell.ModMeta, ""},
+	} {
+		ev := tcell.NewEventKey(tcell.KeyRune, tc.r, tc.mod)
+		if got := platformClipboardKey(ev, tc.goos); got != tc.want {
+			t.Errorf("%s %c %+v: got %q, want %q", tc.goos, tc.r, tc.mod, got, tc.want)
+		}
+	}
+}
+
+func clipboardModifier() tcell.ModMask {
+	if runtime.GOOS == "darwin" {
+		return tcell.ModMeta
+	}
+	return tcell.ModCtrl | tcell.ModShift
+}
+
+func TestSystemClipboardCopyAndPaste(t *testing.T) {
+	s := start(t, "copy me\n")
+	injectKeys(s.scr, "v")
+	s.scr.InjectKey(tcell.KeyRight, 0, 0)
+	s.scr.InjectKey(tcell.KeyRight, 0, 0)
+	s.scr.InjectKey(tcell.KeyRight, 0, 0)
+	s.scr.InjectKey(tcell.KeyRune, 'c', clipboardModifier())
+	deadline := time.Now().Add(3 * time.Second)
+	for string(s.scr.GetClipboardData()) != "copy" {
+		if time.Now().After(deadline) {
+			t.Fatalf("clipboard = %q\n%s", string(s.scr.GetClipboardData()), screenText(s.scr))
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	s.typeKeys("<Esc>:wq<CR>")
+	if err := <-s.done; err != nil {
+		t.Fatal(err)
+	}
+
+	s = start(t, "")
+	s.scr.SetClipboard([]byte("one\ntwo"))
+	s.scr.InjectKey(tcell.KeyRune, 'v', clipboardModifier())
+	s.typeKeys(":wq<CR>")
+	if err := <-s.done; err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); got != "one\ntwo" {
+		t.Fatalf("pasted file = %q", got)
 	}
 }
 
@@ -851,6 +915,14 @@ func TestPasteInGitBranchTileOverSocket(t *testing.T) {
 	if got := runGit("branch", "--show-current"); got != "feat/pasted-branch" {
 		t.Fatalf("current branch = %q, want %q", got, "feat/pasted-branch")
 	}
+
+	scr.InjectKey(tcell.KeyRune, 'n', 0)
+	waitScreen(t, scr, "branch-name")
+	scr.SetClipboard([]byte("feat/system-clipboard"))
+	scr.InjectKey(tcell.KeyRune, 'v', clipboardModifier())
+	waitScreen(t, scr, "feat/system-clipboard")
+	scr.InjectKey(tcell.KeyEnter, 0, 0)
+	waitScreen(t, scr, "created branch feat/system-clipboard")
 }
 
 func TestShellScriptPlayButtonOverSocket(t *testing.T) {

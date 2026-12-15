@@ -38,6 +38,45 @@ func writeOSClipboard(text string) {
 	_ = cmd.Run()
 }
 
+func readClipboard(scr tcell.Screen) string {
+	if sim, ok := scr.(tcell.SimulationScreen); ok {
+		return string(sim.GetClipboardData())
+	}
+	name, args := osClipboardReadCommand()
+	if name == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, name, args...).Output()
+	if err != nil {
+		return ""
+	}
+	return string(out)
+}
+
+func osClipboardReadCommand() (string, []string) {
+	switch runtime.GOOS {
+	case "darwin":
+		if p, err := exec.LookPath("pbpaste"); err == nil {
+			return p, nil
+		}
+	case "linux":
+		if os.Getenv("WAYLAND_DISPLAY") != "" {
+			if p, err := exec.LookPath("wl-paste"); err == nil {
+				return p, nil
+			}
+		}
+		if p, err := exec.LookPath("xclip"); err == nil {
+			return p, []string{"-selection", "clipboard", "-o"}
+		}
+		if p, err := exec.LookPath("xsel"); err == nil {
+			return p, []string{"--clipboard", "--output"}
+		}
+	}
+	return "", nil
+}
+
 func osClipboardCommand() (string, []string) {
 	switch runtime.GOOS {
 	case "darwin":

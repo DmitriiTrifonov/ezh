@@ -453,6 +453,14 @@ func (s *Session) register(cc *clientConn) {
 		return nil, nil
 	})
 
+	m.Handle(proto.MethodInputPasteText, func(_ context.Context, p json.RawMessage) (any, *rpc.Error) {
+		var in proto.InputPasteText
+		if err := json.Unmarshal(p, &in); err != nil {
+			return nil, rpc.InvalidParams(err)
+		}
+		s.input(cc, func(c *core.Core) { c.PasteText(in.Text) })
+		return nil, nil
+	})
 	m.Handle(proto.MethodInputPaste, func(_ context.Context, p json.RawMessage) (any, *rpc.Error) {
 		var in proto.InputPaste
 		if err := json.Unmarshal(p, &in); err != nil {

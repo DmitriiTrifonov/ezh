@@ -214,6 +214,8 @@ func (r *remote) handle(ev tcell.Event) {
 				r.p.repaint(r.scr)
 				r.resize()
 			}
+		case "<Paste>":
+			_ = r.cli.Notify(proto.MethodInputPasteText, proto.InputPasteText{Text: readClipboard(r.scr)})
 		default:
 			_ = r.cli.Notify(proto.MethodInputKey, proto.InputKey{Key: k})
 		}

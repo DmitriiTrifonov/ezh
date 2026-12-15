@@ -180,7 +180,9 @@ selection-based core; the select keymap uses the same motions and operators.
   i a o O       insert before / after / new line
   v V Ctrl-v    visual, linewise and block selection
   d c y p       delete, change, yank, put
-  / n N         search (normal mode)
+  Cmd-c / Ctrl-Shift-c  copy selection (macOS / Linux)
+  Cmd-v / Ctrl-Shift-v  paste system clipboard (macOS / Linux)
+  / n N                search (normal mode)
   u Ctrl-r      undo and redo
   gg G 0 $      file and line boundaries
   gj gk         move by wrapped visual line (:set wrap|nowrap)
@@ -270,8 +272,9 @@ Diagnostics appear as gutter markers, underlines and an E/W counter.
 In an ACP chat window Enter sends the prompt, Shift-Enter or Alt-Enter inserts
 a newline and Esc closes the window while the agent keeps running. Drag selects
 transcript text; Ctrl-c or right-click copies it, and Ctrl-v inserts the copied
-text into the input. Without a selection, Ctrl-c cancels the turn. Bracketed
-paste from the terminal inserts directly into the input.
+text into the input. Without a selection, Ctrl-c cancels the turn. Use Cmd-c/v
+on macOS or Ctrl-Shift-c/v on Linux for the system clipboard. Bracketed paste
+from the terminal also inserts directly into the input.
 The /clear command clears the agent context and visible transcript. Permission
 requests use the same approvals window as MCP agents: y allows, n rejects. Set
 [agents.acp] permissions = "ask" (default), "semi" or "auto" in config.toml,

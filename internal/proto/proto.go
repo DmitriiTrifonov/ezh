@@ -47,9 +47,10 @@ const (
 	MethodUIFrame     = "ui.frame"     // server -> client notification
 	MethodUIClipboard = "ui.clipboard" // server -> client notification
 
-	MethodInputKey   = "input.key"
-	MethodInputMouse = "input.mouse"
-	MethodInputPaste = "input.paste"
+	MethodInputKey       = "input.key"
+	MethodInputMouse     = "input.mouse"
+	MethodInputPaste     = "input.paste"
+	MethodInputPasteText = "input.paste_text"
 
 	MethodBufferChanged      = "buffer.changed"    // server -> client event
 	MethodBufferSaved        = "buffer.saved"      // server -> client event
@@ -153,6 +154,11 @@ type InputMouse struct {
 // InputPaste brackets a terminal paste.
 type InputPaste struct {
 	Start bool `json:"start"`
+}
+
+// InputPasteText inserts clipboard text as one paste operation.
+type InputPasteText struct {
+	Text string `json:"text"`
 }
 
 // Resize is a terminal resize from an attached client.
