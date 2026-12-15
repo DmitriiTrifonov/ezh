@@ -853,3 +853,46 @@ func TestGitTileRenderDoesNotAllocate(t *testing.T) {
 		t.Fatalf("git tile branch form Render allocated %.2f times per frame", n)
 	}
 }
+
+func TestCommitFilenameClickOpensDiff(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		file   git.FileStatus
+		staged bool
+	}{
+		{name: "unstaged", file: git.FileStatus{Path: "mod.go", Index: '.', Worktree: 'M', Unstaged: true}},
+		{name: "staged", file: git.FileStatus{Path: "staged.go", Index: 'A', Worktree: '.', Staged: true}, staged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newCore(t, "one\n")
+			c.Resize(100, 24)
+			setTestGit(t, c, git.Status{Branch: "main", Files: []git.FileStatus{tc.file}}, nil, nil)
+			root := c.git.root
+			c.openCommit("")
+			for {
+				if _, ok := c.TakeGitRequest(); !ok {
+					break
+				}
+			}
+			var g ui.Grid
+			c.Render(&g)
+			idx := c.terminalIndex(commitPanelID)
+			x, y, _, _ := c.terminalRect(idx)
+
+			c.Mouse(Mouse{X: x + 2, Y: y + 1, Action: Press})
+			if c.git.commit.files[0].included {
+				t.Fatal("checkbox click did not toggle inclusion")
+			}
+			if _, ok := c.TakeGitRequest(); ok {
+				t.Fatal("checkbox click opened a diff")
+			}
+
+			pathX := x + 8 + ui.TextWidth(tc.file.Label())
+			c.Mouse(Mouse{X: pathX, Y: y + 1, Action: Press})
+			req, ok := c.TakeGitRequest()
+			if !ok || req.Kind != GitDiff || req.Path != filepath.Join(root, tc.file.Path) || req.Staged != tc.staged {
+				t.Fatalf("diff request = (%+v, %v), want staged=%v", req, ok, tc.staged)
+			}
+		})
+	}
+}

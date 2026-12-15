@@ -1808,6 +1808,23 @@ func (c *Core) commitFileByPath(rel string) *commitFile {
 	return nil
 }
 
+func (c *Core) openCommitFile(f commitFile) {
+	if c.git.root == "" {
+		return
+	}
+	abs := filepath.Join(c.git.root, filepath.FromSlash(f.path))
+	if f.untracked {
+		if err := c.Open(abs); err != nil {
+			c.fail(err.Error())
+			return
+		}
+		c.FocusEditor()
+		return
+	}
+	staged := f.staged && !f.unstaged
+	c.openGitDiff(staged, abs)
+}
+
 func (c *Core) commitFileContextAction(item paletteItem) {
 	if item.path == "" || c.git.root == "" {
 		return
@@ -1837,11 +1854,9 @@ func (c *Core) commitFileContextAction(item paletteItem) {
 		}
 		c.FocusEditor()
 	case commitMenuDiff:
-		staged := false
-		if f := c.commitFileByPath(item.path); f != nil && f.staged && !f.unstaged {
-			staged = true
+		if f := c.commitFileByPath(item.path); f != nil {
+			c.openCommitFile(*f)
 		}
-		c.openGitDiff(staged, abs)
 	}
 }
 
@@ -1898,7 +1913,13 @@ func (c *Core) commitTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 				c.commitToggleGroup(r.untracked)
 			} else {
 				c.git.commit.selected = index
-				c.commitToggle()
+				f := c.git.commit.files[r.file]
+				pathX := x + 8 + ui.TextWidth(f.status)
+				if m.X >= pathX {
+					c.openCommitFile(f)
+				} else {
+					c.commitToggle()
+				}
 			}
 		} else if row >= listRows && row < contentRows {
 			c.git.commit.focus = 1

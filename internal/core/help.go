@@ -297,8 +297,9 @@ gutter column shows the same +, ~ and - signs against the agent's baseline.
   Space g r          revert the hunk under the cursor
   Space g f / u      stage / unstage the whole file
   Space g d          diff of the active file
-  Space g c          commit window: Space toggles a file, Tab edits the
-                     message, Ctrl-s commits, Ctrl-a toggles --amend
+  Space g c          commit window: Space/checkbox toggles a file, click its
+                     name for diff, Tab edits the message, Ctrl-s commits,
+                     Ctrl-a toggles --amend
   Space g l          git tile (Log & Branches with toolbar buttons for
                      Fetch, Pull, Push, +Branch, Commit, Stash, Pop;
                      Enter shows a commit or checks out a branch,
