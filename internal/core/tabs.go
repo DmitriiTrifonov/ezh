@@ -429,10 +429,21 @@ func (c *Core) ensureActiveTab(width int) {
 		for i := c.tabTop; i <= c.activeTab && i < len(c.tabs); i++ {
 			x += c.tabLabelWidth(i)
 		}
-		if x <= width || c.tabTop >= c.activeTab {
-			return
+		if x > width && c.tabTop < c.activeTab {
+			c.tabTop++
+			continue
 		}
-		c.tabTop++
+		break
+	}
+	for c.tabTop > 0 {
+		x := 0
+		for i := c.tabTop - 1; i <= c.activeTab; i++ {
+			x += c.tabLabelWidth(i)
+		}
+		if x > width {
+			break
+		}
+		c.tabTop--
 	}
 }
 

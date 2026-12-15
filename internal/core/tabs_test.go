@@ -255,3 +255,35 @@ func TestTabsScrollToKeepActiveVisible(t *testing.T) {
 		t.Fatalf("active tab has no hit range: %#v", c.tabHits)
 	}
 }
+
+func TestTabStripBackfillsAfterClosingScrolledTab(t *testing.T) {
+	c, first := newCore(t, "one\n")
+	dir := filepath.Dir(first)
+	for i := 0; i < 8; i++ {
+		path := filepath.Join(dir, fmt.Sprintf("file%02d.txt", i))
+		if err := os.WriteFile(path, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Open(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows(c)
+	c.closeTab(false)
+	lines, _ := rows(c)
+	if len(c.tabHits) < 2 {
+		t.Fatalf("only the active tab remains visible after close: %q, hits=%#v", lines[0], c.tabHits)
+	}
+	for len(c.tabs) > 2 {
+		c.closeTab(false)
+	}
+	lines, _ = rows(c)
+	if c.tabTop != 0 || len(c.tabHits) != 2 {
+		t.Fatalf("remaining tabs were not returned to the bar: top=%d hits=%#v line=%q", c.tabTop, c.tabHits, lines[0])
+	}
+	for _, tab := range c.tabs {
+		if !strings.Contains(lines[0], tab.doc.short()) {
+			t.Errorf("remaining tab %q is not visible: %q", tab.doc.short(), lines[0])
+		}
+	}
+}
