@@ -694,6 +694,8 @@ func (c *Core) leaderKey(key string) {
 		c.formatBuffer()
 	case "p", "P", "з", "З":
 		c.openProblems()
+	case "m", "M", "ь", "Ь":
+		c.toggleMarkdownPreview()
 	case "o", "O", "щ", "Щ":
 		c.documentSymbols()
 	case "s", "S", "ы", "Ы":

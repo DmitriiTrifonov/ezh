@@ -85,6 +85,7 @@ var editorActions = []paletteItem{
 	{label: "Code Actions", command: "codeaction", detail: "Space c"},
 	{label: "Format Document", command: "format", detail: "Space f"},
 	{label: "Problems", command: "problems", detail: "Space p"},
+	{label: "Toggle Markdown Preview", command: "preview", detail: "Space m"},
 	{label: "Complete Symbol", command: "complete", detail: "Ctrl-Space"},
 	{label: "Settings: Line Numbers On", command: "set number", detail: "editor.line_numbers"},
 	{label: "Settings: Line Numbers Off", command: "set nonumber", detail: "editor.line_numbers"},

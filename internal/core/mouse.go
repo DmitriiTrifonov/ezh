@@ -83,6 +83,10 @@ func (c *Core) Mouse(m Mouse) {
 		// The bottom row is the status bar: clicking a collapsed panel reopens
 		// it, and clicking the git branch badge opens the git tile.
 		cx := local.X - c.editorX()
+		if c.markdownStatusEnd > c.markdownStatusStart && cx >= c.markdownStatusStart && cx < c.markdownStatusEnd {
+			c.toggleMarkdownPreview()
+			return
+		}
 		for _, h := range c.collapsedHits {
 			if cx >= h.start && cx < h.end {
 				c.reopenCollapsed(h.id)
@@ -127,6 +131,13 @@ func (c *Core) editorMouse(m Mouse) {
 	switch m.Action {
 	case WheelUp, WheelDown:
 		n := wheelStep
+		if c.markdownPreview {
+			if m.Action == WheelUp {
+				n = -n
+			}
+			c.markdownTop = max(c.markdownTop+n, 0)
+			return
+		}
 		if m.Action == WheelUp {
 			n = -n
 		}

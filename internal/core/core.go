@@ -60,6 +60,10 @@ type Core struct {
 	panelHints             []panelHintHit
 	gitStatusStart         int
 	gitStatusEnd           int
+	markdownPreview        bool
+	markdownTop            int
+	markdownStatusStart    int
+	markdownStatusEnd      int
 	review                 reviewState
 	changeset              changesetState
 	changesetResolvedAgent string
@@ -321,6 +325,10 @@ func (c *Core) Key(k string) {
 	}
 	if c.terminal.id != "" && c.terminal.kind != panelTerminal {
 		c.componentKey(k)
+		return
+	}
+	if c.markdownPreview {
+		c.markdownPreviewKey(k)
 		return
 	}
 	if c.detachPrefix {
@@ -923,6 +931,8 @@ func (c *Core) exec(line string) {
 		c.openActions()
 	case "problems":
 		c.openProblems()
+	case "preview", "markdown":
+		c.toggleMarkdownPreview()
 	case "symbols", "outline":
 		if arg == "" {
 			c.documentSymbols()

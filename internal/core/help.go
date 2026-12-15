@@ -35,6 +35,7 @@ var quickHelp = []paletteItem{
 	{label: "K / Space d / Space r", detail: "hover / definition / references"},
 	{label: "Space n / Space c / Space f", detail: "rename / code actions / format"},
 	{label: "Space p", detail: "problems"},
+	{label: "Space m / :preview", detail: "toggle Markdown preview"},
 	{label: "Space g t / s / r", detail: "git status / stage hunk / revert hunk"},
 	{label: "]c / [c", detail: "next / previous git hunk"},
 	{label: "Space g c / l / d", detail: "commit window / log / diff"},
@@ -212,6 +213,13 @@ right-click ▶ to open a menu to run it or copy the command for your terminal.
   Space a            Find Action
 
 Tabs, the project tree, palettes and split borders work with the mouse too.
+
+## Markdown
+---------
+  Space m / :preview    toggle formatted preview for a Markdown file
+  Preview / Source      status-bar buttons do the same
+  q / Esc               return to the Markdown source
+  j k / PgUp PgDn       scroll the preview (arrows and the wheel work too)
 
 ## Language servers
 ------------------

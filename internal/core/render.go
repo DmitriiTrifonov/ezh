@@ -44,6 +44,12 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 	c.sels = c.doc.ed.AppendSels(c.sels[:0])
 	prim := c.sels[len(c.sels)-1]
 	cur := ui.Cursor{Shape: ui.CursorHidden}
+	if c.markdownPreview {
+		c.renderMarkdownPreview(g, y0, c.textRows())
+		c.renderStatus(g, s, prim)
+		c.renderMessage(g, &cur)
+		return cur
+	}
 	showDiags := len(c.tabs) == 0 || c.doc == c.tabs[c.activeTab].doc
 	if showDiags {
 		c.ensureDiagnosticSpans()
@@ -479,6 +485,18 @@ func (c *Core) renderStatus(g *ui.Grid, s edit.Text, prim edit.Range) {
 	}
 	if debugText := c.debugStatusText(); debugText != "" {
 		x = g.Text(x, y, rx-1, debugText, th.StatusDim)
+		x = g.Text(x, y, rx-1, "  ", th.Status)
+	}
+
+	c.markdownStatusStart, c.markdownStatusEnd = 0, 0
+	if c.isMarkdown() {
+		label := " Preview "
+		if c.markdownPreview {
+			label = " Source "
+		}
+		c.markdownStatusStart = x
+		x = g.Text(x, y, rx-1, label, th.ModeNormal)
+		c.markdownStatusEnd = x
 		x = g.Text(x, y, rx-1, "  ", th.Status)
 	}
 
