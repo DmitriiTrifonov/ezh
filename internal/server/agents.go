@@ -113,7 +113,7 @@ func (s *Session) registerAgents(m *rpc.Mux) {
 		if err := json.Unmarshal(data, &in); err != nil {
 			return nil, rpc.InvalidParams(err)
 		}
-		if err := s.setACPPermissions(in.ID, in.Permissions); err != nil {
+		if err := s.setAgentPermissions(in.ID, in.Permissions); err != nil {
 			return nil, rpc.InvalidParams(errors.New(rpcText(err)))
 		}
 		return true, nil
@@ -305,6 +305,9 @@ func (s *Session) refreshAgentView(id string) {
 // agentExit returns the editor to whoever was watching the agent and sends
 // clients opened just to follow it back to their shell.
 func (s *Session) agentExit(id string, err error) {
+	s.acpMu.Lock()
+	delete(s.ptyAuto, id)
+	s.acpMu.Unlock()
 	s.invalidateClients()
 	s.run(func(c *core.Core) { c.TerminalExited(id, exitCode(err)) })
 	s.syncAgentStatus()
@@ -358,12 +361,12 @@ func (s *Session) handleAgentRequest(req core.AgentRequest) {
 		}
 		s.run(func(c *core.Core) { c.ShowScratch("[agent log "+req.ID+"]", text) })
 	case core.AgentPermissions:
-		if err := s.setACPPermissions(req.ID, req.Permissions); err != nil {
+		if err := s.setAgentPermissions(req.ID, req.Permissions); err != nil {
 			s.run(func(c *core.Core) { c.Warn("agent: " + rpcText(err)) })
 			return
 		}
 		s.run(func(c *core.Core) {
-			c.Info("ACP agent " + req.ID + ": permissions " + req.Permissions)
+			c.Info("agent " + req.ID + ": permissions " + req.Permissions)
 		})
 	case core.AgentClose:
 		p, _, ok := s.agents.Get(req.ID)

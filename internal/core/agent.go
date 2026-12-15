@@ -26,7 +26,7 @@ type AgentRequest struct {
 	Action      AgentAction
 	Command     []string // AgentRun: command and arguments; empty uses agents.default
 	Worktree    string   // AgentRun: create this branch/worktree and run the agent there
-	Permissions string   // AgentACP: mode for a new agent; AgentPermissions: the new mode
+	Permissions string   // AgentACP: initial mode; AgentPermissions: ACP mode or PTY diff-review mode
 	ID          string   // AgentShow, AgentClose, AgentPermissions
 }
 
@@ -181,8 +181,11 @@ func (c *Core) agentPermissionArgs(args []string) (id, mode string, ok bool) {
 	switch len(args) {
 	case 1:
 		id, mode = c.chat.id, args[0]
+		if id == "" && c.terminal.id != "" && c.terminal.kind == panelTerminal {
+			id = c.terminal.id
+		}
 		if id == "" {
-			c.fail("no ACP chat; usage: :agent permissions <id> ask|semi|auto")
+			c.fail("no focused agent; usage: :agent permissions <id> ask|semi|auto")
 			return "", "", false
 		}
 	case 2:

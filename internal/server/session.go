@@ -78,6 +78,7 @@ type Session struct {
 	acpSet   map[string]*acpAgent
 	acpNext  int
 	chatReqs chan core.ChatRequest
+	ptyAuto  map[string]bool
 
 	questionsMu  sync.Mutex
 	questions    []*questionEntry
@@ -599,6 +600,11 @@ func (s *Session) loop() {
 				if agentID == "" {
 					agentID = s.externalReviewAgent()
 				}
+				if agentID != "" && s.agentAuto(agentID) {
+					s.core.DiskChangedPath(path)
+					delete(pendingOpen, path)
+					continue
+				}
 				before, oldText, beforeErr := s.core.BufferTextPath(path)
 				s.core.DiskChangedPath(path)
 				if agentID != "" && beforeErr == nil {
@@ -654,7 +660,7 @@ func (s *Session) serveExternalEdits() {
 }
 
 func (s *Session) handleExternalEdit(ev externalEdit) {
-	if ev.agentID == "" || ev.path == "" {
+	if ev.agentID == "" || ev.path == "" || s.agentAuto(ev.agentID) {
 		return
 	}
 	fi, err := os.Stat(ev.path)

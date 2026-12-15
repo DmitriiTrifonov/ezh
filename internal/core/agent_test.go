@@ -130,3 +130,13 @@ func TestAgentCommandErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentPermissionsDefaultsToFocusedPTY(t *testing.T) {
+	c, _ := newCore(t, "package main\n")
+	c.terminal.id = "kimi-1"
+	c.terminal.kind = panelTerminal
+	c.agentCommand("permissions auto")
+	if c.agentReq == nil || c.agentReq.Action != AgentPermissions || c.agentReq.ID != "kimi-1" || c.agentReq.Permissions != "auto" {
+		t.Fatalf("request = %+v", c.agentReq)
+	}
+}

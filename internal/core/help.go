@@ -256,7 +256,7 @@ Diagnostics appear as gutter markers, underlines and an E/W counter.
   :agent acp agy        alias for the ACP form
   :agent acp opencode   start opencode acp in a chat window
   :agent permissions [<id>] ask|semi|auto
-                        switch ACP permissions for the current/known agent
+                        switch ACP permissions or PTY diff review (ask/auto)
   :agent list/show/close <id>
   :agent log <id>       open the structured action log
   :agent review [id]    review proposed changes; several files open a list
@@ -278,6 +278,9 @@ approves every request the agent offers an allow option for. A running agent
 can be switched with :agent permissions [<id>] ask|semi|auto (without an id it
 targets the chat opened last). In an ACP approval, "a" allows the request and
 switches that agent to auto, while "s" allows it and switches to semi.
+For a PTY, auto accepts pending and future file diffs only for this session;
+ask restores review. Without an id, the focused PTY is targeted. This does not
+answer permission prompts inside the terminal application itself.
 
 ` + agentHelpText() + `
 ## Git

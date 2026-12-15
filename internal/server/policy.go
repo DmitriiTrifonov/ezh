@@ -133,7 +133,7 @@ func (s *Session) resolveApproval(id string, allow bool, permissions string) {
 		return
 	}
 	if allow && permissions != "" && target.method == core.ApprovalMethodACPTool {
-		_ = s.setACPPermissions(target.agent, permissions)
+		_ = s.setAgentPermissions(target.agent, permissions)
 	}
 	target.result <- allow
 	close(target.result)

@@ -57,35 +57,56 @@ func (a *acpAgent) permissionMode() string {
 	return a.permissions
 }
 
-// setACPPermissions switches a running ACP conversation to a new mode. The
-// next permission request uses it; a request already in the approval queue is
-// left for the human to answer.
-func (s *Session) setACPPermissions(id, permissions string) error {
+// setAgentPermissions switches a running agent's permission or diff-review
+// mode. ACP modes persist in the conversation; PTY auto is session-local.
+func (s *Session) setAgentPermissions(id, permissions string) error {
 	a := s.acpAgent(id)
-	if a == nil {
-		return fmt.Errorf("unknown ACP agent %s", id)
-	}
 	mode, err := config.ParseACPPermissions(permissions)
 	if err != nil {
 		return err
 	}
-	a.mu.Lock()
-	if a.closed {
+	if a == nil {
+		_, info, ok := s.agents.Get(id)
+		if !ok {
+			return fmt.Errorf("unknown agent %s", id)
+		}
+		if !info.Running {
+			return fmt.Errorf("PTY agent %s has exited", id)
+		}
+		if mode != config.ACPAuto && mode != config.ACPAsk {
+			return fmt.Errorf("PTY agent %s supports only ask or auto diff review", id)
+		}
+		s.acpMu.Lock()
+		if mode == config.ACPAuto {
+			if s.ptyAuto == nil {
+				s.ptyAuto = make(map[string]bool)
+			}
+			s.ptyAuto[id] = true
+		} else {
+			delete(s.ptyAuto, id)
+		}
+		s.acpMu.Unlock()
+	} else {
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			return fmt.Errorf("ACP agent %s has exited", id)
+		}
+		a.permissions = mode
 		a.mu.Unlock()
-		return fmt.Errorf("ACP agent %s has exited", id)
 	}
-	a.permissions = mode
-	a.mu.Unlock()
 	if mode == config.ACPAuto {
 		s.run(func(c *core.Core) {
 			if accepted := c.AcceptAgentChanges(id); accepted > 0 {
-				c.Info(fmt.Sprintf("ACP agent %s: auto accepted %d pending file(s)", id, accepted))
+				c.Info(fmt.Sprintf("agent %s: auto accepted %d pending file(s)", id, accepted))
 			}
 		})
 		s.invalidateClients()
 	}
-	a.line("permissions: " + mode)
-	s.journal.Append(agent.Entry{Agent: id, Method: "acp.permissions", Detail: mode, Result: "ok"})
+	if a != nil {
+		a.line("permissions: " + mode)
+	}
+	s.journal.Append(agent.Entry{Agent: id, Method: "agent.permissions", Detail: mode, Result: "ok"})
 	return nil
 }
 
@@ -253,7 +274,23 @@ func (s *Session) acpRunning() int {
 
 func (s *Session) allAgents() []agent.Info {
 	list := s.agents.List()
+	s.acpMu.Lock()
+	for i := range list {
+		if s.ptyAuto[list[i].ID] {
+			list[i].Permissions = config.ACPAuto
+		}
+	}
+	s.acpMu.Unlock()
 	return append(list, s.acpList()...)
+}
+
+func (s *Session) agentAuto(id string) bool {
+	for _, info := range s.allAgents() {
+		if info.ID == id {
+			return info.Running && info.Permissions == config.ACPAuto
+		}
+	}
+	return false
 }
 
 // externalReviewAgent identifies the only running agent that can change the
@@ -262,7 +299,7 @@ func (s *Session) allAgents() []agent.Info {
 func (s *Session) externalReviewAgent() string {
 	id := ""
 	for _, info := range s.allAgents() {
-		if !info.Running || info.Dir != s.dir || info.Worktree != "" || info.Kind == "acp" && info.Permissions == config.ACPAuto {
+		if !info.Running || info.Dir != s.dir || info.Worktree != "" || info.Permissions == config.ACPAuto {
 			continue
 		}
 		if id != "" {

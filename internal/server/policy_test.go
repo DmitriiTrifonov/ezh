@@ -275,3 +275,69 @@ func readText(t *testing.T, s *Session) (string, uint64) {
 	}
 	return text, version
 }
+
+func TestPTYAutoAcceptsSessionDiffs(t *testing.T) {
+	opt, sess, _, cleanup := newTestSessionWith(t, "a\nb\n", nil)
+	defer cleanup()
+	started, err := sess.startAgent([]string{"sh", "-c", "sleep 30"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if p, _, ok := sess.agents.Get(started.ID); ok {
+			_ = p.Close()
+		}
+	}()
+
+	tui := dialSession(t, opt.Paths, opt.Name)
+	defer tui.Close()
+	initialize(t, tui)
+	attachTUI(t, tui, 100, 14, "")
+	read := callT[proto.BufferReadResult](t, tui, proto.MethodBufferRead, proto.BufferReadParams{})
+	sess.run(func(c *core.Core) {
+		c.NoteAgentEdit(started.ID, read.Buffer.Path, "a\nb\n", 0, read.Buffer.Version)
+		_, _ = c.OpenChangeset(started.ID)
+	})
+	callT[bool](t, tui, proto.MethodAgentPermissions, proto.AgentPermissionsParams{ID: started.ID, Permissions: config.ACPAuto})
+	if got := sess.externalReviewAgent(); got != "" {
+		t.Fatalf("auto PTY is still selected for review: %q", got)
+	}
+	list := callT[proto.AgentListResult](t, tui, proto.MethodAgentList, struct{}{})
+	found := false
+	for _, info := range list.Agents {
+		if info.ID == started.ID && info.Permissions == config.ACPAuto {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("PTY auto mode is not visible in agent list: %+v", list.Agents)
+	}
+	sess.run(func(c *core.Core) {
+		if c.ChangesetPending(started.ID) {
+			t.Error("PTY auto mode left pending changes")
+		}
+		if _, active := c.ActiveReview(); active {
+			t.Error("PTY auto mode left review open")
+		}
+	})
+
+	if err := os.WriteFile(read.Buffer.Path, []byte("a\nauto\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		updated := callT[proto.BufferReadResult](t, tui, proto.MethodBufferRead, proto.BufferReadParams{})
+		if updated.Text == "a\nauto\n" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("auto PTY edit was not reloaded: %q", updated.Text)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sess.run(func(c *core.Core) {
+		if c.ChangesetPending(started.ID) {
+			t.Error("new auto PTY edit opened a changeset")
+		}
+	})
+}
