@@ -22,6 +22,7 @@ func newCore(t *testing.T, content string) (*Core, string) {
 	}
 	cfg := config.Default().Editor
 	cfg.ToolStrip = false
+	cfg.MouseScroll = "cursor"
 	c, err := New(cfg, path)
 	if err != nil {
 		t.Fatal(err)

@@ -47,6 +47,10 @@ func (c *Core) Mouse(m Mouse) {
 		c.wrapPromptMouse(m)
 		return
 	}
+	if c.scrollPrompt.active {
+		c.scrollPromptMouse(m)
+		return
+	}
 	if m.Action == Press {
 		// A click ends a half-typed key prefix (g, Ctrl-w, Space, Ctrl-q).
 		c.gPrefix = false
@@ -124,6 +128,7 @@ func (c *Core) editorMouse(m Mouse) {
 	}
 	if m.Action == Press {
 		c.FocusEditor()
+		c.freeScrollActive = false
 	}
 	if c.splitMouse(m) {
 		return
@@ -131,23 +136,10 @@ func (c *Core) editorMouse(m Mouse) {
 	switch m.Action {
 	case WheelUp, WheelDown:
 		n := wheelStep
-		if c.markdownPreview {
-			if m.Action == WheelUp {
-				n = -n
-			}
-			c.markdownTop = max(c.markdownTop+n, 0)
-			return
-		}
 		if m.Action == WheelUp {
 			n = -n
 		}
-		s := c.text()
-		if tw := c.wrapWidth(s, c.editorWidth()); tw > 0 {
-			c.top, c.topWrap = c.stepVisual(s, c.top, c.topWrap, n, tw)
-		} else {
-			c.top = min(max(c.top+n, 0), edit.LastLine(s))
-			c.topWrap = 0
-		}
+		c.mouseScroll(n)
 		return
 	case Release:
 		c.press.down = false

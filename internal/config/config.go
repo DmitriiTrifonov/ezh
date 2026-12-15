@@ -181,6 +181,7 @@ type Editor struct {
 	Mouse       bool   `toml:"mouse"`        // capture the mouse
 	LineNumbers bool   `toml:"line_numbers"` // show the gutter
 	Wrap        *bool  `toml:"wrap"`         // nil = unset (prompts on overflow), true/false = explicit
+	MouseScroll string `toml:"mouse_scroll"` // "cursor" or "free"; empty prompts on first wheel event
 	ScrollOff   int    `toml:"scroll_off"`   // lines kept visible around the cursor
 	InlayHints  bool   `toml:"inlay_hints"`  // render language-server inlay hints
 	ToolStrip   bool   `toml:"tool_strip"`   // show the clickable tool-window icon stripe
@@ -432,6 +433,8 @@ func (c Config) validate(path string) error {
 		return fmt.Errorf("%s: editor.tab_width = %d, want 1..16", path, e.TabWidth)
 	case e.ScrollOff < 0:
 		return fmt.Errorf("%s: editor.scroll_off = %d, want >= 0", path, e.ScrollOff)
+	case e.MouseScroll != "" && e.MouseScroll != "cursor" && e.MouseScroll != "free":
+		return fmt.Errorf("%s: editor.mouse_scroll = %q, want \"cursor\" or \"free\"", path, e.MouseScroll)
 	}
 	for _, entry := range []struct {
 		name, side string
@@ -692,10 +695,26 @@ func validTileSide(side string) bool {
 	return false
 }
 
-// SaveEditorWrap persists `[editor] wrap = true|false` in config.toml while
-// preserving existing sections and comments. It writes atomically inside path's
-// directory.
+// SaveEditorWrap persists `[editor] wrap = true|false` in config.toml.
 func SaveEditorWrap(path string, wrap bool) error {
+	value := "false"
+	if wrap {
+		value = "true"
+	}
+	return saveEditorSetting(path, "wrap", value)
+}
+
+// SaveEditorMouseScroll persists `[editor] mouse_scroll = "cursor"|"free"`.
+func SaveEditorMouseScroll(path, mode string) error {
+	if mode != "cursor" && mode != "free" {
+		return fmt.Errorf("unknown mouse scroll mode %q", mode)
+	}
+	return saveEditorSetting(path, "mouse_scroll", fmt.Sprintf("%q", mode))
+}
+
+// saveEditorSetting preserves existing sections and comments and writes
+// atomically inside path's directory.
+func saveEditorSetting(path, key, value string) error {
 	if path == "" {
 		return fmt.Errorf("empty config path")
 	}
@@ -703,7 +722,7 @@ func SaveEditorWrap(path string, wrap bool) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	updated := upsertEditorWrapTOML(string(data), wrap)
+	updated := upsertEditorSettingTOML(string(data), key, key+" = "+value)
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -737,12 +756,7 @@ func SaveEditorWrap(path string, wrap bool) error {
 	return nil
 }
 
-func upsertEditorWrapTOML(src string, wrap bool) string {
-	val := "false"
-	if wrap {
-		val = "true"
-	}
-	setting := "wrap = " + val
+func upsertEditorSettingTOML(src, key, setting string) string {
 	if strings.TrimSpace(src) == "" {
 		return "[editor]\n" + setting + "\n"
 	}
@@ -774,7 +788,7 @@ func upsertEditorWrapTOML(src string, wrap bool) string {
 			}
 			continue
 		}
-		if inEditor && isTOMLKey(trimmed, "wrap") {
+		if inEditor && isTOMLKey(trimmed, key) {
 			lines[i] = setting
 			return joinTOMLLines(lines, newline, true)
 		}

@@ -531,6 +531,9 @@ func (s *Session) loop() {
 			if wrap, ok := s.core.TakeWrapSave(); ok {
 				s.saveEditorWrap(wrap)
 			}
+			if mode, ok := s.core.TakeScrollSave(); ok {
+				s.saveEditorMouseScroll(mode)
+			}
 			if req, ok := s.core.TakeChatRequest(); ok {
 				select {
 				case s.chatReqs <- req:
@@ -781,6 +784,15 @@ func (s *Session) saveEditorWrap(wrap bool) {
 		return
 	}
 	if err := config.SaveEditorWrap(s.opts.Paths.ConfigFile(), wrap); err != nil {
+		s.core.Warn("save config.toml: " + err.Error())
+	}
+}
+
+func (s *Session) saveEditorMouseScroll(mode string) {
+	if s.opts.Paths.Config == "" {
+		return
+	}
+	if err := config.SaveEditorMouseScroll(s.opts.Paths.ConfigFile(), mode); err != nil {
 		s.core.Warn("save config.toml: " + err.Error())
 	}
 }

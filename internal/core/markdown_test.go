@@ -19,6 +19,7 @@ func newMarkdownCore(t *testing.T) *Core {
 	}
 	cfg := config.Default().Editor
 	cfg.ToolStrip = false
+	cfg.MouseScroll = "cursor"
 	c, err := New(cfg, path)
 	if err != nil {
 		t.Fatal(err)

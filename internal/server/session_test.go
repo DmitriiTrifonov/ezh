@@ -499,3 +499,27 @@ func TestSessionWrapPromptPersistsConfig(t *testing.T) {
 		t.Fatalf("persisted config wrap = %v (configured=%v), want true", loaded.Editor.SoftWrap(), loaded.Editor.WrapConfigured())
 	}
 }
+
+func TestSessionScrollPromptPersistsConfig(t *testing.T) {
+	opt, _, _, cleanup := newTestSessionWith(t, "one\ntwo\nthree\n", func(o *Options) {
+		o.Editor.ToolStrip = false
+		o.Editor.MouseScroll = ""
+	})
+	defer cleanup()
+
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	_ = callT[bool](t, cli, proto.MethodUIAttach, proto.AttachParams{Width: 40, Height: 10})
+	notify(t, cli, proto.MethodInputMouse, proto.InputMouse{X: 10, Y: 2, Action: "wheel_down"})
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+	_ = callT[proto.BufferListResult](t, cli, proto.MethodBufferList, nil)
+
+	loaded, err := config.Load(opt.Paths.ConfigFile())
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if loaded.Editor.MouseScroll != "free" {
+		t.Fatalf("persisted mouse_scroll = %q, want free", loaded.Editor.MouseScroll)
+	}
+}

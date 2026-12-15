@@ -93,6 +93,8 @@ var editorActions = []paletteItem{
 	{label: "Settings: Soft Wrap Off", command: "set nowrap", detail: "editor.wrap"},
 	{label: "Settings: Use Vim Keys", command: "keys vim", detail: "editor.keys"},
 	{label: "Settings: Use Select Keys", command: "keys select", detail: "editor.keys"},
+	{label: "Settings: Free Mouse Scrolling", command: "set scroll=free", detail: "editor.mouse_scroll"},
+	{label: "Settings: Cursor Mouse Scrolling", command: "set scroll=cursor", detail: "editor.mouse_scroll"},
 	{label: "Git Status", command: "git status", detail: "Space g t"},
 	{label: "Git Diff", command: "git diff", detail: "Space g d"},
 	{label: "Git Log", command: "git log", detail: "Space g l"},

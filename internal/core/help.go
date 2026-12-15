@@ -48,6 +48,7 @@ var quickHelp = []paletteItem{
 	{label: "Space i / :agent", detail: "agent panels / run an agent"},
 	{label: "Ctrl-q d / :detach", detail: "detach the client; session keeps running"},
 	{label: ":plugins", detail: "list loaded plugin commands"},
+	{label: ":set scroll=free|cursor", detail: "mouse wheel behavior (saved to config)"},
 	{label: ":w / :q", detail: "save / quit"},
 }
 
@@ -376,7 +377,10 @@ line, the wheel scrolls under the pointer. In an agent panel that enables
 mouse reporting the wheel goes to the agent app instead, so full-screen TUIs
 scroll their own transcript. Right-click opens the context menu, split borders
 resize by dragging. :set mouse=off hands the pointer back to the terminal
-for native text selection; :set mouse=on captures it again.
+for native text selection; :set mouse=on captures it again. The first wheel
+scroll asks whether the next key should return to the cursor or scrolling
+should stay free. The choice is saved as editor.mouse_scroll in config.toml;
+change it with :set scroll=cursor or :set scroll=free.
 
 ## Commands
 ----------

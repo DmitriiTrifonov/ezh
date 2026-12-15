@@ -43,6 +43,7 @@ func (c *Core) loadTab(index int) {
 	t := c.tabs[index]
 	c.doc, c.km, c.top, c.left, c.topWrap = t.doc, t.km, t.top, t.left, t.topWrap
 	c.markdownPreview, c.markdownTop = t.preview, t.previewTop
+	c.freeScrollActive = false
 	c.refreshDiagnosticText()
 	c.gitDocChanged()
 }

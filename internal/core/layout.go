@@ -32,6 +32,9 @@ func (c *Core) Render(g *ui.Grid) ui.Cursor {
 	if c.wrapPrompt.active {
 		cur = c.renderWrapPrompt(g, cur)
 	}
+	if c.scrollPrompt.active {
+		cur = c.renderScrollPrompt(g, cur)
+	}
 	return cur
 }
 

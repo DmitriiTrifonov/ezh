@@ -99,9 +99,13 @@ type Core struct {
 	top, left int // first visible line, first visible display column
 	topWrap   int // first visible wrapped sub-row within top when wrap is on
 
-	wrapPrompt  wrapPromptState
-	wrapSaveSet bool
-	wrapSaveVal bool
+	wrapPrompt       wrapPromptState
+	wrapSaveSet      bool
+	wrapSaveVal      bool
+	scrollPrompt     scrollPromptState
+	scrollSaveSet    bool
+	scrollSaveVal    string
+	freeScrollActive bool
 
 	cmd    []rune // the : command being typed
 	inCmd  bool
@@ -267,6 +271,10 @@ func (c *Core) Key(k string) {
 	}
 	if c.wrapPrompt.active {
 		c.wrapPromptKey(k)
+		return
+	}
+	if c.scrollPrompt.active {
+		c.scrollPromptKey(k)
 		return
 	}
 	if c.approval.active {
@@ -653,6 +661,9 @@ func (c *Core) primary() edit.Range {
 // follow scrolls so the primary cursor is visible with scroll_off lines
 // around it.
 func (c *Core) follow() {
+	if c.freeScrollActive {
+		return
+	}
 	s := c.text()
 	head := c.primary().Head
 	rows := c.textRows()
@@ -1005,8 +1016,12 @@ func (c *Core) exec(line string) {
 			c.cfg.Mouse = true
 		case "nomouse", "mouse=off", "mouse=0":
 			c.cfg.Mouse = false
+		case "scroll=free", "mousescroll=free":
+			c.setMouseScroll("free")
+		case "scroll=cursor", "mousescroll=cursor":
+			c.setMouseScroll("cursor")
 		default:
-			c.fail("usage: :set number|nonumber|wrap|nowrap|inlayhints|noinlayhints|toolstrip|notoolstrip|mouse=on|mouse=off")
+			c.fail("usage: :set number|nonumber|wrap|nowrap|inlayhints|noinlayhints|toolstrip|notoolstrip|mouse=on|mouse=off|scroll=free|scroll=cursor")
 		}
 	case "buffer", "b":
 		t, err := c.buffer(arg)

@@ -307,3 +307,38 @@ func TestSaveEditorWrap(t *testing.T) {
 		}
 	})
 }
+
+func TestSaveEditorMouseScroll(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	src := "# keep\n[editor]\nwrap = true\n\n[remote]\nssh = \"ssh-custom\"\n"
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveEditorMouseScroll(path, "free"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	for _, want := range []string{"# keep", "wrap = true", "mouse_scroll = \"free\"", "ssh = \"ssh-custom\""} {
+		if !strings.Contains(got, want) {
+			t.Errorf("saved config does not contain %q:\n%s", want, got)
+		}
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Editor.MouseScroll != "free" {
+		t.Fatalf("mouse_scroll = %q", cfg.Editor.MouseScroll)
+	}
+	if err := SaveEditorMouseScroll(path, "cursor"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = os.ReadFile(path)
+	if strings.Contains(string(data), "mouse_scroll = \"free\"") || !strings.Contains(string(data), "mouse_scroll = \"cursor\"") {
+		t.Fatalf("mouse scroll mode was not replaced:\n%s", data)
+	}
+}
