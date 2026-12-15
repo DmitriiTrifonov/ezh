@@ -24,17 +24,30 @@ type ChatRequest struct {
 	Text string
 }
 
+type chatPosition struct {
+	line int
+	off  int
+}
+
+type chatSelection struct {
+	start, end chatPosition
+	active     bool
+	dragging   bool
+}
+
 type chatState struct {
-	id     string
-	title  string
-	lines  []string
-	top    int
-	follow bool
-	input  string
-	busy   bool
-	closed bool
-	status string
-	active bool
+	id        string
+	title     string
+	lines     []string
+	top       int
+	follow    bool
+	input     string
+	busy      bool
+	closed    bool
+	status    string
+	active    bool
+	selection chatSelection
+	clipboard string
 }
 
 // ShowChat opens (or refreshes) the conversation of one ACP agent as a tile.
@@ -54,6 +67,7 @@ func (c *Core) ShowChat(id, title string, lines []string, busy bool, status stri
 	c.chat.closed = false
 	c.chat.status = status
 	c.chat.active = true
+	c.chat.selection = chatSelection{}
 	c.chat.follow = true
 	c.chat.top = max(len(c.chat.lines)-1, 0)
 	c.showPanel(terminalState{id: id, title: title, kind: panelChat, status: c.chatStatusLine()})
@@ -90,6 +104,7 @@ func (c *Core) ClearChat(id string) {
 		return
 	}
 	c.chat.lines = c.chat.lines[:0]
+	c.chat.selection = chatSelection{}
 	c.chat.top = 0
 	c.chat.follow = true
 }
@@ -154,8 +169,14 @@ func (c *Core) chatKey(k string) {
 	case "<F10>":
 		c.FocusEditor()
 	case "<C-c>":
-		if c.chat.busy {
+		if c.chat.selection.active {
+			c.copyChatSelection()
+		} else if c.chat.busy {
 			c.chatReq = &ChatRequest{Kind: ChatCancel, ID: c.chat.id}
+		}
+	case "<C-v>":
+		if !c.chat.closed && c.chat.clipboard != "" {
+			c.chat.input += c.chat.clipboard
 		}
 	case "<CR>":
 		if c.chat.busy || c.chat.closed || c.chat.input == "" || c.chat.id == "" {
@@ -202,6 +223,47 @@ func (c *Core) chatKey(k string) {
 			c.chat.input += k
 		}
 	}
+}
+
+func chatPositionLess(a, b chatPosition) bool {
+	return a.line < b.line || a.line == b.line && a.off < b.off
+}
+
+func (c *Core) selectedChatText() string {
+	if !c.chat.selection.active {
+		return ""
+	}
+	start, end := c.chat.selection.start, c.chat.selection.end
+	if chatPositionLess(end, start) {
+		start, end = end, start
+	}
+	if start.line < 0 || end.line >= len(c.chat.lines) {
+		return ""
+	}
+	if start.line == end.line {
+		line := c.chat.lines[start.line]
+		return line[min(start.off, len(line)):min(end.off, len(line))]
+	}
+	var b strings.Builder
+	b.WriteString(c.chat.lines[start.line][min(start.off, len(c.chat.lines[start.line])):])
+	for line := start.line + 1; line < end.line; line++ {
+		b.WriteByte('\n')
+		b.WriteString(c.chat.lines[line])
+	}
+	b.WriteByte('\n')
+	last := c.chat.lines[end.line]
+	b.WriteString(last[:min(end.off, len(last))])
+	return b.String()
+}
+
+func (c *Core) copyChatSelection() {
+	text := c.selectedChatText()
+	if text == "" {
+		return
+	}
+	c.chat.clipboard = text
+	c.copyToClipboard(text)
+	c.info("ACP chat selection copied; Ctrl-v inserts it into the input")
 }
 
 // chatRows is the number of transcript rows visible above the input line.
@@ -368,15 +430,34 @@ func (c *Core) chatLineStyles(line string) (ui.Style, ui.Style, int) {
 	return prefix, body, prefixLen
 }
 
-func (c *Core) drawChatLineRow(g *ui.Grid, x, y, w int, line string, start, end, row int) {
+func (c *Core) chatCellSelected(line, off int) bool {
+	if !c.chat.selection.active {
+		return false
+	}
+	start, end := c.chat.selection.start, c.chat.selection.end
+	if chatPositionLess(end, start) {
+		start, end = end, start
+	}
+	pos := chatPosition{line: line, off: off}
+	return !chatPositionLess(pos, start) && chatPositionLess(pos, end)
+}
+
+func (c *Core) drawChatLineRow(g *ui.Grid, x, y, w int, lineIndex int, line string, start, end, row int) {
 	prefix, body, prefixLen := c.chatLineStyles(line)
 	if row > 0 && body == c.theme.ChatHeading {
 		body = c.theme.ChatAgent
 	}
 	limit := x + w
 	x += 1 + min(row, 1)*2
-	if start < prefixLen {
-		x = g.Text(x, y, limit, line[start:min(end, prefixLen)], prefix)
+	for start < min(end, prefixLen) {
+		style := prefix
+		if c.chatCellSelected(lineIndex, start) {
+			style.Bg = c.theme.Selection.Bg
+		}
+		_, size := utf8.DecodeRuneInString(line[start:prefixLen])
+		g.Text(x, y, limit, line[start:start+size], style)
+		x += ui.TextWidth(line[start : start+size])
+		start += size
 	}
 	if end > prefixLen {
 		start = max(start, prefixLen)
@@ -410,6 +491,9 @@ func (c *Core) drawChatLineRow(g *ui.Grid, x, y, w int, line string, start, end,
 				if bold {
 					style.Attr |= ui.Bold
 				}
+				if c.chatCellSelected(lineIndex, start) {
+					style.Bg = c.theme.Selection.Bg
+				}
 				_, size = utf8.DecodeRuneInString(line[start:end])
 				g.Text(x, y, limit, line[start:start+size], style)
 				x += ui.TextWidth(line[start : start+size])
@@ -424,7 +508,7 @@ func (c *Core) renderChatLines(g *ui.Grid, x, y, w, h int) {
 		return
 	}
 	skip, drawn := c.chat.top, 0
-	for _, line := range c.chat.lines {
+	for lineIndex, line := range c.chat.lines {
 		start, col, row := 0, 0, 0
 		for i, r := range line {
 			rw := ui.RuneWidth(r)
@@ -432,7 +516,7 @@ func (c *Core) renderChatLines(g *ui.Grid, x, y, w, h int) {
 				if skip > 0 {
 					skip--
 				} else {
-					c.drawChatLineRow(g, x, y+drawn, w, line, start, i, row)
+					c.drawChatLineRow(g, x, y+drawn, w, lineIndex, line, start, i, row)
 					drawn++
 				}
 				row++
@@ -450,17 +534,94 @@ func (c *Core) renderChatLines(g *ui.Grid, x, y, w, h int) {
 		if skip > 0 {
 			skip--
 		} else {
-			c.drawChatLineRow(g, x, y+drawn, w, line, start, len(line), row)
+			c.drawChatLineRow(g, x, y+drawn, w, lineIndex, line, start, len(line), row)
 			drawn++
 		}
 	}
 }
 
-// chatTileMouse handles clicks and the wheel inside the chat tile.
+func chatRowPosition(lineIndex int, line string, start, end, row, px, x int) chatPosition {
+	local := px - x - 1 - min(row, 1)*2
+	if local <= 0 {
+		return chatPosition{line: lineIndex, off: start}
+	}
+	for i := start; i < end; {
+		r, size := utf8.DecodeRuneInString(line[i:end])
+		local -= ui.RuneWidth(r)
+		if local < 0 {
+			return chatPosition{line: lineIndex, off: i}
+		}
+		i += size
+	}
+	return chatPosition{line: lineIndex, off: end}
+}
+
+func (c *Core) chatPositionAt(px, py, x, y, w, h int) (chatPosition, bool) {
+	transcript := max(h-chatInputRows(c.chat.input, w), 0)
+	if w <= 0 || py < y || py >= y+transcript {
+		return chatPosition{}, false
+	}
+	target := py - y
+	skip, drawn := c.chat.top, 0
+	for lineIndex, line := range c.chat.lines {
+		start, col, row := 0, 0, 0
+		for i, r := range line {
+			rw := ui.RuneWidth(r)
+			if r == '\n' || col > 0 && col+rw > chatRowWidth(w, row) {
+				if skip > 0 {
+					skip--
+				} else if drawn == target {
+					return chatRowPosition(lineIndex, line, start, i, row, px, x), true
+				} else {
+					drawn++
+				}
+				row++
+				start, col = i, 0
+				if r == '\n' {
+					start = i + 1
+					continue
+				}
+			}
+			col += rw
+		}
+		if skip > 0 {
+			skip--
+		} else if drawn == target {
+			return chatRowPosition(lineIndex, line, start, len(line), row, px, x), true
+		} else {
+			drawn++
+		}
+	}
+	return chatPosition{}, false
+}
+
+// chatTileMouse handles clicks, selection and the wheel inside the chat tile.
 func (c *Core) chatTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 	switch m.Action {
-	case Press, Context:
+	case Press:
 		c.FocusTerminal(panel.id)
+		c.chat.selection = chatSelection{}
+		if pos, ok := c.chatPositionAt(m.X, m.Y, x, y, w, h); ok {
+			c.chat.selection.start = pos
+			c.chat.selection.end = pos
+			c.chat.selection.dragging = true
+		}
+	case Drag, Release:
+		if !c.chat.selection.dragging {
+			return
+		}
+		if pos, ok := c.chatPositionAt(m.X, m.Y, x, y, w, h); ok {
+			c.chat.selection.end = pos
+			c.chat.selection.active = c.chat.selection.start != pos
+		}
+		if m.Action == Release {
+			c.chat.selection.dragging = false
+		}
+	case Context:
+		c.FocusTerminal(panel.id)
+		if c.chat.selection.active {
+			c.copyChatSelection()
+		}
 	case WheelUp:
 		c.chat.top = max(c.chat.top-wheelStep, 0)
 		c.chat.follow = false

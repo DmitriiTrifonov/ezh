@@ -268,7 +268,10 @@ Diagnostics appear as gutter markers, underlines and an E/W counter.
   Ctrl-q i/a/f/d        cycle / hide / full screen / detach client
 
 In an ACP chat window Enter sends the prompt, Shift-Enter or Alt-Enter inserts
-a newline, Ctrl-c cancels the turn and Esc closes the window while the agent keeps running.
+a newline and Esc closes the window while the agent keeps running. Drag selects
+transcript text; Ctrl-c or right-click copies it, and Ctrl-v inserts the copied
+text into the input. Without a selection, Ctrl-c cancels the turn. Bracketed
+paste from the terminal inserts directly into the input.
 The /clear command clears the agent context and visible transcript. Permission
 requests use the same approvals window as MCP agents: y allows, n rejects. Set
 [agents.acp] permissions = "ask" (default), "semi" or "auto" in config.toml,

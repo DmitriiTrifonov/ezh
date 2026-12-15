@@ -246,6 +246,68 @@ func TestChatTileCommandAndCollapsedChip(t *testing.T) {
 	}
 }
 
+func TestChatMouseSelectionCopiesAndPastes(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", []string{"abcdef", "abcdef"}, true, "")
+	var g ui.Grid
+	c.Render(&g)
+	index := c.terminalIndex("acp-1")
+	x, y, _, _ := c.terminalRect(index)
+	c.Mouse(Mouse{X: x + 3, Y: y, Action: Press})
+	c.Mouse(Mouse{X: x + 6, Y: y, Action: Drag})
+	c.Mouse(Mouse{X: x + 5, Y: y + 1, Action: Drag})
+	c.Mouse(Mouse{X: x + 5, Y: y + 1, Action: Release})
+	if got := c.selectedChatText(); got != "cdef\nabcd" {
+		t.Fatalf("selected text = %q", got)
+	}
+	c.Key("<C-c>")
+	if got, ok := c.TakeClipboard(); !ok || got != "cdef\nabcd" {
+		t.Fatalf("clipboard = (%q, %v)", got, ok)
+	}
+	if _, ok := c.TakeChatRequest(); ok {
+		t.Fatal("copying a selection cancelled the running turn")
+	}
+	c.Key("<C-v>")
+	if got := c.chat.input; got != "cdef\nabcd" {
+		t.Fatalf("input = %q", got)
+	}
+	c.Mouse(Mouse{X: x + 3, Y: y, Action: Context})
+	if got, ok := c.TakeClipboard(); !ok || got != "cdef\nabcd" {
+		t.Fatalf("right-click clipboard = (%q, %v)", got, ok)
+	}
+}
+
+func TestChatMouseSelectionHandlesUnicodeAndWrapping(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", []string{"я🙂z" + strings.Repeat("a", 80)}, false, "")
+	var g ui.Grid
+	c.Render(&g)
+	index := c.terminalIndex("acp-1")
+	x, y, w, _ := c.terminalRect(index)
+	c.Mouse(Mouse{X: x + 1, Y: y, Action: Press})
+	c.Mouse(Mouse{X: x + 4, Y: y, Action: Drag})
+	c.Mouse(Mouse{X: x + 4, Y: y, Action: Release})
+	if got := c.selectedChatText(); got != "я🙂" {
+		t.Fatalf("Unicode selection = %q", got)
+	}
+	c.Mouse(Mouse{X: x + 1, Y: y, Action: Press})
+	c.Mouse(Mouse{X: x + 3, Y: y + 1, Action: Drag})
+	c.Mouse(Mouse{X: x + 3, Y: y + 1, Action: Release})
+	want := "я🙂z" + strings.Repeat("a", chatRowWidth(w, 0)-ui.TextWidth("я🙂z"))
+	if got := c.selectedChatText(); got != want {
+		t.Fatalf("wrapped selection = %q, want %q", got, want)
+	}
+}
+
+func TestChatCopyWithoutSelectionStillCancels(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", []string{"agent: working"}, true, "")
+	c.Key("<C-c>")
+	if req, ok := c.TakeChatRequest(); !ok || req.Kind != ChatCancel {
+		t.Fatalf("cancel request = %+v, ok=%v", req, ok)
+	}
+}
+
 func TestChatRenderDoesNotAllocate(t *testing.T) {
 	c, _ := newCore(t, "hello\n")
 	lines := make([]string, 40)
