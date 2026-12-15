@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,8 @@ func TestACPServerHelperProcess(t *testing.T) {
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 64<<10), 8<<20)
 	var promptID json.RawMessage
+	sessionID := ""
+	sessionCount := 0
 	for in.Scan() {
 		var m struct {
 			JSONRPC string          `json:"jsonrpc"`
@@ -75,9 +78,11 @@ func TestACPServerHelperProcess(t *testing.T) {
 				},
 			})
 		case "session/new":
+			sessionCount++
+			sessionID = fmt.Sprintf("s%d", sessionCount)
 			_ = enc.Encode(map[string]any{
 				"jsonrpc": "2.0", "id": m.ID,
-				"result": map[string]any{"sessionId": "s1"},
+				"result": map[string]any{"sessionId": sessionID},
 			})
 		case "session/prompt":
 			promptID = append(json.RawMessage(nil), m.ID...)
@@ -95,7 +100,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 			_ = enc.Encode(map[string]any{
 				"jsonrpc": "2.0", "method": "session/update",
 				"params": map[string]any{
-					"sessionId": "s1",
+					"sessionId": sessionID,
 					"update": map[string]any{
 						"sessionUpdate": "agent_message_chunk",
 						"messageId":     "m1",
@@ -112,7 +117,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 					"jsonrpc": "2.0", "id": 500,
 					"method": "session/request_permission",
 					"params": map[string]any{
-						"sessionId": "s1",
+						"sessionId": sessionID,
 						"toolCall":  map[string]any{"toolCallId": "c1", "title": kind + " main.go", "kind": kind},
 						"options": []map[string]string{
 							{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
@@ -132,7 +137,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 				_ = enc.Encode(map[string]any{
 					"jsonrpc": "2.0", "method": "session/update",
 					"params": map[string]any{
-						"sessionId": "s1",
+						"sessionId": sessionID,
 						"update": map[string]any{
 							"sessionUpdate": "tool_call_update",
 							"toolCallId":    "c1",
@@ -263,13 +268,33 @@ func TestACPClearPromptClearsTranscript(t *testing.T) {
 	if len(a.lines) == 0 {
 		t.Fatal("first prompt produced no transcript")
 	}
+	oldSession := a.cli.SessionID()
 	a.prompt(" /clear ")
+	if got := a.cli.SessionID(); got == oldSession || got != "s2" {
+		t.Fatalf("/clear session = %q, want a new session after %q", got, oldSession)
+	}
+	a.mu.Lock()
+	if len(a.lines) != 0 {
+		t.Fatalf("/clear left old transcript lines: %q", a.lines)
+	}
+	a.mu.Unlock()
+	a.prompt("second message")
+	if got := a.cli.SessionID(); got != "s2" {
+		t.Fatalf("prompt after clear changed session to %q", got)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	found := false
 	for _, line := range a.lines {
-		if strings.HasPrefix(line, "connected to") || strings.HasPrefix(line, "you:") {
-			t.Fatalf("/clear left old transcript lines: %q", a.lines)
+		if line == "you: second message" {
+			found = true
 		}
+		if strings.HasPrefix(line, "connected to") || line == "you: first message" || strings.Contains(line, "/clear") {
+			t.Fatalf("new chat contains old transcript lines: %q", a.lines)
+		}
+	}
+	if !found {
+		t.Fatalf("prompt after clear was not accepted: %q", a.lines)
 	}
 }
 

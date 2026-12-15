@@ -388,27 +388,22 @@ func (s *Session) handleChatRequest(req core.ChatRequest) {
 }
 
 func (a *acpAgent) prompt(text string) {
+	if strings.TrimSpace(text) == "/clear" {
+		a.clearSession()
+		return
+	}
 	a.mu.Lock()
 	if a.busy || a.closed {
 		a.mu.Unlock()
 		return
 	}
 	a.busy = true
-	clear := strings.TrimSpace(text) == "/clear"
-	if clear {
-		a.lines = a.lines[:0]
-		a.messageKey = ""
-	} else {
-		a.lines = append(a.lines, "you: "+text)
-		if strings.HasPrefix(text, "/") {
-			a.lines = append(a.lines, "")
-		}
+	a.lines = append(a.lines, "you: "+text)
+	if strings.HasPrefix(text, "/") {
+		a.lines = append(a.lines, "")
 	}
 	a.mu.Unlock()
 	a.s.run(func(c *core.Core) {
-		if clear {
-			c.ClearChat(a.id)
-		}
 		c.SetChatBusy(a.id, true, "working")
 	})
 	a.s.invalidateClients()
@@ -437,6 +432,46 @@ func (a *acpAgent) prompt(text string) {
 	a.s.run(func(c *core.Core) { c.SetChatBusy(a.id, false, "") })
 	a.s.invalidateClients()
 	a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.prompt", Detail: firstLine(text), Result: "ok"})
+}
+
+func (a *acpAgent) clearSession() {
+	a.mu.Lock()
+	if a.busy || a.closed {
+		a.mu.Unlock()
+		return
+	}
+	a.busy = true
+	a.mu.Unlock()
+	a.s.run(func(c *core.Core) { c.SetChatBusy(a.id, true, "starting new chat") })
+	a.s.invalidateClients()
+
+	ctx := a.s.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	_, err := a.cli.NewSession(ctx, a.dir)
+	cancel()
+	if err != nil {
+		a.mu.Lock()
+		a.busy = false
+		a.mu.Unlock()
+		a.line("error: new chat: " + err.Error())
+		a.s.run(func(c *core.Core) { c.SetChatBusy(a.id, false, "") })
+		return
+	}
+
+	a.mu.Lock()
+	a.lines = a.lines[:0]
+	a.messageKey = ""
+	a.busy = false
+	a.mu.Unlock()
+	a.s.run(func(c *core.Core) {
+		c.ClearChat(a.id)
+		c.SetChatBusy(a.id, false, "")
+	})
+	a.s.invalidateClients()
+	a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.session.new", Detail: "/clear", Result: "ok"})
 }
 
 func (a *acpAgent) line(text string) {
