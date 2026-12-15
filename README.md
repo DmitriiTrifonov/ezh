@@ -27,6 +27,24 @@
 
 ## Install
 
+### Prebuilt binaries (macOS & Linux)
+
+Install the latest release (with tree-sitter support and SHA-256 checksum verification) into `~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/DmitriiTrifonov/ezh/main/install.sh | sh
+```
+
+Pin a version or pick another directory:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/DmitriiTrifonov/ezh/main/install.sh | sh -s -- --version v0.1.28 --bin-dir ~/.local/bin
+```
+
+Prebuilt `.tar.gz` archives (`darwin`/`linux`, `amd64`/`arm64`) and `checksums.txt` are also attached to every [GitHub Release](https://github.com/DmitriiTrifonov/ezh/releases).
+
+### Via `go install`
+
 Requires Go 1.27+. The default tree-sitter build also needs a C compiler:
 
 ```sh
@@ -50,6 +68,8 @@ ezh path/to/file
 ```sh
 make build          # bin/ezh
 make check          # go vet + CGO and pure-Go test matrices
+make size-check     # verify binary <= 15 MiB budget
+make package        # build release tarball + checksums.txt in dist/
 bin/ezh path/to/file
 ```
 

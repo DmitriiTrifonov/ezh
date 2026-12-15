@@ -1,0 +1,221 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.1.28)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            os: ubuntu-24.04
+          - name: darwin-arm64
+            os: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet and test (CGO + pure-Go)
+        run: make check
+
+  build:
+    name: build (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            goos: linux
+            goarch: amd64
+            native: true
+            file_arch: x86-64
+          - runner: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+            native: true
+            file_arch: aarch64
+          - runner: macos-15
+            goos: darwin
+            goarch: arm64
+            native: true
+            file_arch: arm64
+          - runner: macos-15
+            goos: darwin
+            goarch: amd64
+            native: false
+            file_arch: x86_64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag="${INPUT_TAG:-$REF_NAME}"
+          case "$tag" in
+            v*) ;;
+            *)
+              echo "Release tag must start with 'v' (got: $tag)" >&2
+              exit 1
+              ;;
+          esac
+          ver="${tag#v}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+
+      - name: Build binary (CGO enabled)
+        env:
+          CGO_ENABLED: "1"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          VERSION: ${{ steps.meta.outputs.tag }}
+        run: |
+          mkdir -p dist/stage dist/out
+          go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o dist/stage/ezh ./cmd/ezh
+
+      - name: Verify binary size budget (<= 15 MiB)
+        run: |
+          size="$(wc -c < dist/stage/ezh | tr -d ' ')"
+          echo "Binary size: ${size} bytes"
+          if [ "$size" -gt 15728640 ]; then
+            echo "Binary exceeds 15 MiB budget (${size} > 15728640)" >&2
+            exit 1
+          fi
+
+      - name: Verify architecture and version
+        env:
+          NATIVE: ${{ matrix.native }}
+          EXPECTED_ARCH: ${{ matrix.file_arch }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          file dist/stage/ezh
+          file dist/stage/ezh | grep -qi "$EXPECTED_ARCH"
+          if [ "$NATIVE" = "true" ]; then
+            actual="$(./dist/stage/ezh version)"
+            echo "$actual"
+            test "$actual" = "ezh ${TAG}"
+          fi
+
+      - name: Package tarball
+        env:
+          VER: ${{ steps.meta.outputs.version }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          cp LICENSE README.md dist/stage/
+          archive="ezh_${VER}_${GOOS}_${GOARCH}.tar.gz"
+          tar -C dist/stage -czf "dist/out/${archive}" ezh LICENSE README.md
+          ls -lh "dist/out/${archive}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/out/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: publish release
+    needs: [test, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          LC_ALL=C sha256sum ezh_*.tar.gz > checksums.txt
+          cat checksums.txt
+
+      - name: Smoke-test install.sh against built artifacts
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag="${INPUT_TAG:-$REF_NAME}"
+          python3 -m http.server 18080 --bind 127.0.0.1 --directory dist >/dev/null 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          sleep 1
+          install_dir="$(mktemp -d)"
+          EZH_RELEASE_URL="http://127.0.0.1:18080" \
+            EZH_VERSION="$tag" \
+            EZH_INSTALL_DIR="$install_dir" \
+            sh ./install.sh
+          test "$("$install_dir/ezh" version)" = "ezh ${tag}"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag="${INPUT_TAG:-$REF_NAME}"
+          cp install.sh dist/install.sh
+          prerelease_flag=""
+          case "$tag" in
+            *-*) prerelease_flag="--prerelease" ;;
+          esac
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/ezh_*.tar.gz dist/checksums.txt dist/install.sh --clobber
+          else
+            gh release create "$tag" \
+              dist/ezh_*.tar.gz dist/checksums.txt dist/install.sh \
+              --title "$tag" \
+              --generate-notes \
+              $prerelease_flag
+          fi

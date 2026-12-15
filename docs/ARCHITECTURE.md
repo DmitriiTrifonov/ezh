@@ -564,3 +564,4 @@ ezh mcp config --client antigravity
 - **Плагины:** Lua 5.1 (gopher-lua) + process-плагины по JSON-RPC; WASM — только если появится реальная потребность (раздел 10).
 - **ОС:** macOS и Linux; Windows — через WSL.
 - **Файлы:** всё в одной папке `EZH_HOME` (раздел 11).
+- **CI и релизы:** GitHub Actions проверяет `gofmt`, `sh -n install.sh`, `make check` (CGO + pure-Go) и бюджет размера `<= 15 MiB` на Linux и macOS (`.github/workflows/ci.yml`). По тегу `v*` (или вручную через `workflow_dispatch`) `.github/workflows/release.yml` собирает CGO-бинарники с tree-sitter для `linux/amd64`, `linux/arm64`, `darwin/arm64` и `darwin/amd64`, упаковывает `ezh_<ver>_<os>_<arch>.tar.gz` с `checksums.txt`, прогоняет smoke-тест `install.sh` и публикует GitHub Release; `install.sh` ставит бинарь атомарно в `~/.local/bin` с проверкой SHA-256.
