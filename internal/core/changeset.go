@@ -107,6 +107,25 @@ func (c *Core) ChangesetPending(agentName string) bool {
 	return len(c.changeset.files[agentName]) > 0
 }
 
+// AcceptAgentChanges resolves every pending diff from agentName without
+// changing the current buffer text and closes that agent's active review.
+func (c *Core) AcceptAgentChanges(agentName string) int {
+	files := c.changeset.files[agentName]
+	accepted := len(files)
+	if accepted == 0 {
+		return 0
+	}
+	delete(c.changeset.files, agentName)
+	c.bumpChangeset()
+	if c.review.kind == reviewChangeset && c.review.agent == agentName {
+		c.review = reviewState{}
+	}
+	if c.palette.kind == paletteAgentChanges {
+		c.palette = paletteState{}
+	}
+	return accepted
+}
+
 // changesetForPath returns the first pending change for path across all
 // agents, or nil.
 func (c *Core) changesetForPath(path string) *agentChange {

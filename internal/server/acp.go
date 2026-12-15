@@ -76,6 +76,14 @@ func (s *Session) setACPPermissions(id, permissions string) error {
 	}
 	a.permissions = mode
 	a.mu.Unlock()
+	if mode == config.ACPAuto {
+		s.run(func(c *core.Core) {
+			if accepted := c.AcceptAgentChanges(id); accepted > 0 {
+				c.Info(fmt.Sprintf("ACP agent %s: auto accepted %d pending file(s)", id, accepted))
+			}
+		})
+		s.invalidateClients()
+	}
 	a.line("permissions: " + mode)
 	s.journal.Append(agent.Entry{Agent: id, Method: "acp.permissions", Detail: mode, Result: "ok"})
 	return nil

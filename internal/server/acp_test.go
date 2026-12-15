@@ -429,8 +429,22 @@ func TestACPPermissionModeSwitchAtRuntime(t *testing.T) {
 		t.Fatalf("initial mode = %q", got)
 	}
 
+	s.run(func(c *core.Core) {
+		before, text, _ := c.BufferTextPath("")
+		after, _ := c.EditAtPath("", before.Version, 0, 0, "// proposed\n", core.AuthorAgent)
+		c.NoteAgentEdit(info.ID, before.Path, text, before.Version, after.Version)
+		_, _ = c.OpenChangeset(info.ID)
+	})
 	callT[bool](t, cli, proto.MethodAgentPermissions, proto.AgentPermissionsParams{
 		ID: info.ID, Permissions: config.ACPAuto,
+	})
+	s.run(func(c *core.Core) {
+		if c.ChangesetPending(info.ID) {
+			t.Error("auto mode left pending changesets")
+		}
+		if _, active := c.ActiveReview(); active {
+			t.Error("auto mode left the changeset review open")
+		}
 	})
 	if got := a.permissionMode(); got != config.ACPAuto {
 		t.Fatalf("switched mode = %q", got)

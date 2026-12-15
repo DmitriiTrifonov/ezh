@@ -201,3 +201,32 @@ func TestChangesetRejectStale(t *testing.T) {
 		t.Fatalf("stale reject changed the buffer to %q", got)
 	}
 }
+
+func TestAcceptAgentChangesOnlyResolvesSelectedAgent(t *testing.T) {
+	c, path := newCore(t, "before\n")
+	before, text, err := c.BufferTextPath("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := c.EditAtPath("", before.Version, 0, 0, "agent ", AuthorAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.NoteAgentEdit("auto-agent", path, text, before.Version, after.Version)
+	c.NoteAgentEdit("other-agent", path, text, before.Version, after.Version)
+	if _, err := c.OpenChangeset("auto-agent"); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.AcceptAgentChanges("auto-agent"); got != 1 {
+		t.Fatalf("accepted = %d, want 1", got)
+	}
+	if c.ChangesetPending("auto-agent") || !c.ChangesetPending("other-agent") {
+		t.Fatalf("pending auto=%v other=%v", c.ChangesetPending("auto-agent"), c.ChangesetPending("other-agent"))
+	}
+	if _, active := c.ActiveReview(); active {
+		t.Fatal("accepted agent review is still active")
+	}
+	if _, got, _ := c.BufferTextPath(""); got != "agent before\n" {
+		t.Fatalf("accepting changes altered the text: %q", got)
+	}
+}
