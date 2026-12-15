@@ -167,6 +167,10 @@ func TestPTYExternalEditUnopenedAndNewFiles(t *testing.T) {
 	}
 	dir := t.TempDir()
 	runGit(t, dir, "init", "-b", "main")
+	t.Setenv("GIT_AUTHOR_NAME", "Test Author")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "Test Author")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
 	mainPath := filepath.Join(dir, "main.go")
 	otherPath := filepath.Join(dir, "other.go")
 	if err := os.WriteFile(mainPath, []byte("package main\n"), 0o644); err != nil {
