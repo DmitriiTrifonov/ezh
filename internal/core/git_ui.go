@@ -1300,6 +1300,9 @@ func (c *Core) openCommit(message string) {
 		return
 	}
 	c.requestGitRefresh()
+	if message == "" {
+		message = c.git.lastCommitMessage
+	}
 	c.git.commit = commitState{
 		active:  true,
 		message: []rune(message),
@@ -1605,6 +1608,7 @@ func (c *Core) startCommit() {
 	}
 	c.git.commit.busy = true
 	c.git.commit.err = ""
+	c.git.pendingCommitMessage = message
 	c.git.req = &GitRequest{
 		Kind: GitCommit, Message: message, Paths: paths, Amend: c.git.commit.amend,
 	}
@@ -1612,6 +1616,12 @@ func (c *Core) startCommit() {
 
 // CommitSucceeded closes the commit window after the session committed.
 func (c *Core) CommitSucceeded(hash string) {
+	if c.git.pendingCommitMessage != "" {
+		c.git.lastCommitMessage = c.git.pendingCommitMessage
+		c.git.pendingCommitMessage = ""
+	} else if msg := strings.TrimSpace(string(c.git.commit.message)); msg != "" {
+		c.git.lastCommitMessage = msg
+	}
 	c.git.commit = commitState{}
 	c.CloseTerminal(commitPanelID)
 	short := hash
@@ -1625,6 +1635,7 @@ func (c *Core) CommitSucceeded(hash string) {
 // CommitFailed keeps the window open with the error.
 func (c *Core) CommitFailed(err error) {
 	c.git.commit.busy = false
+	c.git.pendingCommitMessage = ""
 	if err == nil {
 		c.git.commit.err = ""
 		return

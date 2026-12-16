@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -894,5 +895,99 @@ func TestCommitFilenameClickOpensDiff(t *testing.T) {
 				t.Fatalf("diff request = (%+v, %v), want staged=%v", req, ok, tc.staged)
 			}
 		})
+	}
+}
+
+func TestCommitRemembersLastMessageInSession(t *testing.T) {
+	c, _ := newCore(t, "one\n")
+	setTestGit(t, c, git.Status{
+		Branch: "main",
+		Files:  []git.FileStatus{{Path: "main.go", Index: '.', Worktree: 'M', Unstaged: true}},
+	}, nil, nil)
+
+	// Fresh session starts with an empty message.
+	keys(c, ":git commit<CR>")
+	if got := string(c.git.commit.message); got != "" {
+		t.Fatalf("initial commit message = %q, want empty", got)
+	}
+
+	// Failed commit does not store a last message.
+	c.Key("<Tab>")
+	for _, k := range []string{"f", "a", "i", "l"} {
+		c.Key(k)
+	}
+	c.Key("<C-s>")
+	c.CommitFailed(errors.New("hook rejected"))
+	c.Key("<Esc>")
+
+	keys(c, ":git commit<CR>")
+	if got := string(c.git.commit.message); got != "" {
+		t.Fatalf("message after failed commit = %q, want empty", got)
+	}
+
+	// Successful commit stores the trimmed message (including multiple lines).
+	c.Key("<Tab>")
+	for _, k := range []string{"f", "i", "x", ":", " ", "a", "<CR>", "d", "e", "t", "a", "i", "l"} {
+		c.Key(k)
+	}
+	c.Key("<C-s>")
+	req, ok := c.TakeGitRequest()
+	if !ok || req.Kind != GitCommit || req.Message != "fix: a\ndetail" {
+		t.Fatalf("commit request = (%+v, %v)", req, ok)
+	}
+	c.CommitSucceeded("1111111111111111111111111111111111111111")
+
+	// Next open without -m pre-fills the last successful commit message.
+	keys(c, ":git commit<CR>")
+	if got := string(c.git.commit.message); got != "fix: a\ndetail" {
+		t.Fatalf("prefilled message = %q, want %q", got, "fix: a\ndetail")
+	}
+
+	// Editing and cancelling with Esc discards the draft without losing the remembered message.
+	c.Key("<Tab>")
+	c.Key("<C-u>")
+	c.Key("x")
+	c.Key("<Esc>")
+	keys(c, ":git commit<CR>")
+	if got := string(c.git.commit.message); got != "fix: a\ndetail" {
+		t.Fatalf("message after Esc cancel = %q, want %q", got, "fix: a\ndetail")
+	}
+	c.Key("<Esc>")
+
+	// Explicit -m overrides the pre-filled message without replacing it until committed.
+	keys(c, ":git commit -m override<CR>")
+	if got := string(c.git.commit.message); got != "override" {
+		t.Fatalf("explicit -m message = %q, want %q", got, "override")
+	}
+	c.Key("<Esc>")
+	keys(c, ":git commit<CR>")
+	if got := string(c.git.commit.message); got != "fix: a\ndetail" {
+		t.Fatalf("message after cancelled -m = %q, want %q", got, "fix: a\ndetail")
+	}
+
+	// Even if the user presses Esc while a commit is in flight, success still remembers it.
+	c.Key("<Tab>")
+	c.Key("<C-u>")
+	for _, k := range []string{"s", "e", "c", "o", "n", "d"} {
+		c.Key(k)
+	}
+	c.Key("<C-s>")
+	if _, ok := c.TakeGitRequest(); !ok {
+		t.Fatal("expected GitCommit request")
+	}
+	c.Key("<Esc>")
+	c.CommitSucceeded("2222222222222222222222222222222222222222")
+
+	keys(c, ":git commit<CR>")
+	if got := string(c.git.commit.message); got != "second" {
+		t.Fatalf("message after in-flight Esc + success = %q, want %q", got, "second")
+	}
+	c.Key("<Esc>")
+
+	// Switching git repo resets the remembered message.
+	c.SetGitRepo(t.TempDir())
+	c.openCommit("")
+	if got := string(c.git.commit.message); got != "" {
+		t.Fatalf("message after SetGitRepo = %q, want empty", got)
 	}
 }

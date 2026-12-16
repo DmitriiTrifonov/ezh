@@ -173,40 +173,42 @@ type gitViewState struct {
 }
 
 type gitState struct {
-	root              string
-	summary           string
-	branch            string
-	upstream          string
-	ahead             int
-	behind            int
-	status            []git.FileStatus
-	byPath            map[string]git.FileStatus // keyed by absolute path
-	diffPath          string
-	headHunks         []git.Hunk
-	workHunks         []git.Hunk
-	marks             []gitMark
-	marksPath         string
-	blamePath         string
-	blameLine         int // 1-based line the text belongs to
-	blameText         string
-	showBlame         bool
-	signs             bool // the active file is inside the repository
-	commit            commitState
-	view              gitViewState
-	branches          []git.Branch
-	branchRows        []gitBranchRow
-	branchSelected    int
-	branchTop         int
-	openBranchPalette bool
-	branchForm        gitBranchForm
-	buttons           []gitButtonHit
-	busy              string
-	tileStatus        string
-	clickRow          int
-	clickAt           time.Time
-	menuBranch        git.Branch
-	menuCommit        git.Commit
-	req               *GitRequest
+	root                 string
+	summary              string
+	branch               string
+	upstream             string
+	ahead                int
+	behind               int
+	status               []git.FileStatus
+	byPath               map[string]git.FileStatus // keyed by absolute path
+	diffPath             string
+	headHunks            []git.Hunk
+	workHunks            []git.Hunk
+	marks                []gitMark
+	marksPath            string
+	blamePath            string
+	blameLine            int // 1-based line the text belongs to
+	blameText            string
+	showBlame            bool
+	signs                bool // the active file is inside the repository
+	commit               commitState
+	lastCommitMessage    string
+	pendingCommitMessage string
+	view                 gitViewState
+	branches             []git.Branch
+	branchRows           []gitBranchRow
+	branchSelected       int
+	branchTop            int
+	openBranchPalette    bool
+	branchForm           gitBranchForm
+	buttons              []gitButtonHit
+	busy                 string
+	tileStatus           string
+	clickRow             int
+	clickAt              time.Time
+	menuBranch           git.Branch
+	menuCommit           git.Commit
+	req                  *GitRequest
 }
 
 // SetGitRepo tells the core which worktree it is editing. The session calls
@@ -234,6 +236,8 @@ func (c *Core) SetGitRepo(root string) {
 	c.git.branches = nil
 	c.git.branchRows = nil
 	c.git.branchForm = gitBranchForm{}
+	c.git.lastCommitMessage = ""
+	c.git.pendingCommitMessage = ""
 	c.git.busy = ""
 	c.git.showBlame = root != ""
 	c.updateGitTileStatus()
