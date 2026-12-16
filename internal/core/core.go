@@ -68,6 +68,7 @@ type Core struct {
 	changeset              changesetState
 	changesetResolvedAgent string
 	changesetResolvedPath  string
+	reviewAutoAgent        string
 	agentReq               *AgentRequest
 	taskReq                *TaskRequest
 	pluginReq              *PluginRequest

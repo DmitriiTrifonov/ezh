@@ -284,6 +284,24 @@ func (s *Session) allAgents() []agent.Info {
 	return append(list, s.acpList()...)
 }
 
+func (s *Session) isPTYAgent(id string) bool {
+	if id == "" {
+		return false
+	}
+	_, info, ok := s.agents.Get(id)
+	return ok && info.Running
+}
+
+func (s *Session) enableReviewSessionAuto(id string) {
+	if err := s.setAgentPermissions(id, config.ACPAuto); err != nil {
+		s.run(func(c *core.Core) { c.Warn("agent: " + rpcText(err)) })
+		return
+	}
+	s.run(func(c *core.Core) {
+		c.Info("agent " + id + ": auto-accepting diffs for this session")
+	})
+}
+
 func (s *Session) agentAuto(id string) bool {
 	for _, info := range s.allAgents() {
 		if info.ID == id {

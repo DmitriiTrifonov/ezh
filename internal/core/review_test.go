@@ -140,3 +140,35 @@ func TestPanelRenderDoesNotAllocate(t *testing.T) {
 		t.Errorf("review: %v allocations per frame", n)
 	}
 }
+
+func TestBlockingReviewWrapsOptionsToTwoLines(t *testing.T) {
+	c, _ := newCore(t, "a\n")
+	c.Resize(48, 12)
+	c.ShowReview("tab", "main.go", "a\n", "b\n")
+	if got := c.reviewFooterRows(48, 12); got != 2 {
+		t.Fatalf("footer rows at width 48 = %d, want 2", got)
+	}
+	var g ui.Grid
+	c.Render(&g)
+	row1 := gridRow(&g, g.H-3)
+	row2 := gridRow(&g, g.H-2)
+	if !strings.Contains(row1, "REVIEW main.go") || !strings.Contains(row1, "y accept") || !strings.Contains(row1, "n reject") {
+		t.Fatalf("row1 missing header/options: %q", row1)
+	}
+	if !strings.Contains(row2, "Ctrl-q d detach") || !strings.Contains(row2, reviewAcceptLabel) || !strings.Contains(row2, reviewDeclineLabel) {
+		t.Fatalf("row2 missing wrapped option or buttons: %q", row2)
+	}
+	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
+		t.Errorf("2-line blocking review allocated %v times per frame", n)
+	}
+}
+
+func gridRow(g *ui.Grid, y int) string {
+	var b strings.Builder
+	for x := 0; x < g.W; x++ {
+		if ch := g.At(x, y).Ch; ch != 0 {
+			b.WriteRune(ch)
+		}
+	}
+	return b.String()
+}

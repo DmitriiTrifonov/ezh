@@ -19,6 +19,7 @@ type agentChange struct {
 	baseVersion uint64
 	version     uint64
 	created     bool // newly created file; declining all removes it from disk
+	sessionAuto bool // PTY agent supports session-scoped auto-accept from diff
 }
 
 type changesetState struct {
@@ -81,6 +82,37 @@ func (c *Core) MarkAgentCreated(agentName, path string) {
 	if ch := c.changeset.files[agentName][path]; ch != nil {
 		ch.created = true
 	}
+}
+
+// MarkAgentSessionAuto marks a pending changeset entry as belonging to a
+// running PTY agent whose diff review can switch to session-scoped auto-accept.
+func (c *Core) MarkAgentSessionAuto(agentName, path string) {
+	if ch := c.changeset.files[agentName][path]; ch != nil {
+		ch.sessionAuto = true
+	}
+	if c.review.kind == reviewChangeset && c.review.agent == agentName && c.review.path == path && !c.review.sessionAuto {
+		c.review.sessionAuto = true
+		c.review.options = changesetReviewOptions(true)
+	}
+}
+
+// clearAgentSessionAuto disables the session auto-accept option once a PTY
+// agent has exited or been closed.
+func (c *Core) clearAgentSessionAuto(agentName string) {
+	for _, ch := range c.changeset.files[agentName] {
+		ch.sessionAuto = false
+	}
+	if c.review.kind == reviewChangeset && c.review.agent == agentName && c.review.sessionAuto {
+		c.review.sessionAuto = false
+		c.review.options = changesetReviewOptions(false)
+	}
+}
+
+func changesetReviewOptions(sessionAuto bool) []string {
+	if sessionAuto {
+		return changesetAutoHintOptions
+	}
+	return changesetReviewHintOptions
 }
 
 // ChangesetAgent returns the first agent with pending changes.
@@ -297,11 +329,12 @@ func (c *Core) openChangesetFile(agentName, path string) error {
 		return err
 	}
 	c.review = reviewState{
-		kind:    reviewChangeset,
-		agent:   agentName,
-		path:    path,
-		base:    ch.baseline,
-		version: c.versionOf(path),
+		kind:        reviewChangeset,
+		agent:       agentName,
+		path:        path,
+		base:        ch.baseline,
+		version:     c.versionOf(path),
+		sessionAuto: ch.sessionAuto,
 	}
 	c.review.title = filepath.Base(path)
 	if err := c.rebuildChangesetReview(current); err != nil {
@@ -367,8 +400,9 @@ func (c *Core) rebuildChangesetReview(current string) error {
 	if c.review.selected < 0 {
 		c.review.selected = 0
 	}
-	c.review.status = fmt.Sprintf(" REVIEW %s  hunk %d/%d  y accept · n revert · ]h/[h · Y accept all · N decline+save · Ctrl-s save · q close",
+	c.review.status = fmt.Sprintf(" REVIEW %s  hunk %d/%d",
 		c.review.title, c.review.selected+1, len(hunks))
+	c.review.options = changesetReviewOptions(c.review.sessionAuto)
 	return nil
 }
 
@@ -395,22 +429,28 @@ func (c *Core) changesetKey(key string) ReviewDecision {
 		c.selectHunk(-1)
 		return ReviewNone
 	case "j", "<Down>":
-		c.review.top = min(c.review.top+1, max(len(c.review.lines)-c.textRows(), 0))
+		c.review.top = min(c.review.top+1, max(len(c.review.lines)-c.reviewTextRows(), 0))
 		return ReviewNone
 	case "k", "<Up>":
 		c.review.top = max(c.review.top-1, 0)
 		return ReviewNone
 	case "<PgDn>":
-		c.review.top = min(c.review.top+c.textRows(), max(len(c.review.lines)-c.textRows(), 0))
+		c.review.top = min(c.review.top+c.reviewTextRows(), max(len(c.review.lines)-c.reviewTextRows(), 0))
 		return ReviewNone
 	case "<PgUp>":
-		c.review.top = max(c.review.top-c.textRows(), 0)
+		c.review.top = max(c.review.top-c.reviewTextRows(), 0)
 		return ReviewNone
 	case "<C-s>":
 		if _, _, err := c.SaveBufferPath(c.review.path); err != nil {
 			c.review.status = " ERROR " + err.Error()
 		} else {
 			c.review.status = " REVIEW " + c.review.title + " saved"
+		}
+		c.review.options = changesetReviewOptions(c.review.sessionAuto)
+		return ReviewNone
+	case "a", "A", "ф", "Ф":
+		if c.review.sessionAuto {
+			c.autoAcceptSessionChangeset()
 		}
 		return ReviewNone
 	case "y", "Y", "н", "Н":
@@ -438,6 +478,18 @@ func (c *Core) selectHunk(delta int) {
 	c.review.selected = (c.review.selected + delta + len(c.review.hunks)) % len(c.review.hunks)
 	h := c.review.hunks[c.review.selected]
 	c.review.top = max(h.dispStart-2, 0)
+	c.review.status = fmt.Sprintf(" REVIEW %s  hunk %d/%d",
+		c.review.title, c.review.selected+1, len(c.review.hunks))
+}
+
+func (c *Core) autoAcceptSessionChangeset() {
+	agentName, path := c.review.agent, c.review.path
+	if agentName == "" {
+		return
+	}
+	c.AcceptAgentChanges(agentName)
+	c.changesetResolvedAgent, c.changesetResolvedPath = agentName, path
+	c.reviewAutoAgent = agentName
 }
 
 func (c *Core) currentText() string {
@@ -573,6 +625,14 @@ func (c *Core) TakeChangesetResolved() (agentName, path string, ok bool) {
 	agentName, path = c.changesetResolvedAgent, c.changesetResolvedPath
 	c.changesetResolvedAgent, c.changesetResolvedPath = "", ""
 	return agentName, path, agentName != ""
+}
+
+// TakeReviewAutoAgent reports that the user chose session-scoped auto-accept
+// from a PTY diff review and returns that agent's ID.
+func (c *Core) TakeReviewAutoAgent() (string, bool) {
+	id := c.reviewAutoAgent
+	c.reviewAutoAgent = ""
+	return id, id != ""
 }
 
 func splitTextLines(text string) ([]string, bool) {

@@ -217,6 +217,7 @@ func removeCollapsed(list []collapsedPanel, id string) []collapsedPanel {
 // :agent close stops the process instead of keeping its final screen, so the
 // freed space returns to the editor even when keys were going to the buffer.
 func (c *Core) CloseTerminal(id string) bool {
+	c.clearAgentSessionAuto(id)
 	c.collapsed = removeCollapsed(c.collapsed, id)
 	if c.chat.id == id {
 		c.chat.active = false

@@ -610,6 +610,9 @@ func (s *Session) loop() {
 				if agentID != "" && beforeErr == nil {
 					if after, newText, err := s.core.BufferTextPath(path); err == nil && after.Version != before.Version && newText != oldText {
 						s.core.NoteAgentEdit(agentID, path, oldText, before.Version, after.Version)
+						if s.isPTYAgent(agentID) {
+							s.core.MarkAgentSessionAuto(agentID, path)
+						}
 						if _, active := s.core.ActiveReview(); !active {
 							_, _ = s.core.OpenChangeset(agentID)
 						}
@@ -723,6 +726,9 @@ func (s *Session) handleExternalEdit(ev externalEdit) {
 		c.NoteAgentEdit(ev.agentID, ev.path, baseline, 0, after.Version)
 		if s.git != nil && !tracked {
 			c.MarkAgentCreated(ev.agentID, ev.path)
+		}
+		if s.isPTYAgent(ev.agentID) {
+			c.MarkAgentSessionAuto(ev.agentID, ev.path)
 		}
 		if _, active := c.ActiveReview(); !active {
 			_, _ = c.OpenChangeset(ev.agentID)

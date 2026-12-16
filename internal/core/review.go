@@ -18,8 +18,17 @@ const (
 )
 
 const (
-	reviewAcceptLabel  = "[Accept]"
-	reviewDeclineLabel = "[Decline]"
+	reviewAcceptLabel    = "[Accept]"
+	reviewAutoLabel      = "[Auto session]"
+	reviewAutoShortLabel = "[Auto]"
+	reviewDeclineLabel   = "[Decline]"
+)
+
+var (
+	blockingReviewOptions      = []string{"y accept", "n reject", "Ctrl-q d detach"}
+	blockingReviewErrorOptions = []string{"n reject"}
+	changesetReviewHintOptions = []string{"y accept", "n revert", "]h/[h", "Y accept all", "N decline+save", "Ctrl-s save", "q close"}
+	changesetAutoHintOptions   = []string{"y accept", "n revert", "a auto", "]h/[h", "Y accept all", "N decline+save", "Ctrl-s save", "q close"}
 )
 
 type reviewKind uint8
@@ -31,31 +40,34 @@ const (
 )
 
 type reviewState struct {
-	kind   reviewKind
-	id     string
-	title  string
-	status string
-	lines  []string
-	top    int
-	err    string
+	kind    reviewKind
+	id      string
+	title   string
+	status  string
+	options []string
+	lines   []string
+	top     int
+	err     string
 
 	// Changeset review (reviewChangeset).
-	agent    string
-	path     string
-	base     string
-	version  uint64
-	hunks    []changesetHunk
-	selected int
+	agent       string
+	path        string
+	base        string
+	version     uint64
+	hunks       []changesetHunk
+	selected    int
+	sessionAuto bool // PTY agent supports session-scoped auto-accept from diff
 }
 
 // ShowReview opens a unified diff without changing the document.
 func (c *Core) ShowReview(id, title, oldText, newText string) {
 	c.review = reviewState{
-		kind:   reviewBlocking,
-		id:     id,
-		title:  title,
-		status: " REVIEW " + title + "  y accept · n reject · Ctrl-q d detach",
-		lines:  unifiedDiff(oldText, newText),
+		kind:    reviewBlocking,
+		id:      id,
+		title:   title,
+		status:  " REVIEW " + title,
+		options: blockingReviewOptions,
+		lines:   unifiedDiff(oldText, newText),
 	}
 	c.detachPrefix = false
 }
@@ -81,10 +93,12 @@ func (c *Core) CloseReview() { c.review = reviewState{}; c.detachPrefix = false 
 func (c *Core) SetReviewError(err error) {
 	if err == nil {
 		c.review.err = ""
-		c.review.status = " REVIEW " + c.review.title + "  y accept · n reject · Ctrl-q d detach"
+		c.review.status = " REVIEW " + c.review.title
+		c.review.options = blockingReviewOptions
 	} else {
 		c.review.err = err.Error()
-		c.review.status = " ERROR " + c.review.err + "  n reject"
+		c.review.status = " ERROR " + c.review.err
+		c.review.options = blockingReviewErrorOptions
 	}
 }
 
@@ -152,13 +166,13 @@ func (c *Core) ReviewKey(key string) ReviewDecision {
 	case "n", "N", "т", "Т":
 		return ReviewReject
 	case "j", "<Down>":
-		c.review.top = min(c.review.top+1, max(len(c.review.lines)-c.textRows(), 0))
+		c.review.top = min(c.review.top+1, max(len(c.review.lines)-c.reviewTextRows(), 0))
 	case "k", "<Up>":
 		c.review.top = max(c.review.top-1, 0)
 	case "<PgDn>":
-		c.review.top = min(c.review.top+c.textRows(), max(len(c.review.lines)-c.textRows(), 0))
+		c.review.top = min(c.review.top+c.reviewTextRows(), max(len(c.review.lines)-c.reviewTextRows(), 0))
 	case "<PgUp>":
-		c.review.top = max(c.review.top-c.textRows(), 0)
+		c.review.top = max(c.review.top-c.reviewTextRows(), 0)
 	}
 	return ReviewNone
 }
@@ -184,20 +198,95 @@ func (c *Core) ReviewMouse(m Mouse) ReviewDecision {
 	if m.Y != height-2 {
 		return ReviewNone
 	}
-	acceptX, declineX := reviewButtonPositions(width)
-	if m.X >= acceptX && m.X < acceptX+len(reviewAcceptLabel) {
+	btns := layoutReviewButtons(width, c.reviewHasAuto())
+	if m.X >= btns.accept.x && m.X < btns.accept.x+len(btns.accept.label) {
 		return c.ReviewKey("Y")
 	}
-	if m.X >= declineX && m.X < declineX+len(reviewDeclineLabel) {
+	if btns.auto.label != "" && m.X >= btns.auto.x && m.X < btns.auto.x+len(btns.auto.label) {
+		return c.ReviewKey("a")
+	}
+	if m.X >= btns.decline.x && m.X < btns.decline.x+len(btns.decline.label) {
 		return c.ReviewKey("N")
 	}
 	return ReviewNone
 }
 
+type reviewButton struct {
+	x     int
+	label string
+}
+
+type reviewButtons struct {
+	accept  reviewButton
+	auto    reviewButton
+	decline reviewButton
+	startX  int
+	width   int
+}
+
+func (c *Core) reviewHasAuto() bool {
+	return c.review.kind == reviewChangeset && c.review.sessionAuto
+}
+
+func layoutReviewButtons(width int, showAuto bool) reviewButtons {
+	if !showAuto {
+		declineX := max(width-len(reviewDeclineLabel), 0)
+		acceptX := max(declineX-len(reviewAcceptLabel)-2, 0)
+		return reviewButtons{
+			accept:  reviewButton{x: acceptX, label: reviewAcceptLabel},
+			decline: reviewButton{x: declineX, label: reviewDeclineLabel},
+			startX:  acceptX,
+			width:   len(reviewAcceptLabel) + 2 + len(reviewDeclineLabel),
+		}
+	}
+	autoLabel := reviewAutoLabel
+	fullW := len(reviewAcceptLabel) + 1 + len(reviewAutoLabel) + 1 + len(reviewDeclineLabel)
+	if width < fullW {
+		autoLabel = reviewAutoShortLabel
+	}
+	declineX := max(width-len(reviewDeclineLabel), 0)
+	autoX := max(declineX-len(autoLabel)-1, 0)
+	acceptX := max(autoX-len(reviewAcceptLabel)-1, 0)
+	return reviewButtons{
+		accept:  reviewButton{x: acceptX, label: reviewAcceptLabel},
+		auto:    reviewButton{x: autoX, label: autoLabel},
+		decline: reviewButton{x: declineX, label: reviewDeclineLabel},
+		startX:  acceptX,
+		width:   len(reviewAcceptLabel) + 1 + len(autoLabel) + 1 + len(reviewDeclineLabel),
+	}
+}
+
 func reviewButtonPositions(width int) (acceptX, declineX int) {
-	declineX = max(width-len(reviewDeclineLabel), 0)
-	acceptX = max(declineX-len(reviewAcceptLabel)-2, 0)
-	return acceptX, declineX
+	btns := layoutReviewButtons(width, false)
+	return btns.accept.x, btns.decline.x
+}
+
+func (c *Core) reviewFooterRows(width, height int) int {
+	if height < c.tabRows()+4 {
+		return 1
+	}
+	btns := layoutReviewButtons(width, c.reviewHasAuto())
+	textW := ui.TextWidth(c.review.status)
+	if len(c.review.options) > 0 {
+		if textW > 0 {
+			textW += 2
+		}
+		for i, opt := range c.review.options {
+			if i > 0 {
+				textW += 3 // " · "
+			}
+			textW += ui.TextWidth(opt)
+		}
+	}
+	if textW > 0 && textW+2+btns.width > width {
+		return 2
+	}
+	return 1
+}
+
+func (c *Core) reviewTextRows() int {
+	_, _, width, height := c.editorArea()
+	return max(height-1-c.reviewFooterRows(width, height)-c.tabRows(), 1)
 }
 
 // renderReview draws the active review diff inside the editor area so any
@@ -211,7 +300,8 @@ func (c *Core) renderReview(g *ui.Grid) ui.Cursor {
 		g.Text(x, 0, g.W, " ", th.ModeNormal)
 	}
 	y0 := c.tabRows()
-	rows := c.textRows()
+	footerRows := c.reviewFooterRows(g.W, g.H)
+	rows := max(g.H-1-footerRows-y0, 1)
 	for y := 0; y < rows && c.review.top+y < len(c.review.lines); y++ {
 		lineNo := c.review.top + y
 		line := c.review.lines[lineNo]
@@ -236,19 +326,90 @@ func (c *Core) renderReview(g *ui.Grid) ui.Cursor {
 		}
 		g.Text(0, y0+y, g.W, line, st)
 	}
-	statusRow := g.H - 2
-	if statusRow >= 0 {
-		g.Fill(0, statusRow, g.W, 1, ' ', th.Status)
-		g.Text(0, statusRow, g.W, c.review.status, th.Status)
-		acceptX, declineX := reviewButtonPositions(g.W)
-		acceptStyle := ui.Style{Fg: c.theme.Status.Bg, Bg: ui.Palette(2), Attr: ui.Bold}
-		declineStyle := ui.Style{Fg: c.theme.Status.Bg, Bg: ui.Palette(1), Attr: ui.Bold}
-		g.Text(acceptX, statusRow, g.W, reviewAcceptLabel, acceptStyle)
-		g.Text(declineX, statusRow, g.W, reviewDeclineLabel, declineStyle)
-	}
+	c.renderReviewFooter(g, footerRows)
 	cur := ui.Cursor{Shape: ui.CursorHidden}
 	c.renderMessage(g, &cur)
 	return cur
+}
+
+func (c *Core) renderReviewFooter(g *ui.Grid, footerRows int) {
+	th := &c.theme
+	statusRow := g.H - 2
+	if statusRow < 0 {
+		return
+	}
+	btns := layoutReviewButtons(g.W, c.reviewHasAuto())
+	if footerRows == 1 {
+		g.Fill(0, statusRow, g.W, 1, ' ', th.Status)
+		limit := max(btns.startX-1, 0)
+		x := g.Text(0, statusRow, limit, c.review.status, th.Status)
+		if len(c.review.options) > 0 {
+			if x > 0 {
+				x = g.Text(x, statusRow, limit, "  ", th.Status)
+			}
+			for i, opt := range c.review.options {
+				if i > 0 {
+					x = g.Text(x, statusRow, limit, " · ", th.Status)
+				}
+				x = g.Text(x, statusRow, limit, opt, th.Status)
+			}
+		}
+	} else {
+		row1, row2 := g.H-3, g.H-2
+		g.Fill(0, row1, g.W, 2, ' ', th.Status)
+		x := g.Text(0, row1, g.W, c.review.status, th.Status)
+		nextOpt := 0
+		if ui.TextWidth(c.review.status) < g.W {
+			for nextOpt < len(c.review.options) {
+				sep := " · "
+				if nextOpt == 0 {
+					if x > 0 {
+						sep = "  "
+					} else {
+						sep = ""
+					}
+				}
+				need := ui.TextWidth(sep) + ui.TextWidth(c.review.options[nextOpt])
+				if x+need > g.W {
+					break
+				}
+				if sep != "" {
+					x = g.Text(x, row1, g.W, sep, th.Status)
+				}
+				x = g.Text(x, row1, g.W, c.review.options[nextOpt], th.Status)
+				nextOpt++
+			}
+		}
+		limit := max(btns.startX-1, 0)
+		x2 := 1
+		firstOnRow2 := true
+		for i := nextOpt; i < len(c.review.options); i++ {
+			sep := ""
+			if !firstOnRow2 {
+				sep = " · "
+			}
+			need := ui.TextWidth(sep) + ui.TextWidth(c.review.options[i])
+			if !firstOnRow2 && x2+need > limit {
+				break
+			}
+			if x2 >= limit {
+				break
+			}
+			if sep != "" {
+				x2 = g.Text(x2, row2, limit, sep, th.Status)
+			}
+			x2 = g.Text(x2, row2, limit, c.review.options[i], th.Status)
+			firstOnRow2 = false
+		}
+	}
+	acceptStyle := ui.Style{Fg: th.Status.Bg, Bg: ui.Palette(2), Attr: ui.Bold}
+	declineStyle := ui.Style{Fg: th.Status.Bg, Bg: ui.Palette(1), Attr: ui.Bold}
+	g.Text(btns.accept.x, statusRow, g.W, btns.accept.label, acceptStyle)
+	if btns.auto.label != "" {
+		autoStyle := ui.Style{Fg: th.Status.Bg, Bg: ui.Palette(3), Attr: ui.Bold}
+		g.Text(btns.auto.x, statusRow, g.W, btns.auto.label, autoStyle)
+	}
+	g.Text(btns.decline.x, statusRow, g.W, btns.decline.label, declineStyle)
 }
 
 // hunkAtLine returns the hunk whose display range contains line, or nil.

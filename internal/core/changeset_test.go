@@ -230,3 +230,138 @@ func TestAcceptAgentChangesOnlyResolvesSelectedAgent(t *testing.T) {
 		t.Fatalf("accepting changes altered the text: %q", got)
 	}
 }
+
+func TestChangesetSessionAutoKeyAndMouse(t *testing.T) {
+	c, path := newCore(t, "a\nb\n")
+	c.Resize(80, 16)
+
+	// Non-PTY changeset: no auto option, 'a' does nothing.
+	agentEdit(t, c, path, "mcp", "a\nB\n")
+	if _, err := c.OpenChangeset("mcp"); err != nil {
+		t.Fatal(err)
+	}
+	var g ui.Grid
+	c.Render(&g)
+	if got := gridText(&g); strings.Contains(got, reviewAutoLabel) || strings.Contains(got, "a auto") {
+		t.Fatalf("non-PTY changeset unexpectedly shows auto option:\n%s", got)
+	}
+	c.ReviewKey("a")
+	if _, active := c.ActiveReview(); !active {
+		t.Fatal("non-PTY review closed on 'a'")
+	}
+	if id, ok := c.TakeReviewAutoAgent(); ok || id != "" {
+		t.Fatalf("unexpected auto agent %q ok=%v", id, ok)
+	}
+	c.ReviewKey("q")
+
+	// PTY changeset: shows auto option, 'a' accepts and requests session auto.
+	c.MarkAgentSessionAuto("pty-1", path) // no-op before edit exists
+	agentEdit(t, c, path, "pty-1", "a\nC\n")
+	c.MarkAgentSessionAuto("pty-1", path)
+	if _, err := c.OpenChangeset("pty-1"); err != nil {
+		t.Fatal(err)
+	}
+	c.Render(&g)
+	if got := gridText(&g); !strings.Contains(got, reviewAutoLabel) || !strings.Contains(got, "a auto") {
+		t.Fatalf("PTY changeset missing auto option:\n%s", got)
+	}
+	c.ReviewKey("ф") // Russian layout for 'a'
+	if _, active := c.ActiveReview(); active {
+		t.Fatal("PTY review stayed open after pressing auto key")
+	}
+	if c.ChangesetPending("pty-1") {
+		t.Fatal("PTY changeset still pending after auto key")
+	}
+	if !c.ChangesetPending("mcp") {
+		t.Fatal("other agent changeset was cleared by PTY auto")
+	}
+	if id, ok := c.TakeReviewAutoAgent(); !ok || id != "pty-1" {
+		t.Fatalf("TakeReviewAutoAgent() = %q, %v; want pty-1, true", id, ok)
+	}
+
+	// Clicking [Auto session] triggers the same session auto-accept.
+	agentEdit(t, c, path, "pty-1", "a\nD\n")
+	c.MarkAgentSessionAuto("pty-1", path)
+	if _, err := c.OpenChangeset("pty-1"); err != nil {
+		t.Fatal(err)
+	}
+	x, y, w, h := c.editorArea()
+	btns := layoutReviewButtons(w, true)
+	c.ReviewMouse(Mouse{X: x + btns.auto.x + 1, Y: y + h - 2, Action: Press})
+	if _, active := c.ActiveReview(); active {
+		t.Fatal("PTY review stayed open after clicking [Auto session]")
+	}
+	if id, ok := c.TakeReviewAutoAgent(); !ok || id != "pty-1" {
+		t.Fatalf("mouse TakeReviewAutoAgent() = %q, %v; want pty-1, true", id, ok)
+	}
+
+	// Closing the PTY clears the auto option from an open review.
+	agentEdit(t, c, path, "pty-1", "a\nE\n")
+	c.MarkAgentSessionAuto("pty-1", path)
+	if _, err := c.OpenChangeset("pty-1"); err != nil {
+		t.Fatal(err)
+	}
+	c.CloseTerminal("pty-1")
+	c.Render(&g)
+	if got := gridText(&g); strings.Contains(got, reviewAutoLabel) || strings.Contains(got, "a auto") {
+		t.Fatalf("exited PTY review still shows auto option:\n%s", got)
+	}
+}
+
+func TestChangesetReviewTwoLineFooterAndZeroAllocs(t *testing.T) {
+	c, path := newCore(t, "a\nb\n")
+	agentEdit(t, c, path, "pty-1", "a\nB\n")
+	c.MarkAgentSessionAuto("pty-1", path)
+	if _, err := c.OpenChangeset("pty-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wide screen fits on one line.
+	c.Resize(180, 16)
+	if got := c.reviewFooterRows(180, 16); got != 1 {
+		t.Fatalf("wide footer rows = %d, want 1", got)
+	}
+	var g ui.Grid
+	c.Render(&g)
+	wideRow := gridRow(&g, g.H-2)
+	for _, want := range []string{"REVIEW", "y accept", "a auto", "q close", reviewAcceptLabel, reviewAutoLabel, reviewDeclineLabel} {
+		if !strings.Contains(wideRow, want) {
+			t.Fatalf("wide single-line footer missing %q: %q", want, wideRow)
+		}
+	}
+	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
+		t.Errorf("1-line changeset review allocated %v times per frame", n)
+	}
+
+	// 80-column screen wraps cleanly to two lines with all options and buttons visible.
+	c.Resize(80, 16)
+	if got := c.reviewFooterRows(80, 16); got != 2 {
+		t.Fatalf("80-col footer rows = %d, want 2", got)
+	}
+	c.Render(&g)
+	row1 := gridRow(&g, g.H-3)
+	row2 := gridRow(&g, g.H-2)
+	for _, want := range []string{"REVIEW", "hunk 1/1", "y accept", "n revert", "a auto"} {
+		if !strings.Contains(row1, want) {
+			t.Fatalf("row1 missing %q: %q", want, row1)
+		}
+	}
+	for _, want := range []string{"N decline+save", "Ctrl-s save", "q close", reviewAcceptLabel, reviewAutoLabel, reviewDeclineLabel} {
+		if !strings.Contains(row2, want) {
+			t.Fatalf("row2 missing %q: %q", want, row2)
+		}
+	}
+	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
+		t.Errorf("2-line changeset review allocated %v times per frame", n)
+	}
+
+	// Very narrow pane compacts [Auto session] to [Auto] without overlap.
+	c.Resize(30, 16)
+	c.Render(&g)
+	narrowRow2 := gridRow(&g, g.H-2)
+	for _, want := range []string{reviewAcceptLabel, reviewAutoShortLabel, reviewDeclineLabel} {
+		if !strings.Contains(narrowRow2, want) {
+			t.Fatalf("narrow row2 missing %q: %q", want, narrowRow2)
+		}
+	}
+}

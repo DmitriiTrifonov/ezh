@@ -14,6 +14,7 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/core"
 	"github.com/DmitriiTrifonov/ezh/internal/proto"
 	"github.com/DmitriiTrifonov/ezh/internal/rpc"
+	"github.com/DmitriiTrifonov/ezh/internal/ui"
 )
 
 func initAgent(t *testing.T, cli *rpc.Client, name string) {
@@ -344,4 +345,104 @@ func TestPTYAutoAcceptsSessionDiffs(t *testing.T) {
 			t.Error("new auto PTY edit opened a changeset")
 		}
 	})
+}
+
+func TestPTYDiffAutoConfirmFromScreen(t *testing.T) {
+	opt, sess, _, cleanup := newTestSessionWith(t, "a\nb\n", nil)
+	defer cleanup()
+	started, err := sess.startAgent([]string{"sh", "-c", "sleep 30"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if p, _, ok := sess.agents.Get(started.ID); ok {
+			_ = p.Close()
+		}
+	}()
+
+	tui := dialSession(t, opt.Paths, opt.Name)
+	defer tui.Close()
+	initialize(t, tui)
+	frames := attachTUI(t, tui, 110, 14, "")
+	read := callT[proto.BufferReadResult](t, tui, proto.MethodBufferRead, proto.BufferReadParams{})
+
+	// 1. Disk edit by running PTY opens a diff with [Auto session] and `a auto`.
+	if err := os.WriteFile(read.Buffer.Path, []byte("a\nfirst\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "[Auto session]")
+	sess.run(func(c *core.Core) {
+		var g ui.Grid
+		c.Render(&g)
+		var b strings.Builder
+		for y := 0; y < g.H; y++ {
+			for x := 0; x < g.W; x++ {
+				if ch := g.At(x, y).Ch; ch != 0 {
+					b.WriteRune(ch)
+				}
+			}
+			b.WriteByte('\n')
+		}
+		if screen := b.String(); !strings.Contains(screen, "a auto") || !strings.Contains(screen, "[Auto session]") {
+			t.Errorf("PTY diff screen missing auto option:\n%s", screen)
+		}
+	})
+
+	// Pressing 'a' accepts the diff and enables session-scoped auto-accept.
+	notify(t, tui, proto.MethodInputKey, proto.InputKey{Key: "a"})
+	waitForFrame(t, frames, "auto-accepting diffs for this session")
+	if !sess.agentAuto(started.ID) {
+		t.Fatal("PTY agent was not switched to auto after pressing 'a'")
+	}
+	if err := os.WriteFile(read.Buffer.Path, []byte("a\nsecond\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		updated := callT[proto.BufferReadResult](t, tui, proto.MethodBufferRead, proto.BufferReadParams{})
+		if updated.Text == "a\nsecond\n" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("auto PTY edit was not reloaded: %q", updated.Text)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sess.run(func(c *core.Core) {
+		if _, active := c.ActiveReview(); active {
+			t.Error("subsequent edit opened a review while PTY auto was active")
+		}
+	})
+
+	// 2. Switching back to ask and clicking [Auto session] enables auto again.
+	callT[bool](t, tui, proto.MethodAgentPermissions, proto.AgentPermissionsParams{ID: started.ID, Permissions: config.ACPAsk})
+	if err := os.WriteFile(read.Buffer.Path, []byte("a\nthird\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "[Auto session]")
+	var clickX, clickY int
+	sess.run(func(c *core.Core) {
+		var g ui.Grid
+		c.Render(&g)
+		for y := 0; y < g.H; y++ {
+			var row strings.Builder
+			for x := 0; x < g.W; x++ {
+				if ch := g.At(x, y).Ch; ch != 0 {
+					row.WriteRune(ch)
+				}
+			}
+			if idx := strings.Index(row.String(), "[Auto session]"); idx >= 0 {
+				clickX, clickY = idx+1, y
+				break
+			}
+		}
+	})
+	if clickY == 0 {
+		t.Fatal("[Auto session] button was not found on screen")
+	}
+	notify(t, tui, proto.MethodInputMouse, proto.InputMouse{X: clickX, Y: clickY, Action: "press"})
+	waitForFrame(t, frames, "auto-accepting diffs for this session")
+	if !sess.agentAuto(started.ID) {
+		t.Fatal("PTY agent was not switched to auto after clicking [Auto session]")
+	}
 }

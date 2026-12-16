@@ -329,6 +329,8 @@ func (s *Session) register(cc *clientConn) {
 			var questionCancelled, hasQuestion bool
 			var resolvedAgent, resolvedPath string
 			var changesetResolved bool
+			var reviewAutoAgent string
+			var reviewAutoRequested bool
 			s.input(cc, func(c *core.Core) {
 				defer func() { layoutChanged = c.TakeTerminalLayoutChange() }()
 				if len(c.Questions()) > 0 {
@@ -344,6 +346,7 @@ func (s *Session) register(cc *clientConn) {
 				if activeReview, ok := c.ActiveReview(); ok {
 					reviewID, decision = activeReview, c.ReviewKey(in.Key)
 					resolvedAgent, resolvedPath, changesetResolved = c.TakeChangesetResolved()
+					reviewAutoAgent, reviewAutoRequested = c.TakeReviewAutoAgent()
 					return
 				}
 				agentID, active := c.ActiveTerminal()
@@ -373,6 +376,9 @@ func (s *Session) register(cc *clientConn) {
 			}
 			if changesetResolved {
 				s.journal.Append(agent.Entry{Agent: resolvedAgent, Method: "changeset.review", Detail: resolvedPath, Result: "ok"})
+			}
+			if reviewAutoRequested {
+				s.enableReviewSessionAuto(reviewAutoAgent)
 			}
 			if decision != core.ReviewNone {
 				s.finishReview(reviewID, decision)
@@ -407,11 +413,14 @@ func (s *Session) register(cc *clientConn) {
 		var decision core.ReviewDecision
 		var resolvedAgent, resolvedPath string
 		var changesetResolved bool
+		var reviewAutoAgent string
+		var reviewAutoRequested bool
 		s.input(cc, func(c *core.Core) {
 			if id, review := c.ActiveReview(); review {
 				reviewID = id
 				decision = c.ReviewMouse(core.Mouse{X: in.X, Y: in.Y, Action: action})
 				resolvedAgent, resolvedPath, changesetResolved = c.TakeChangesetResolved()
+				reviewAutoAgent, reviewAutoRequested = c.TakeReviewAutoAgent()
 				return
 			}
 			wasScrolled := false
@@ -429,6 +438,9 @@ func (s *Session) register(cc *clientConn) {
 		})
 		if changesetResolved {
 			s.journal.Append(agent.Entry{Agent: resolvedAgent, Method: "changeset.review", Detail: resolvedPath, Result: "ok"})
+		}
+		if reviewAutoRequested {
+			s.enableReviewSessionAuto(reviewAutoAgent)
 		}
 		if decision != core.ReviewNone {
 			s.finishReview(reviewID, decision)
