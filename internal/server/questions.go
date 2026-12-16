@@ -12,19 +12,14 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/rpc"
 )
 
-// questionEntry is one blocked ui.ask request.
+// questionEntry is one blocked ui.ask or ACP question/elicitation request.
 type questionEntry struct {
 	id       string
 	agent    string
 	question string
 	options  []string
-	result   chan questionResult
-}
-
-type questionResult struct {
-	answer    string
-	index     int
-	cancelled bool
+	fields   []core.QuestionField
+	result   chan core.QuestionResult
 }
 
 func (s *Session) askQuestion(ctx context.Context, cc *clientConn, in proto.UIAskParams) (proto.UIAskResult, *rpc.Error) {
@@ -38,40 +33,60 @@ func (s *Session) askQuestion(ctx context.Context, cc *clientConn, in proto.UIAs
 	if s.ctx == nil {
 		return proto.UIAskResult{}, rpc.Internal(errors.New("session is stopping"))
 	}
+	res, err := s.askQuestionCore(ctx, cc.agentID, proto.MethodUIAsk, in.Question, options, nil)
+	if err != nil {
+		return proto.UIAskResult{}, rpc.Internal(err)
+	}
+	return proto.UIAskResult{Answer: res.Answer, Index: res.Index, Cancelled: res.Cancelled}, nil
+}
+
+// askQuestionCore queues one interactive question or form and blocks until a
+// human answers, ctx is cancelled, or the session stops.
+func (s *Session) askQuestionCore(ctx context.Context, agentID, method, question string, options []string, fields []core.QuestionField) (core.QuestionResult, error) {
+	if s.ctx == nil {
+		return core.QuestionResult{Index: -1, Cancelled: true}, errors.New("session is stopping")
+	}
+	if ctx == nil {
+		ctx = s.ctx
+	}
+	if len(fields) == 0 && len(options) == 0 {
+		options = []string{"OK"}
+	}
 	s.questionsMu.Lock()
 	s.questionNext++
 	e := &questionEntry{
 		id:       fmt.Sprintf("q%d", s.questionNext),
-		agent:    cc.agentID,
-		question: in.Question,
-		options:  options,
-		result:   make(chan questionResult, 1),
+		agent:    agentID,
+		question: question,
+		options:  append([]string(nil), options...),
+		fields:   append([]core.QuestionField(nil), fields...),
+		result:   make(chan core.QuestionResult, 1),
 	}
 	s.questions = append(s.questions, e)
 	s.questionsMu.Unlock()
 	s.syncQuestions()
-	s.notifyUser("ezh: agent "+cc.agentID+" asks", in.Question)
-	s.journal.Append(agent.Entry{Agent: cc.agentID, Method: proto.MethodUIAsk, Detail: in.Question, Result: "asked"})
+	s.notifyUser("ezh: agent "+agentID+" asks", question)
+	s.journal.Append(agent.Entry{Agent: agentID, Method: method, Detail: firstLine(question), Result: "asked"})
 
 	select {
 	case answer := <-e.result:
-		return proto.UIAskResult{Answer: answer.answer, Index: answer.index, Cancelled: answer.cancelled}, nil
+		return answer, nil
 	case <-ctx.Done():
 		s.dropQuestion(e.id)
-		return proto.UIAskResult{}, rpc.Internal(errors.New("the client went away before the question was answered"))
+		return core.QuestionResult{Index: -1, Cancelled: true}, errors.New("the client went away before the question was answered")
 	case <-s.quit:
-		return proto.UIAskResult{}, rpc.Internal(errors.New("session is stopping"))
+		return core.QuestionResult{Index: -1, Cancelled: true}, errors.New("session is stopping")
 	}
 }
 
-func (s *Session) resolveQuestion(id, answer string, index int, cancelled bool) {
+func (s *Session) resolveQuestion(res core.QuestionResult) {
 	s.questionsMu.Lock()
 	for i, e := range s.questions {
-		if e.id != id {
+		if e.id != res.ID {
 			continue
 		}
 		s.questions = append(s.questions[:i], s.questions[i+1:]...)
-		e.result <- questionResult{answer: answer, index: index, cancelled: cancelled}
+		e.result <- res
 		close(e.result)
 		break
 	}
@@ -91,12 +106,42 @@ func (s *Session) dropQuestion(id string) {
 	s.syncQuestions()
 }
 
+// cancelQuestions cancels every pending question owned by agentName. It is used
+// when an ACP turn is cancelled or the agent exits.
+func (s *Session) cancelQuestions(agentName string) {
+	s.questionsMu.Lock()
+	var dropped []*questionEntry
+	kept := s.questions[:0]
+	for _, e := range s.questions {
+		if e.agent == agentName {
+			dropped = append(dropped, e)
+			continue
+		}
+		kept = append(kept, e)
+	}
+	s.questions = kept
+	s.questionsMu.Unlock()
+	for _, e := range dropped {
+		e.result <- core.QuestionResult{ID: e.id, Index: -1, Cancelled: true}
+		close(e.result)
+	}
+	if len(dropped) > 0 {
+		s.syncQuestions()
+	}
+}
+
 func (s *Session) pendingQuestions() []core.QuestionInfo {
 	s.questionsMu.Lock()
 	defer s.questionsMu.Unlock()
 	out := make([]core.QuestionInfo, len(s.questions))
 	for i, e := range s.questions {
-		out[i] = core.QuestionInfo{ID: e.id, Agent: e.agent, Question: e.question, Options: e.options}
+		out[i] = core.QuestionInfo{
+			ID:       e.id,
+			Agent:    e.agent,
+			Question: e.question,
+			Options:  append([]string(nil), e.options...),
+			Fields:   append([]core.QuestionField(nil), e.fields...),
+		}
 	}
 	return out
 }
@@ -109,22 +154,6 @@ func (s *Session) waitingCount() int {
 	n += len(s.questions)
 	s.questionsMu.Unlock()
 	return n
-}
-
-func (s *Session) questionIndex(id, answer string) int {
-	s.questionsMu.Lock()
-	defer s.questionsMu.Unlock()
-	for _, e := range s.questions {
-		if e.id != id {
-			continue
-		}
-		for i, option := range e.options {
-			if option == answer {
-				return i
-			}
-		}
-	}
-	return -1
 }
 
 func (s *Session) syncQuestions() {

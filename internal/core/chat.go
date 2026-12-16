@@ -421,6 +421,10 @@ func (c *Core) chatLineStyles(line string) (ui.Style, ui.Style, int) {
 		prefix, body = c.theme.ChatPlan, c.theme.ChatPlan
 	case strings.HasPrefix(line, "auto-approved: "):
 		prefix, body = c.theme.ChatAgent, c.theme.ChatAgent
+	case strings.HasPrefix(line, "question: "):
+		prefix, body, prefixLen = c.theme.ChatPlan, c.theme.ChatPlan, len("question: ")
+	case strings.HasPrefix(line, "answer: "):
+		prefix, prefixLen = c.theme.ChatUser, len("answer: ")
 	case line == "agent exited":
 		prefix, body = c.theme.Error, c.theme.Error
 	default:

@@ -325,8 +325,8 @@ func (s *Session) register(cc *clientConn) {
 			var approvalAllow bool
 			var approvalPermissions string
 			var hasApproval bool
-			var questionID, questionText string
-			var questionCancelled, hasQuestion bool
+			var questionRes core.QuestionResult
+			var hasQuestion bool
 			var resolvedAgent, resolvedPath string
 			var changesetResolved bool
 			var reviewAutoAgent string
@@ -335,7 +335,7 @@ func (s *Session) register(cc *clientConn) {
 				defer func() { layoutChanged = c.TakeTerminalLayoutChange() }()
 				if len(c.Questions()) > 0 {
 					c.Key(in.Key)
-					questionID, questionText, questionCancelled, hasQuestion = c.TakeQuestionAnswer()
+					questionRes, hasQuestion = c.TakeQuestionAnswer()
 					return
 				}
 				if len(c.Approvals()) > 0 {
@@ -368,11 +368,7 @@ func (s *Session) register(cc *clientConn) {
 				s.resolveApproval(approvalID, approvalAllow, approvalPermissions)
 			}
 			if hasQuestion {
-				index := -1
-				if !questionCancelled {
-					index = s.questionIndex(questionID, questionText)
-				}
-				s.resolveQuestion(questionID, questionText, index, questionCancelled)
+				s.resolveQuestion(questionRes)
 			}
 			if changesetResolved {
 				s.journal.Append(agent.Entry{Agent: resolvedAgent, Method: "changeset.review", Detail: resolvedPath, Result: "ok"})
@@ -415,7 +411,14 @@ func (s *Session) register(cc *clientConn) {
 		var changesetResolved bool
 		var reviewAutoAgent string
 		var reviewAutoRequested bool
+		var questionRes core.QuestionResult
+		var hasQuestion bool
 		s.input(cc, func(c *core.Core) {
+			if len(c.Questions()) > 0 {
+				c.Mouse(core.Mouse{X: in.X, Y: in.Y, Action: action, Ctrl: in.Ctrl})
+				questionRes, hasQuestion = c.TakeQuestionAnswer()
+				return
+			}
 			if id, review := c.ActiveReview(); review {
 				reviewID = id
 				decision = c.ReviewMouse(core.Mouse{X: in.X, Y: in.Y, Action: action})
@@ -436,6 +439,9 @@ func (s *Session) register(cc *clientConn) {
 				terminalID, _ = c.ActiveTerminal()
 			}
 		})
+		if hasQuestion {
+			s.resolveQuestion(questionRes)
+		}
 		if changesetResolved {
 			s.journal.Append(agent.Entry{Agent: resolvedAgent, Method: "changeset.review", Detail: resolvedPath, Result: "ok"})
 		}
@@ -481,7 +487,7 @@ func (s *Session) register(cc *clientConn) {
 		s.input(cc, func(c *core.Core) {
 			_, pty := c.ActivePTY()
 			_, review := c.ActiveReview()
-			if (!pty && !review) || (!in.Start && c.Pasting()) {
+			if len(c.Questions()) > 0 || (!pty && !review) || (!in.Start && c.Pasting()) {
 				c.Paste(in.Start)
 			}
 		})

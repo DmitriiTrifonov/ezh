@@ -43,6 +43,10 @@ func (c *Core) Mouse(m Mouse) {
 	if c.pasting {
 		return
 	}
+	if c.question.active {
+		c.questionMouse(m)
+		return
+	}
 	if c.wrapPrompt.active {
 		c.wrapPromptMouse(m)
 		return

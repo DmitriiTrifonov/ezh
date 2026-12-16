@@ -77,7 +77,8 @@ type Core struct {
 	approval               approvalState
 	approvalDecision       approvalDecision
 	question               questionState
-	questionAnswer         questionAnswer
+	questionAnswer         QuestionResult
+	questionAnswerSet      bool
 	chat                   chatState
 	chatReq                *ChatRequest
 	problems               problemsState
@@ -596,7 +597,11 @@ func (c *Core) PasteText(text string) {
 	if text == "" {
 		return
 	}
-	if c.question.active || c.approval.active || c.wrapPrompt.active || c.merge.active {
+	if c.question.active {
+		c.questionPaste(text)
+		return
+	}
+	if c.approval.active || c.wrapPrompt.active || c.merge.active {
 		return
 	}
 	if c.inCmd {

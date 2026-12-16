@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -151,14 +152,15 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 	}
 	a.title = title
 	cli, err := acp.Start(acp.Options{
-		Command:      command,
-		Dir:          dir,
-		Env:          []string{"EZH_SESSION=" + s.opts.Name, "EZH_AGENT_ID=" + id},
-		Log:          logFile,
-		Version:      s.clientVersion(),
-		OnUpdate:     a.update,
-		OnPermission: a.permission,
-		OnExit:       a.exit,
+		Command:       command,
+		Dir:           dir,
+		Env:           []string{"EZH_SESSION=" + s.opts.Name, "EZH_AGENT_ID=" + id},
+		Log:           logFile,
+		Version:       s.clientVersion(),
+		OnUpdate:      a.update,
+		OnPermission:  a.permission,
+		OnElicitation: a.elicitation,
+		OnExit:        a.exit,
 	})
 	if err != nil {
 		_ = logFile.Close()
@@ -399,6 +401,7 @@ func (s *Session) handleChatRequest(req core.ChatRequest) {
 	case core.ChatCancel:
 		a.cli.Cancel()
 		s.cancelApprovals(a.id)
+		s.cancelQuestions(a.id)
 	case core.ChatClose:
 		s.run(func(c *core.Core) { c.CloseChat(a.id, "closing agent") })
 		_ = s.closeACPAgent(a.id)
@@ -577,6 +580,9 @@ func statusSuffix(status string) string {
 }
 
 func (a *acpAgent) permission(p acp.PermissionRequest) acp.PermissionOutcome {
+	if acp.IsChoicePermission(p) {
+		return a.choicePermission(p)
+	}
 	title := p.ToolCall.Title
 	if title == "" {
 		title = p.ToolCall.Kind
@@ -605,6 +611,238 @@ func (a *acpAgent) permission(p acp.PermissionRequest) acp.PermissionOutcome {
 	}
 	a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.tool", Detail: title, Result: result})
 	return acp.PermissionOutcome{Outcome: "selected", OptionID: option}
+}
+
+func (a *acpAgent) choicePermission(p acp.PermissionRequest) acp.PermissionOutcome {
+	title := p.ToolCall.Title
+	if title == "" {
+		title = "Choose an option"
+	}
+	opts := make([]core.QuestionOption, len(p.Options))
+	for i, o := range p.Options {
+		label := o.Name
+		if label == "" {
+			label = o.OptionID
+		}
+		opts[i] = core.QuestionOption{Value: o.OptionID, Label: label}
+	}
+	fields := []core.QuestionField{{
+		Key:      "option",
+		Kind:     core.QuestionSingle,
+		Required: true,
+		Options:  opts,
+	}}
+	a.resetMessage()
+	a.line("question: " + firstLine(title))
+	res, err := a.s.askQuestionCore(a.s.ctx, a.id, "acp.question", title, nil, fields)
+	if err != nil || res.Cancelled || res.Declined || res.Answer == "" {
+		a.line("question cancelled")
+		a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.question", Detail: firstLine(title), Result: "cancelled"})
+		return acp.PermissionOutcome{Outcome: "cancelled"}
+	}
+	chosenLabel := res.Answer
+	for _, o := range opts {
+		if o.Value == res.Answer {
+			chosenLabel = o.Label
+			break
+		}
+	}
+	a.line("answer: " + chosenLabel)
+	a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.question", Detail: firstLine(title), Result: "selected"})
+	return acp.PermissionOutcome{Outcome: "selected", OptionID: res.Answer}
+}
+
+func (a *acpAgent) elicitation(req acp.ElicitationRequest) acp.ElicitationResult {
+	msg := strings.TrimSpace(req.Message)
+	if msg == "" {
+		msg = "Agent asks"
+	}
+	fields := elicitationFields(req.RequestedSchema)
+	a.resetMessage()
+	a.line("question: " + firstLine(msg))
+	res, err := a.s.askQuestionCore(a.s.ctx, a.id, "acp.elicitation", msg, nil, fields)
+	if err != nil || res.Cancelled {
+		a.line("question cancelled")
+		a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.elicitation", Detail: firstLine(msg), Result: "cancelled"})
+		return acp.ElicitationResult{Action: "cancel"}
+	}
+	if res.Declined {
+		a.line("question declined")
+		a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.elicitation", Detail: firstLine(msg), Result: "declined"})
+		return acp.ElicitationResult{Action: "decline"}
+	}
+	content := make(map[string]any, len(fields))
+	var summary []string
+	for i, f := range fields {
+		if i >= len(res.Fields) {
+			break
+		}
+		ans := res.Fields[i]
+		switch f.Kind {
+		case core.QuestionSingle:
+			if ans.Value != "" {
+				content[f.Key] = ans.Value
+				summary = append(summary, formatFieldSummary(f, optionLabelFor(f.Options, ans.Value), len(fields) > 1))
+			}
+		case core.QuestionMulti:
+			if len(ans.Values) > 0 || f.Required {
+				vals := ans.Values
+				if vals == nil {
+					vals = []string{}
+				}
+				content[f.Key] = vals
+				labels := make([]string, len(vals))
+				for j, v := range vals {
+					labels[j] = optionLabelFor(f.Options, v)
+				}
+				summary = append(summary, formatFieldSummary(f, strings.Join(labels, ", "), len(fields) > 1))
+			}
+		case core.QuestionBool:
+			if ans.Index >= 0 {
+				content[f.Key] = ans.Bool
+				valText := "No"
+				if ans.Bool {
+					valText = "Yes"
+				}
+				summary = append(summary, formatFieldSummary(f, valText, len(fields) > 1))
+			}
+		case core.QuestionInteger:
+			if ans.Value != "" {
+				if n, parseErr := strconv.ParseInt(ans.Value, 10, 64); parseErr == nil {
+					content[f.Key] = n
+					summary = append(summary, formatFieldSummary(f, ans.Value, len(fields) > 1))
+				}
+			}
+		case core.QuestionNumber:
+			if ans.Value != "" {
+				if n, parseErr := strconv.ParseFloat(ans.Value, 64); parseErr == nil {
+					content[f.Key] = n
+					summary = append(summary, formatFieldSummary(f, ans.Value, len(fields) > 1))
+				}
+			}
+		case core.QuestionText:
+			if ans.Value != "" || f.Required {
+				content[f.Key] = ans.Value
+				if ans.Value != "" {
+					summary = append(summary, formatFieldSummary(f, ans.Value, len(fields) > 1))
+				}
+			}
+		}
+	}
+	if len(summary) > 0 {
+		a.line("answer: " + strings.Join(summary, " · "))
+	} else {
+		a.line("answer: confirmed")
+	}
+	a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.elicitation", Detail: firstLine(msg), Result: "accepted"})
+	return acp.ElicitationResult{Action: "accept", Content: content}
+}
+
+func elicitationFields(schema *acp.ElicitationSchema) []core.QuestionField {
+	if schema == nil || len(schema.Properties) == 0 {
+		return nil
+	}
+	fields := make([]core.QuestionField, 0, len(schema.Properties))
+	for _, p := range schema.Properties {
+		label := p.Title
+		if label == "" {
+			label = p.Name
+		}
+		f := core.QuestionField{
+			Key:         p.Name,
+			Label:       label,
+			Description: p.Description,
+			Required:    p.Required,
+			MinItems:    p.MinItems,
+			MaxItems:    p.MaxItems,
+			HasMinItems: p.HasMinItems,
+			HasMaxItems: p.HasMaxItems,
+		}
+		switch {
+		case p.Multi:
+			f.Kind = core.QuestionMulti
+			f.Options = toQuestionOptions(p.Options)
+			f.Defaults = defaultStrings(p.Default)
+		case len(p.Options) > 0:
+			f.Kind = core.QuestionSingle
+			f.Options = toQuestionOptions(p.Options)
+			f.Default = defaultScalar(p.Default)
+		case p.Type == "boolean":
+			f.Kind = core.QuestionBool
+			f.Default = defaultScalar(p.Default)
+		case p.Type == "integer":
+			f.Kind = core.QuestionInteger
+			f.Default = defaultScalar(p.Default)
+		case p.Type == "number":
+			f.Kind = core.QuestionNumber
+			f.Default = defaultScalar(p.Default)
+		default:
+			f.Kind = core.QuestionText
+			f.Default = defaultScalar(p.Default)
+		}
+		fields = append(fields, f)
+	}
+	return fields
+}
+
+func toQuestionOptions(in []acp.ElicitationOption) []core.QuestionOption {
+	out := make([]core.QuestionOption, len(in))
+	for i, o := range in {
+		out[i] = core.QuestionOption{
+			Value:       o.Value,
+			Label:       o.Title,
+			Description: o.Description,
+		}
+	}
+	return out
+}
+
+func defaultScalar(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case bool:
+		return strconv.FormatBool(x)
+	case float64:
+		if x == float64(int64(x)) {
+			return strconv.FormatInt(int64(x), 10)
+		}
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	default:
+		return fmt.Sprint(x)
+	}
+}
+
+func defaultStrings(v any) []string {
+	list, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		if s := defaultScalar(item); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func optionLabelFor(opts []core.QuestionOption, val string) string {
+	for _, o := range opts {
+		if o.Value == val {
+			return o.Label
+		}
+	}
+	return val
+}
+
+func formatFieldSummary(f core.QuestionField, val string, multiField bool) string {
+	if !multiField || f.Label == "" {
+		return val
+	}
+	return f.Label + "=" + val
 }
 
 // autoPermissionOption answers a request without the approvals window when the
@@ -670,6 +908,8 @@ func (a *acpAgent) exit(err error) {
 	id := a.id
 	a.mu.Unlock()
 	a.s.removeACP(id)
+	a.s.cancelApprovals(id)
+	a.s.cancelQuestions(id)
 	a.s.run(func(c *core.Core) { c.CloseChat(id, status) })
 	a.s.invalidateClients()
 	a.s.journal.Append(agent.Entry{Agent: id, Method: "acp.session", Result: "exit"})

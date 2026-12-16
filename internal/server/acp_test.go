@@ -35,6 +35,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 			ID      json.RawMessage `json:"id,omitempty"`
 			Method  string          `json:"method,omitempty"`
 			Params  json.RawMessage `json:"params,omitempty"`
+			Result  json.RawMessage `json:"result,omitempty"`
 		}
 		if json.Unmarshal(in.Bytes(), &m) != nil {
 			continue
@@ -108,6 +109,63 @@ func TestACPServerHelperProcess(t *testing.T) {
 					},
 				},
 			})
+			if strings.Contains(text, "elicit") {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "id": 600,
+					"method": "elicitation/create",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"mode":      "form",
+						"message":   "Configure release",
+						"requestedSchema": json.RawMessage(`{
+							"type": "object",
+							"properties": {
+								"target": {
+									"type": "string",
+									"title": "Target",
+									"oneOf": [
+										{"const": "staging", "title": "Staging"},
+										{"const": "prod", "title": "Production"}
+									]
+								},
+								"checks": {
+									"type": "array",
+									"title": "Checks",
+									"items": {
+										"type": "string",
+										"anyOf": [
+											{"const": "vet", "title": "Go vet"},
+											{"const": "test", "title": "Go test"}
+										]
+									}
+								},
+								"note": {
+									"type": "string",
+									"title": "Release note"
+								}
+							},
+							"required": ["target", "checks"]
+						}`),
+					},
+				})
+				continue
+			}
+			if strings.Contains(text, "choice") {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "id": 700,
+					"method": "session/request_permission",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"toolCall":  map[string]any{"toolCallId": "q1", "title": "Choose database", "kind": "other"},
+						"options": []map[string]string{
+							{"optionId": "sqlite", "name": "SQLite", "kind": "allow_once"},
+							{"optionId": "postgres", "name": "Postgres", "kind": "allow_once"},
+							{"optionId": "cancel", "name": "Cancel", "kind": "reject_once"},
+						},
+					},
+				})
+				continue
+			}
 			if strings.Contains(text, "permission") {
 				kind := "edit"
 				if strings.Contains(text, "read") {
@@ -133,7 +191,8 @@ func TestACPServerHelperProcess(t *testing.T) {
 				"result": map[string]any{"stopReason": "end_turn"},
 			})
 		case "":
-			if string(m.ID) == "500" {
+			switch string(m.ID) {
+			case "500":
 				_ = enc.Encode(map[string]any{
 					"jsonrpc": "2.0", "method": "session/update",
 					"params": map[string]any{
@@ -142,6 +201,38 @@ func TestACPServerHelperProcess(t *testing.T) {
 							"sessionUpdate": "tool_call_update",
 							"toolCallId":    "c1",
 							"status":        "completed",
+						},
+					},
+				})
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "id": promptID,
+					"result": map[string]any{"stopReason": "end_turn"},
+				})
+			case "600":
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"messageId":     "m2",
+							"content":       map[string]string{"type": "text", "text": "elicit_res=" + string(m.Result)},
+						},
+					},
+				})
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "id": promptID,
+					"result": map[string]any{"stopReason": "end_turn"},
+				})
+			case "700":
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"messageId":     "m3",
+							"content":       map[string]string{"type": "text", "text": "choice_res=" + string(m.Result)},
 						},
 					},
 				})
@@ -637,4 +728,174 @@ func TestACPCtrlQXClosesTileWithoutCollapsedChip(t *testing.T) {
 	if strings.Contains(gridText, "▶") {
 		t.Fatalf("collapsed chip remained in status bar after Ctrl-q x:\n%s", gridText)
 	}
+}
+
+func waitForQuestions(t *testing.T, s *Session, want int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for len(s.pendingQuestions()) != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("pending questions = %d, want %d", len(s.pendingQuestions()), want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestACPElicitationFormInteractive(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 110, 24, "")
+
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "connected to")
+
+	for _, r := range "elicit" {
+		notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: string(r)})
+	}
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+
+	waitForQuestions(t, s, 1)
+	waitForFrame(t, frames, "Configure release")
+
+	// Q1 (target): move to 2nd option ("Production") and confirm -> advances to Q2.
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "j"})
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+	// Q2 (checks): toggle both options ("vet", "test") and confirm -> advances to Q3.
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "1"})
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "2"})
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+	// Q3 (note): paste text and submit.
+	notify(t, cli, proto.MethodInputPasteText, proto.InputPasteText{Text: "ship it"})
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+
+	waitForQuestions(t, s, 0)
+	waitForFrame(t, frames, "elicit_res=")
+
+	a := s.acpAgent(info.ID)
+	a.mu.Lock()
+	transcript := strings.Join(a.lines, "\n")
+	a.mu.Unlock()
+	if !strings.Contains(transcript, `"action":"accept"`) ||
+		!strings.Contains(transcript, `"target":"prod"`) ||
+		!strings.Contains(transcript, `"checks":["vet","test"]`) ||
+		!strings.Contains(transcript, `"note":"ship it"`) {
+		t.Fatalf("unexpected elicitation transcript:\n%s", transcript)
+	}
+	if !strings.Contains(transcript, "question: Configure release") || !strings.Contains(transcript, "answer: ") {
+		t.Fatalf("transcript missing question/answer log:\n%s", transcript)
+	}
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
+}
+
+func TestACPChoicePermissionInteractiveInAutoMode(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 110, 24, "")
+
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "connected to")
+
+	for _, r := range "choice" {
+		notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: string(r)})
+	}
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+
+	// Even in auto permission mode, a multi-choice permission must ask the human.
+	waitForQuestions(t, s, 1)
+	waitForFrame(t, frames, "Choose database")
+
+	// Find Postgres row on screen and click it with the mouse.
+	var clickX, clickY int
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		var found bool
+		s.run(func(c *core.Core) {
+			var g ui.Grid
+			c.Render(&g)
+			for y := 0; y < g.H; y++ {
+				var b strings.Builder
+				for x := 0; x < g.W; x++ {
+					b.WriteRune(g.At(x, y).Ch)
+				}
+				if col := strings.Index(b.String(), "Postgres"); col >= 0 {
+					clickX, clickY = col, y
+					found = true
+					return
+				}
+			}
+		})
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Postgres option not rendered")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	notify(t, cli, proto.MethodInputMouse, proto.InputMouse{X: clickX, Y: clickY, Action: "press"})
+
+	waitForQuestions(t, s, 0)
+	waitForFrame(t, frames, "choice_res=")
+
+	a := s.acpAgent(info.ID)
+	a.mu.Lock()
+	transcript := strings.Join(a.lines, "\n")
+	a.mu.Unlock()
+	if !strings.Contains(transcript, `"optionId":"postgres"`) {
+		t.Fatalf("unexpected choice result in transcript:\n%s", transcript)
+	}
+	if !strings.Contains(transcript, "answer: Postgres") {
+		t.Fatalf("missing answer line in transcript:\n%s", transcript)
+	}
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
+}
+
+func TestACPElicitationCancelOnEsc(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 110, 24, "")
+
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "connected to")
+
+	for _, r := range "elicit" {
+		notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: string(r)})
+	}
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+
+	waitForQuestions(t, s, 1)
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<Esc>"})
+
+	waitForQuestions(t, s, 0)
+	waitForFrame(t, frames, "elicit_res=")
+
+	a := s.acpAgent(info.ID)
+	a.mu.Lock()
+	transcript := strings.Join(a.lines, "\n")
+	a.mu.Unlock()
+	if !strings.Contains(transcript, `"action":"cancel"`) {
+		t.Fatalf("expected cancel response in transcript:\n%s", transcript)
+	}
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
 }

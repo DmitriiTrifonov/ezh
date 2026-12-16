@@ -33,9 +33,10 @@ type Options struct {
 	Log     io.Writer // raw stderr and protocol traffic; nil discards it
 	Version string
 
-	OnUpdate     func(SessionUpdate)
-	OnPermission func(PermissionRequest) PermissionOutcome
-	OnExit       func(error)
+	OnUpdate      func(SessionUpdate)
+	OnPermission  func(PermissionRequest) PermissionOutcome
+	OnElicitation func(ElicitationRequest) ElicitationResult
+	OnExit        func(error)
 }
 
 // Implementation identifies the client or the agent. Version is always
@@ -240,10 +241,16 @@ func (s *Session) Initialize(ctx context.Context, client Implementation) (Initia
 	if client.Version == "" {
 		client.Version = "dev"
 	}
+	caps := map[string]any{}
+	if s.opt.OnElicitation != nil {
+		caps["elicitation"] = map[string]any{
+			"form": map[string]any{},
+		}
+	}
 	var out InitializeResult
 	err := s.request(ctx, "initialize", map[string]any{
 		"protocolVersion":    ProtocolVersion,
-		"clientCapabilities": map[string]any{},
+		"clientCapabilities": caps,
 		"clientInfo":         client,
 	}, &out)
 	return out, err
@@ -378,7 +385,8 @@ func (s *Session) handleResponse(m message) {
 }
 
 func (s *Session) handleRequest(m message) {
-	if m.Method == "session/request_permission" {
+	switch m.Method {
+	case "session/request_permission":
 		var p PermissionRequest
 		if err := json.Unmarshal(m.Params, &p); err != nil {
 			s.replyError(m.ID, -32602, "invalid params")
@@ -389,6 +397,28 @@ func (s *Session) handleRequest(m message) {
 			out = s.opt.OnPermission(p)
 		}
 		s.reply(m.ID, map[string]any{"outcome": out})
+		return
+	case "elicitation/create":
+		var p ElicitationRequest
+		if err := json.Unmarshal(m.Params, &p); err != nil {
+			s.replyError(m.ID, -32602, "invalid params")
+			return
+		}
+		if p.Mode != "" && p.Mode != "form" {
+			s.replyError(m.ID, -32602, "unsupported elicitation mode: "+p.Mode)
+			return
+		}
+		out := ElicitationResult{Action: "cancel"}
+		if s.opt.OnElicitation != nil {
+			out = s.opt.OnElicitation(p)
+		}
+		if out.Action == "" {
+			out.Action = "cancel"
+		}
+		if out.Action != "accept" {
+			out.Content = nil
+		}
+		s.reply(m.ID, out)
 		return
 	}
 	// fs/* and terminal/* are not advertised, but a well-behaved agent may
