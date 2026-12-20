@@ -1088,6 +1088,9 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 		statusEnd = g.Text(x, y+rows, x+w, panel.title, statusStyle)
 		statusEnd = g.Text(statusEnd, y+rows, x+w, " · ", statusStyle)
 		statusEnd = g.Text(statusEnd, y+rows, x+w, c.chatStatusLine(), statusStyle)
+		if modeLabel := c.chatVimModeLabel(); modeLabel != "" {
+			statusEnd = g.Text(statusEnd, y+rows, x+w, modeLabel, statusStyle)
+		}
 	case panelTest:
 		statusEnd = g.Text(x, y+rows, x+w, c.testStatusLine(), statusStyle)
 	default:
@@ -1118,6 +1121,7 @@ const (
 	panelHintTestRerun
 	panelHintTestCopy
 	panelHintTestStop
+	panelHintChatVim
 )
 
 type panelHintItem struct {
@@ -1154,6 +1158,12 @@ var (
 		{label: "s stop", action: panelHintTestStop},
 		{label: "c copy", action: panelHintTestCopy},
 	}
+	panelHintsChatVimOff = []panelHintItem{
+		{label: "Ctrl-g vim", action: panelHintChatVim},
+	}
+	panelHintsChatVimOn = []panelHintItem{
+		{label: "Esc exit vim", action: panelHintChatVim},
+	}
 )
 
 func hintGroupWidth(items []panelHintItem) int {
@@ -1179,6 +1189,12 @@ func (c *Core) renderPanelHints(g *ui.Grid, panel *terminalState, x, y, w, statu
 			extra = panelHintsTestRunning
 		} else {
 			extra = panelHintsTestIdle
+		}
+	} else if panel.kind == panelChat && !c.chat.closed {
+		if c.chat.vim.active {
+			extra = panelHintsChatVimOn
+		} else {
+			extra = panelHintsChatVimOff
 		}
 	}
 	if focused {
@@ -1267,6 +1283,9 @@ func (c *Core) triggerPanelHint(panelID string, x, y int) bool {
 			}
 		case panelHintTestStop:
 			c.stopTest()
+		case panelHintChatVim:
+			c.FocusTerminal(panelID)
+			c.toggleChatVim()
 		}
 		return true
 	}

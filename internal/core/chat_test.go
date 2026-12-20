@@ -736,3 +736,208 @@ func TestChatRichMarkdownFormattingAndTables(t *testing.T) {
 		t.Fatalf("rich markdown chat allocated %v times per frame", n)
 	}
 }
+
+func TestChatArrowKeysCursorMovementAndEditing(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	lines := make([]string, 30)
+	for i := range lines {
+		lines[i] = "agent: line"
+	}
+	c.ShowChat("acp-1", "agent", lines, false, "ready")
+	var g ui.Grid
+	c.Render(&g)
+	index := c.terminalIndex("acp-1")
+	tx, ty, _, th := c.terminalRect(index)
+
+	// Left/Right move cursor inside input and insert/delete at cursor.
+	keys(c, "hello wrld<Left><Left><Left>")
+	cur := c.Render(&g)
+	if cur.Shape != ui.CursorBar || cur.X != tx+3+len("hello w") {
+		t.Fatalf("cursor after 3x Left = %+v, want Bar at x=%d", cur, tx+3+len("hello w"))
+	}
+	keys(c, "o")
+	if c.chat.input != "hello world" {
+		t.Fatalf("input after insert at cursor = %q, want %q", c.chat.input, "hello world")
+	}
+
+	// Home / End / Del / BS and PasteText at cursor.
+	keys(c, "<Home>say <End><Left><Del>")
+	if c.chat.input != "say hello worl" {
+		t.Fatalf("input after Home/End/Del = %q, want %q", c.chat.input, "say hello worl")
+	}
+	keys(c, "<Left><Left><Left><Left>")
+	c.PasteText("BIG ")
+	if c.chat.input != "say hello BIG worl" {
+		t.Fatalf("input after PasteText at cursor = %q", c.chat.input)
+	}
+
+	// Unicode rune movement.
+	c.chat.input = ""
+	keys(c, "привет<Left><Left>!")
+	if c.chat.input != "прив!ет" {
+		t.Fatalf("unicode input = %q, want %q", c.chat.input, "прив!ет")
+	}
+
+	// Multiline Up/Down moves cursor across input lines first, then scrolls transcript at edges.
+	c.chat.input = ""
+	keys(c, "first line<S-CR>second line")
+	cur = c.Render(&g)
+	bottomY := ty + th - 2
+	if cur.Y != bottomY {
+		t.Fatalf("cursor Y on line 2 = %d, want %d", cur.Y, bottomY)
+	}
+	topBefore := c.chat.top
+	keys(c, "<Up>")
+	cur = c.Render(&g)
+	if cur.Y != bottomY-1 {
+		t.Fatalf("cursor Y after Up = %d, want %d", cur.Y, bottomY-1)
+	}
+	if c.chat.top != topBefore {
+		t.Fatalf("Up inside multiline input unexpectedly scrolled transcript: %d -> %d", topBefore, c.chat.top)
+	}
+	// Editing on line 1 after moving Up.
+	keys(c, "!")
+	if c.chat.input != "first line!\nsecond line" {
+		t.Fatalf("input after Up + edit = %q", c.chat.input)
+	}
+
+	// Already on top row of input: Up scrolls transcript up.
+	keys(c, "<Up>")
+	if c.chat.top >= topBefore || c.chat.follow {
+		t.Fatalf("Up at top of input did not scroll transcript: top=%d (was %d), follow=%v", c.chat.top, topBefore, c.chat.follow)
+	}
+
+	// Down moves back to line 2 of input.
+	keys(c, "<Down>")
+	cur = c.Render(&g)
+	if cur.Y != bottomY {
+		t.Fatalf("cursor Y after Down = %d, want %d", cur.Y, bottomY)
+	}
+
+	// Mouse click in input box positions cursor.
+	c.Mouse(Mouse{X: tx + 3 + 2, Y: bottomY - 1, Action: Press})
+	c.Mouse(Mouse{X: tx + 3 + 2, Y: bottomY - 1, Action: Release})
+	keys(c, "X")
+	if !strings.HasPrefix(c.chat.input, "fiXrst") {
+		t.Fatalf("input after mouse click in input = %q", c.chat.input)
+	}
+}
+
+func TestChatVimModeToggleEditingAndEscExit(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.Resize(90, 24)
+	c.ShowChat("acp-1", "agent", []string{"agent: ready"}, false, "ready")
+
+	keys(c, "one two three")
+	// Toggle Vim mode ON with Ctrl-g.
+	keys(c, "<C-g>")
+	if !c.chat.vim.active {
+		t.Fatal("Ctrl-g did not enable Vim mode in ACP chat")
+	}
+	var g ui.Grid
+	cur := c.Render(&g)
+	if cur.Shape != ui.CursorBlock {
+		t.Fatalf("cursor shape in Vim Normal = %v, want CursorBlock", cur.Shape)
+	}
+	if !strings.Contains(gridText(&g), "VIM NORMAL") {
+		t.Fatalf("status bar missing VIM NORMAL:\n%s", gridText(&g))
+	}
+
+	// Vim motion + operator: jump to start, next word, change word.
+	keys(c, "0wciw")
+	cur = c.Render(&g)
+	if cur.Shape != ui.CursorBar {
+		t.Fatalf("cursor shape in Vim Insert = %v, want CursorBar", cur.Shape)
+	}
+	if !strings.Contains(gridText(&g), "VIM INSERT") {
+		t.Fatalf("status bar missing VIM INSERT:\n%s", gridText(&g))
+	}
+	keys(c, "TWO<Esc>")
+	if !c.chat.vim.active {
+		t.Fatal("first Esc from Vim Insert should return to Vim Normal, not exit Vim mode")
+	}
+	if c.chat.input != "one TWO three" {
+		t.Fatalf("input after ciw = %q, want %q", c.chat.input, "one TWO three")
+	}
+
+	// Undo / Redo work in Vim mode.
+	keys(c, "u")
+	if c.chat.input != "one two three" {
+		t.Fatalf("input after u = %q, want %q", c.chat.input, "one two three")
+	}
+	keys(c, "<C-r>")
+	if c.chat.input != "one TWO three" {
+		t.Fatalf("input after Ctrl-r = %q, want %q", c.chat.input, "one TWO three")
+	}
+
+	// Visual mode highlights selection and stays zero-alloc; Esc returns to Vim Normal.
+	keys(c, "ve")
+	c.Render(&g)
+	if !c.chat.vim.hasSel {
+		t.Fatal("Visual mode did not mark selection")
+	}
+	if !strings.Contains(gridText(&g), "VIM VISUAL") {
+		t.Fatalf("status bar missing VIM VISUAL:\n%s", gridText(&g))
+	}
+	if n := testing.AllocsPerRun(20, func() { c.Render(&g) }); n != 0 {
+		t.Fatalf("chat in Vim Visual mode allocated %v times per frame", n)
+	}
+	keys(c, "<Esc>")
+	if !c.chat.vim.active || c.chat.vim.hasSel {
+		t.Fatalf("Esc from Visual should return to Vim Normal: active=%v hasSel=%v", c.chat.vim.active, c.chat.vim.hasSel)
+	}
+
+	// Pending operator cancelled by Esc without leaving Vim mode.
+	keys(c, "d<Esc>")
+	if !c.chat.vim.active {
+		t.Fatal("Esc with pending operator should cancel operator and stay in Vim Normal")
+	}
+
+	// Clean Esc from Vim Normal exits Vim mode while keeping the chat open!
+	keys(c, "<Esc>")
+	if c.chat.vim.active {
+		t.Fatal("Esc from Vim Normal did not exit Vim mode")
+	}
+	if !c.ChatActive() || !c.chatFocused() {
+		t.Fatal("exiting Vim mode with Esc should keep chat open and focused")
+	}
+
+	// Next Esc (now outside Vim mode) collapses the chat tile as usual.
+	keys(c, "<Esc>")
+	if c.ChatActive() {
+		t.Fatal("Esc outside Vim mode did not collapse chat tile")
+	}
+
+	// Reopen chat, click the status bar "Ctrl-g vim" hint, and submit with Enter in Vim Normal.
+	c.ShowChat("acp-1", "agent", []string{"agent: ready"}, false, "ready")
+	c.chat.input = "send from vim"
+	c.Render(&g)
+	var vimHint *panelHintHit
+	for i := range c.panelHints {
+		if c.panelHints[i].action == panelHintChatVim {
+			vimHint = &c.panelHints[i]
+			break
+		}
+	}
+	if vimHint == nil {
+		t.Fatalf("panelHintChatVim not rendered:\n%s", gridText(&g))
+	}
+	c.Mouse(Mouse{X: vimHint.x + 1, Y: vimHint.y, Action: Press})
+	if !c.chat.vim.active {
+		t.Fatal("clicking Ctrl-g vim hint did not toggle Vim mode on")
+	}
+	// Ctrl-g from Vim Insert immediately toggles Vim mode off.
+	keys(c, "a!<C-g>")
+	if c.chat.vim.active {
+		t.Fatal("Ctrl-g from Vim Insert did not toggle Vim mode off")
+	}
+	// Toggle back on and send prompt with Enter in Vim Normal.
+	keys(c, "<C-g><CR>")
+	req, ok := c.TakeChatRequest()
+	if !ok || req.Kind != ChatPrompt || req.Text != "send from vim!" {
+		t.Fatalf("Enter in Vim Normal sent (%+v, %v)", req, ok)
+	}
+	if c.chat.input != "" || !c.chat.vim.active {
+		t.Fatalf("after submit in Vim mode: input=%q vimActive=%v", c.chat.input, c.chat.vim.active)
+	}
+}

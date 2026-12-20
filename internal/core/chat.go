@@ -5,7 +5,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/DmitriiTrifonov/ezh/internal/buffer"
+	"github.com/DmitriiTrifonov/ezh/internal/edit"
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
+	"github.com/DmitriiTrifonov/ezh/internal/vim"
 )
 
 // ChatKind is what the chat window asks the server to do.
@@ -89,6 +92,16 @@ type chatTable struct {
 	endSeg    int
 }
 
+type chatVimState struct {
+	active   bool
+	buf      *buffer.Buffer
+	ed       *edit.Editor
+	km       vim.Keymap
+	selStart int
+	selEnd   int
+	hasSel   bool
+}
+
 type chatState struct {
 	id              string
 	title           string
@@ -97,6 +110,9 @@ type chatState struct {
 	top             int
 	follow          bool
 	input           string
+	cursor          int
+	goalCol         int
+	vim             chatVimState
 	busy            bool
 	closed          bool
 	status          string
@@ -117,6 +133,9 @@ func (c *Core) ShowChat(id, title string, lines []string, busy bool, status stri
 	}
 	if c.chat.id != "" && c.chat.id != id {
 		c.CloseTerminal(c.chat.id)
+		c.chat.vim = chatVimState{}
+		c.chat.input = ""
+		c.chat.cursor = 0
 	}
 	c.chat.id = id
 	c.chat.title = title
@@ -129,6 +148,7 @@ func (c *Core) ShowChat(id, title string, lines []string, busy bool, status stri
 	c.chat.selection = chatSelection{}
 	c.chat.pressLinkTarget = ""
 	c.chat.pressDragged = false
+	c.chat.goalCol = -1
 	c.chat.follow = true
 	c.chat.top = max(len(c.chat.lines)-1, 0)
 	c.showPanel(terminalState{id: id, title: title, kind: panelChat, status: c.chatStatusLine()})
@@ -192,6 +212,7 @@ func (c *Core) CloseChat(id, status string) {
 	}
 	c.chat.busy = false
 	c.chat.closed = true
+	c.chat.vim = chatVimState{}
 	c.chat.status = status
 	if status != "" {
 		c.chat.lines = append(c.chat.lines, status)
@@ -229,12 +250,22 @@ func (c *Core) chatKey(k string) {
 		c.detachPrefix = true
 		return
 	}
+	if k == "<F10>" {
+		c.FocusEditor()
+		return
+	}
+	if c.chat.vim.active {
+		c.chatVimKey(k)
+		return
+	}
 	switch k {
+	case "<C-g>":
+		if !c.chat.closed {
+			c.enterChatVim()
+		}
 	case "<Esc>":
 		c.chat.active = false
 		c.collapseTerminal(c.chat.id)
-	case "<F10>":
-		c.FocusEditor()
 	case "<C-c>":
 		if c.chat.selection.active {
 			c.copyChatSelection()
@@ -243,36 +274,40 @@ func (c *Core) chatKey(k string) {
 		}
 	case "<C-v>":
 		if !c.chat.closed && c.chat.clipboard != "" {
-			c.chat.input += c.chat.clipboard
+			c.chatInsertInput(c.chat.clipboard)
 		}
 	case "<CR>":
-		if c.chat.busy || c.chat.closed || c.chat.input == "" || c.chat.id == "" {
-			return
-		}
-		c.chat.lines = append(c.chat.lines, "you: "+c.chat.input)
-		if strings.HasPrefix(c.chat.input, "/") {
-			c.chat.lines = append(c.chat.lines, "")
-		}
-		c.chat.version++
-		c.chatReq = &ChatRequest{Kind: ChatPrompt, ID: c.chat.id, Text: c.chat.input}
-		c.chat.input = ""
-		c.chat.follow = true
-		c.chat.top = max(len(c.chat.lines)-1, 0)
+		c.submitChatInput()
 	case "<S-CR>", "<A-CR>":
 		if !c.chat.closed {
-			c.chat.input += "\n"
+			c.chatInsertInput("\n")
 		}
 	case "<BS>":
-		if c.chat.input != "" {
-			_, size := utf8.DecodeLastRuneInString(c.chat.input)
-			c.chat.input = c.chat.input[:len(c.chat.input)-size]
+		if !c.chat.closed {
+			c.chatBackspace()
 		}
+	case "<Del>":
+		if !c.chat.closed {
+			c.chatDelete()
+		}
+	case "<Left>":
+		c.chatMoveLeft()
+	case "<Right>":
+		c.chatMoveRight()
+	case "<Home>":
+		c.chatMoveHome()
+	case "<End>":
+		c.chatMoveEnd()
 	case "<Up>":
-		c.chat.top = max(c.chat.top-1, 0)
-		c.chat.follow = false
+		if !c.chatMoveVertical(-1) {
+			c.chat.top = max(c.chat.top-1, 0)
+			c.chat.follow = false
+		}
 	case "<Down>":
-		c.chat.top++
-		c.chat.follow = true
+		if !c.chatMoveVertical(1) {
+			c.chat.top++
+			c.chat.follow = true
+		}
 	case "<PgUp>":
 		c.chat.top = max(c.chat.top-c.chatRows(), 0)
 		c.chat.follow = false
@@ -284,13 +319,367 @@ func (c *Core) chatKey(k string) {
 			return
 		}
 		if k == " " || k == "<Space>" {
-			c.chat.input += " "
+			c.chatInsertInput(" ")
 			return
 		}
 		if utf8.RuneCountInString(k) == 1 && k != "" && k[0] >= 0x20 {
-			c.chat.input += k
+			c.chatInsertInput(k)
 		}
 	}
+}
+
+func (c *Core) chatClampCursor() int {
+	pos := min(max(c.chat.cursor, 0), len(c.chat.input))
+	for pos > 0 && pos < len(c.chat.input) && !utf8.RuneStart(c.chat.input[pos]) {
+		pos--
+	}
+	c.chat.cursor = pos
+	return pos
+}
+
+func (c *Core) chatInputVisibleWidth() int {
+	if c.chat.id != "" {
+		if index := c.terminalIndex(c.chat.id); index >= 0 {
+			_, _, w, _ := c.terminalRect(index)
+			return max(w-4, 1)
+		}
+	}
+	return max(c.w-4, 1)
+}
+
+func (c *Core) chatInsertInput(text string) {
+	if text == "" {
+		return
+	}
+	pos := c.chatClampCursor()
+	c.chat.input = c.chat.input[:pos] + text + c.chat.input[pos:]
+	c.chat.cursor = pos + len(text)
+	c.chat.goalCol = -1
+}
+
+func (c *Core) chatBackspace() {
+	pos := c.chatClampCursor()
+	if pos == 0 {
+		return
+	}
+	_, size := utf8.DecodeLastRuneInString(c.chat.input[:pos])
+	c.chat.input = c.chat.input[:pos-size] + c.chat.input[pos:]
+	c.chat.cursor = pos - size
+	c.chat.goalCol = -1
+}
+
+func (c *Core) chatDelete() {
+	pos := c.chatClampCursor()
+	if pos >= len(c.chat.input) {
+		return
+	}
+	_, size := utf8.DecodeRuneInString(c.chat.input[pos:])
+	c.chat.input = c.chat.input[:pos] + c.chat.input[pos+size:]
+	c.chat.goalCol = -1
+}
+
+func (c *Core) chatMoveLeft() {
+	pos := c.chatClampCursor()
+	if pos > 0 {
+		_, size := utf8.DecodeLastRuneInString(c.chat.input[:pos])
+		c.chat.cursor = pos - size
+	}
+	c.chat.goalCol = -1
+}
+
+func (c *Core) chatMoveRight() {
+	pos := c.chatClampCursor()
+	if pos < len(c.chat.input) {
+		_, size := utf8.DecodeRuneInString(c.chat.input[pos:])
+		c.chat.cursor = pos + size
+	}
+	c.chat.goalCol = -1
+}
+
+func (c *Core) chatMoveHome() {
+	pos := c.chatClampCursor()
+	visible := c.chatInputVisibleWidth()
+	wordWrap := c.cfg.WordWrap()
+	curRow, _, _ := chatInputCursorPos(c.chat.input, pos, visible, wordWrap)
+	rowStart := chatInputRowStart(c.chat.input, curRow, visible, wordWrap)
+	if pos != rowStart {
+		c.chat.cursor = rowStart
+	} else if nl := strings.LastIndexByte(c.chat.input[:pos], '\n'); nl >= 0 {
+		c.chat.cursor = nl + 1
+	} else {
+		c.chat.cursor = 0
+	}
+	c.chat.goalCol = -1
+}
+
+func (c *Core) chatMoveEnd() {
+	pos := c.chatClampCursor()
+	visible := c.chatInputVisibleWidth()
+	wordWrap := c.cfg.WordWrap()
+	curRow, _, _ := chatInputCursorPos(c.chat.input, pos, visible, wordWrap)
+	rowEnd := chatInputRowEnd(c.chat.input, curRow, visible, wordWrap)
+	if pos != rowEnd {
+		c.chat.cursor = rowEnd
+	} else if nl := strings.IndexByte(c.chat.input[pos:], '\n'); nl >= 0 {
+		c.chat.cursor = pos + nl
+	} else {
+		c.chat.cursor = len(c.chat.input)
+	}
+	c.chat.goalCol = -1
+}
+
+func (c *Core) chatMoveVertical(delta int) bool {
+	if c.chat.input == "" {
+		return false
+	}
+	pos := c.chatClampCursor()
+	visible := c.chatInputVisibleWidth()
+	wordWrap := c.cfg.WordWrap()
+	curRow, curCol, totalRows := chatInputCursorPos(c.chat.input, pos, visible, wordWrap)
+	targetRow := curRow + delta
+	if targetRow < 0 || targetRow >= totalRows {
+		return false
+	}
+	if c.chat.goalCol < 0 {
+		c.chat.goalCol = curCol
+	}
+	c.chat.cursor = chatInputOffsetAt(c.chat.input, targetRow, c.chat.goalCol, visible, wordWrap)
+	return true
+}
+
+func (c *Core) submitChatInput() {
+	if c.chat.busy || c.chat.closed || c.chat.input == "" || c.chat.id == "" {
+		return
+	}
+	c.chat.lines = append(c.chat.lines, "you: "+c.chat.input)
+	if strings.HasPrefix(c.chat.input, "/") {
+		c.chat.lines = append(c.chat.lines, "")
+	}
+	c.chat.version++
+	c.chatReq = &ChatRequest{Kind: ChatPrompt, ID: c.chat.id, Text: c.chat.input}
+	c.chat.input = ""
+	c.chat.cursor = 0
+	c.chat.goalCol = -1
+	if c.chat.vim.active {
+		c.resetChatVimBuffer()
+	}
+	c.chat.follow = true
+	c.chat.top = max(len(c.chat.lines)-1, 0)
+}
+
+func (c *Core) chatPasteText(text string) {
+	if c.chat.closed || text == "" {
+		return
+	}
+	if !c.chat.vim.active {
+		c.chatInsertInput(text)
+		return
+	}
+	ed := c.chat.vim.ed
+	if c.chat.vim.km.Mode() == vim.Insert {
+		ed.InsertText(text)
+	} else {
+		ed.Begin()
+		ed.Map(func(_ edit.Text, r edit.Range) edit.Range { return edit.Cursor(r.Lo()) })
+		ed.InsertText(text)
+		ed.ClampNormal()
+		ed.End()
+	}
+	c.syncChatFromVim()
+}
+
+func (c *Core) toggleChatVim() {
+	if c.chat.closed {
+		return
+	}
+	if c.chat.vim.active {
+		c.exitChatVim()
+	} else {
+		c.enterChatVim()
+	}
+}
+
+func (c *Core) resetChatVimBuffer() {
+	buf := buffer.New([]byte(c.chat.input))
+	ed := edit.New(buf, AuthorUser)
+	km, err := vim.New("vim", ed)
+	if err != nil {
+		c.chat.vim = chatVimState{}
+		return
+	}
+	pos := edit.ClampNormal(ed.Text(), c.chatClampCursor())
+	ed.SetSels([]edit.Range{edit.Cursor(pos)})
+	c.chat.vim = chatVimState{
+		active: true,
+		buf:    buf,
+		ed:     ed,
+		km:     km,
+	}
+	c.syncChatFromVim()
+}
+
+func (c *Core) enterChatVim() {
+	c.resetChatVimBuffer()
+	if c.chat.vim.active {
+		c.info("ACP chat: Vim mode (Esc to exit, Ctrl-g to toggle)")
+	}
+}
+
+func (c *Core) exitChatVim() {
+	if !c.chat.vim.active {
+		return
+	}
+	c.syncChatFromVim()
+	c.chat.vim = chatVimState{}
+	c.info("ACP chat: Vim mode off")
+}
+
+func (c *Core) syncChatFromVim() {
+	if !c.chat.vim.active || c.chat.vim.ed == nil {
+		return
+	}
+	s := c.chat.vim.ed.Text()
+	c.chat.input = s.String()
+	sels := c.chat.vim.ed.Sels()
+	prim := sels[len(sels)-1]
+	c.chat.cursor = min(max(prim.Head, 0), len(c.chat.input))
+	c.chat.goalCol = -1
+	mode := c.chat.vim.km.Mode()
+	if (mode == vim.Visual || mode == vim.VisualLine) && len(c.chat.input) > 0 {
+		lo := prim.Lo()
+		hi := edit.Next(s, prim.Hi())
+		if mode == vim.VisualLine {
+			sp := edit.LineSpan(s, lo, prim.Hi())
+			lo, hi = sp.Start, sp.End
+		}
+		c.chat.vim.selStart = lo
+		c.chat.vim.selEnd = hi
+		c.chat.vim.hasSel = hi > lo
+	} else {
+		c.chat.vim.hasSel = false
+	}
+}
+
+func (c *Core) chatVimModeLabel() string {
+	if !c.chat.vim.active || c.chat.vim.km == nil {
+		return ""
+	}
+	switch c.chat.vim.km.Mode() {
+	case vim.Insert:
+		return " · VIM INSERT"
+	case vim.Visual, vim.VisualLine:
+		return " · VIM VISUAL"
+	default:
+		return " · VIM NORMAL"
+	}
+}
+
+func (c *Core) chatVimKey(k string) {
+	if k == "<C-g>" {
+		c.exitChatVim()
+		return
+	}
+	switch k {
+	case "<PgUp>":
+		c.chat.top = max(c.chat.top-c.chatRows(), 0)
+		c.chat.follow = false
+		return
+	case "<PgDn>":
+		c.chat.top += c.chatRows()
+		c.chat.follow = true
+		return
+	case "<C-c>":
+		if c.chat.selection.active {
+			c.copyChatSelection()
+			return
+		}
+		if c.chat.busy {
+			c.chatReq = &ChatRequest{Kind: ChatCancel, ID: c.chat.id}
+			return
+		}
+		if c.chat.vim.km.Mode() != vim.Normal || c.chat.vim.km.Pending() {
+			c.chat.vim.km.Feed("<Esc>")
+			c.syncChatFromVim()
+		}
+		return
+	case "<C-v>":
+		if !c.chat.closed && c.chat.clipboard != "" {
+			c.chatPasteText(c.chat.clipboard)
+		}
+		return
+	case "<Esc>":
+		if c.chat.vim.km.Mode() != vim.Normal || c.chat.vim.km.Pending() {
+			c.chat.vim.km.Feed("<Esc>")
+			c.syncChatFromVim()
+			return
+		}
+		c.exitChatVim()
+		return
+	}
+	if c.chat.closed {
+		return
+	}
+	mode := c.chat.vim.km.Mode()
+	pending := c.chat.vim.km.Pending()
+	if k == "<CR>" {
+		if mode == vim.Normal && !pending {
+			c.submitChatInput()
+			return
+		}
+		if mode == vim.Insert {
+			c.chat.vim.km.Feed("<CR>")
+			c.syncChatFromVim()
+			return
+		}
+	}
+	if k == "<S-CR>" || k == "<A-CR>" {
+		if mode == vim.Insert {
+			c.chat.vim.km.Feed("<CR>")
+		} else {
+			c.chat.vim.km.Feed("o")
+		}
+		c.syncChatFromVim()
+		return
+	}
+	if !pending && (k == "<Up>" || k == "<Down>") && mode != vim.Visual && mode != vim.VisualLine {
+		delta := 1
+		if k == "<Up>" {
+			delta = -1
+		}
+		if c.chatMoveVertical(delta) {
+			pos := c.chat.cursor
+			if mode != vim.Insert {
+				pos = edit.ClampNormal(c.chat.vim.ed.Text(), pos)
+			}
+			c.chat.vim.ed.SetSels([]edit.Range{edit.Cursor(pos)})
+			savedGoal := c.chat.goalCol
+			c.syncChatFromVim()
+			c.chat.goalCol = savedGoal
+			return
+		}
+		if delta < 0 {
+			c.chat.top = max(c.chat.top-1, 0)
+			c.chat.follow = false
+		} else {
+			c.chat.top++
+			c.chat.follow = true
+		}
+		return
+	}
+	if mode == vim.Normal && !pending && c.chat.input == "" {
+		if k == "k" {
+			c.chat.top = max(c.chat.top-1, 0)
+			c.chat.follow = false
+			return
+		}
+		if k == "j" {
+			c.chat.top++
+			c.chat.follow = true
+			return
+		}
+	}
+	c.chat.vim.km.Feed(k)
+	c.syncChatFromVim()
 }
 
 func chatPositionLess(a, b chatPosition) bool {
@@ -376,6 +765,91 @@ func chatInputRowsMode(s string, w int, wordWrap bool) int {
 	}
 }
 
+func chatInputCursorPos(s string, cursor, visible int, wordWrap bool) (curRow, curCol, totalRows int) {
+	cursor = min(max(cursor, 0), len(s))
+	start, row := 0, 0
+	found := false
+	for {
+		end, next, more := nextTextWrapRow(s, start, visible, wordWrap, false)
+		if !found {
+			if !more {
+				curRow = row
+				curCol = ui.TextWidth(s[start:min(cursor, end)])
+				found = true
+			} else if next > end {
+				if cursor <= end {
+					curRow = row
+					curCol = ui.TextWidth(s[start:cursor])
+					found = true
+				}
+			} else if cursor < end {
+				curRow = row
+				curCol = ui.TextWidth(s[start:cursor])
+				found = true
+			}
+		}
+		row++
+		if !more {
+			return curRow, curCol, row
+		}
+		start = next
+	}
+}
+
+func chatInputRowStart(s string, targetRow, visible int, wordWrap bool) int {
+	start, row := 0, 0
+	for {
+		_, next, more := nextTextWrapRow(s, start, visible, wordWrap, false)
+		if row == targetRow || !more {
+			return start
+		}
+		row++
+		start = next
+	}
+}
+
+func chatInputRowEnd(s string, targetRow, visible int, wordWrap bool) int {
+	start, row := 0, 0
+	for {
+		end, next, more := nextTextWrapRow(s, start, visible, wordWrap, false)
+		if row == targetRow || !more {
+			if more && next == end && end > start {
+				_, sz := utf8.DecodeLastRuneInString(s[start:end])
+				return end - sz
+			}
+			return end
+		}
+		row++
+		start = next
+	}
+}
+
+func chatInputOffsetAt(s string, targetRow, targetCol, visible int, wordWrap bool) int {
+	start, row := 0, 0
+	for {
+		end, next, more := nextTextWrapRow(s, start, visible, wordWrap, false)
+		if row == targetRow || !more {
+			col := 0
+			for i := start; i < end; {
+				r, sz := utf8.DecodeRuneInString(s[i:end])
+				rw := ui.RuneWidth(r)
+				if col+rw > targetCol {
+					return i
+				}
+				col += rw
+				i += sz
+			}
+			if more && next == end && end > start {
+				_, sz := utf8.DecodeLastRuneInString(s[start:end])
+				return end - sz
+			}
+			return end
+		}
+		row++
+		start = next
+	}
+}
+
 // renderChatTile draws the conversation, wrapped input and cursor inside the
 // chat tile's content rect. It runs on the render path, so it must not allocate.
 func (c *Core) renderChatTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Cursor {
@@ -393,9 +867,13 @@ func (c *Core) renderChatTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Curso
 	iy := y + transcript
 	g.Fill(x, iy, w, min(inputRows, h), ' ', c.theme.ChatInput)
 	promptStyle := c.theme.ChatUser
+	if c.chat.vim.active {
+		promptStyle = c.theme.ChatPlan
+		promptStyle.Attr |= ui.Bold
+	}
 	promptStyle.Bg = c.theme.ChatInput.Bg
 	g.Text(x+1, iy, x+w, "›", promptStyle)
-	lastWidth := 0
+	visible := max(w-4, 1)
 	if c.chat.input == "" {
 		hintStyle := c.theme.ChatInput
 		hintStyle.Fg = ui.Palette(244)
@@ -408,13 +886,34 @@ func (c *Core) renderChatTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Curso
 		}
 		g.Text(x+3, iy, x+w-1, hint, hintStyle)
 	} else {
-		visible := max(w-4, 1)
+		hasSel := c.chat.vim.active && c.chat.vim.hasSel
+		selStart, selEnd := c.chat.vim.selStart, c.chat.vim.selEnd
 		start, row := 0, 0
 		for {
 			end, next, more := nextTextWrapRow(c.chat.input, start, visible, wordWrap, false)
-			g.Text(x+3, iy+row, x+w, c.chat.input[start:end], c.theme.ChatInput)
+			if !hasSel {
+				g.Text(x+3, iy+row, x+w, c.chat.input[start:end], c.theme.ChatInput)
+			} else {
+				cx := x + 3
+				for i := start; i < end; {
+					r, sz := utf8.DecodeRuneInString(c.chat.input[i:end])
+					st := c.theme.ChatInput
+					if i >= selStart && i < selEnd {
+						st.Bg = c.theme.Selection.Bg
+					}
+					rw := ui.RuneWidth(r)
+					if cx+rw > x+w {
+						break
+					}
+					g.Set(cx, iy+row, r, st)
+					for k := 1; k < rw; k++ {
+						g.Set(cx+k, iy+row, 0, st)
+					}
+					cx += rw
+					i += sz
+				}
+			}
 			if !more {
-				lastWidth = ui.TextWidth(c.chat.input[start:end])
 				break
 			}
 			row++
@@ -424,8 +923,13 @@ func (c *Core) renderChatTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Curso
 	if !focused {
 		return ui.Cursor{Shape: ui.CursorHidden}
 	}
-	cx := min(3+lastWidth, max(w-1, 0))
-	return ui.Cursor{X: x + cx, Y: iy + inputRows - 1, Shape: ui.CursorBar}
+	curRow, curCol, _ := chatInputCursorPos(c.chat.input, c.chatClampCursor(), visible, wordWrap)
+	shape := ui.CursorBar
+	if c.chat.vim.active && c.chat.vim.km != nil && c.chat.vim.km.Mode() != vim.Insert {
+		shape = ui.CursorBlock
+	}
+	cx := min(3+curCol, max(w-1, 0))
+	return ui.Cursor{X: x + cx, Y: iy + curRow, Shape: shape}
 }
 
 func chatRowWidth(w, row int) int {
@@ -1728,7 +2232,8 @@ func (c *Core) chatResolvedTop(cache *chatLayoutCache, transcript int) int {
 
 func (c *Core) chatPositionAt(px, py, x, y, w, h int) (chatPosition, bool) {
 	wordWrap := c.cfg.WordWrap()
-	transcript := max(h-chatInputRowsMode(c.chat.input, w, wordWrap), 0)
+	contentH := max(h-1, 0)
+	transcript := max(contentH-chatInputRowsMode(c.chat.input, w, wordWrap), 0)
 	if w <= 0 || py < y || py >= y+transcript {
 		return chatPosition{}, false
 	}
@@ -1753,7 +2258,8 @@ func (c *Core) chatPositionAt(px, py, x, y, w, h int) (chatPosition, bool) {
 
 func (c *Core) chatLinkAt(px, py, x, y, w, h int) (string, bool) {
 	wordWrap := c.cfg.WordWrap()
-	transcript := max(h-chatInputRowsMode(c.chat.input, w, wordWrap), 0)
+	contentH := max(h-1, 0)
+	transcript := max(contentH-chatInputRowsMode(c.chat.input, w, wordWrap), 0)
 	if w <= 0 || py < y || py >= y+transcript {
 		return "", false
 	}
@@ -1798,6 +2304,26 @@ func (c *Core) chatTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 		c.chat.selection = chatSelection{}
 		c.chat.pressLinkTarget = ""
 		c.chat.pressDragged = false
+		wordWrap := c.cfg.WordWrap()
+		contentH := max(h-1, 0)
+		inputRows := chatInputRowsMode(c.chat.input, w, wordWrap)
+		transcript := max(contentH-inputRows, 0)
+		if m.Y >= y+transcript && m.Y < y+contentH {
+			targetRow := m.Y - (y + transcript)
+			targetCol := max(m.X-(x+3), 0)
+			visible := max(w-4, 1)
+			pos := chatInputOffsetAt(c.chat.input, targetRow, targetCol, visible, wordWrap)
+			c.chat.cursor = pos
+			c.chat.goalCol = -1
+			if c.chat.vim.active && c.chat.vim.ed != nil {
+				if c.chat.vim.km.Mode() != vim.Insert {
+					pos = edit.ClampNormal(c.chat.vim.ed.Text(), pos)
+				}
+				c.chat.vim.ed.SetSels([]edit.Range{edit.Cursor(pos)})
+				c.syncChatFromVim()
+			}
+			return
+		}
 		if target, ok := c.chatLinkAt(m.X, m.Y, x, y, w, h); ok {
 			c.chat.pressLinkTarget = target
 		}

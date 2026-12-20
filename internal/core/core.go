@@ -622,9 +622,7 @@ func (c *Core) PasteText(text string) {
 	if c.terminal.id != "" {
 		switch c.terminal.kind {
 		case panelChat:
-			if !c.chat.closed {
-				c.chat.input += text
-			}
+			c.chatPasteText(text)
 		case panelCommit:
 			if c.git.commit.focus == 1 && !c.git.commit.busy {
 				c.git.commit.message = append(c.git.commit.message, []rune(text)...)
