@@ -85,6 +85,25 @@ func TestACPServerHelperProcess(t *testing.T) {
 				"jsonrpc": "2.0", "id": m.ID,
 				"result": map[string]any{"sessionId": sessionID},
 			})
+			if rawCmds := os.Getenv("EZH_TEST_ACP_COMMANDS"); rawCmds != "" {
+				var cmds []map[string]string
+				for _, name := range strings.Split(rawCmds, ",") {
+					name = strings.TrimSpace(name)
+					if name != "" {
+						cmds = append(cmds, map[string]string{"name": name, "description": name + " command"})
+					}
+				}
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate":     "available_commands_update",
+							"availableCommands": cmds,
+						},
+					},
+				})
+			}
 		case "session/prompt":
 			promptID = append(json.RawMessage(nil), m.ID...)
 			var p struct {
@@ -97,6 +116,88 @@ func TestACPServerHelperProcess(t *testing.T) {
 			text := ""
 			if len(p.Prompt) > 0 {
 				text = p.Prompt[0].Text
+			}
+			if strings.HasPrefix(text, "/compact") || strings.HasPrefix(text, "/compress") {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "usage_update",
+							"used":          53000,
+							"size":          200000,
+							"cost":          map[string]any{"amount": 0.045, "currency": "USD"},
+						},
+					},
+				})
+				if os.Getenv("EZH_TEST_ACP_SLOW_COMPACT") == "1" {
+					time.Sleep(450 * time.Millisecond)
+				}
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "compaction_summary_chunk",
+							"messageId":     "cmp1",
+							"content":       map[string]string{"type": "text", "text": "received:" + text},
+						},
+					},
+				})
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "usage_update",
+							"used":          18000,
+							"size":          200000,
+							"cost":          map[string]any{"amount": 0.05, "currency": "USD"},
+						},
+					},
+				})
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "id": promptID,
+					"result": map[string]any{
+						"stopReason": "end_turn",
+						"usage":      map[string]any{"inputTokens": 1200, "outputTokens": 300, "totalTokens": 1500},
+					},
+				})
+				continue
+			}
+			if strings.Contains(text, "slowtask") {
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "usage_update",
+							"used":          80000,
+							"size":          200000,
+							"cost":          map[string]any{"amount": 0.12, "currency": "USD"},
+						},
+					},
+				})
+				time.Sleep(450 * time.Millisecond)
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "method": "session/update",
+					"params": map[string]any{
+						"sessionId": sessionID,
+						"update": map[string]any{
+							"sessionUpdate": "agent_message_chunk",
+							"messageId":     "slow1",
+							"content":       map[string]string{"type": "text", "text": "slowtask done"},
+						},
+					},
+				})
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0", "id": promptID,
+					"result": map[string]any{
+						"stopReason": "end_turn",
+						"usage":      map[string]any{"inputTokens": 5000, "outputTokens": 1000, "totalTokens": 6000},
+					},
+				})
+				continue
 			}
 			_ = enc.Encode(map[string]any{
 				"jsonrpc": "2.0", "method": "session/update",
@@ -897,5 +998,179 @@ func TestACPElicitationCancelOnEsc(t *testing.T) {
 	if !strings.Contains(transcript, `"action":"cancel"`) {
 		t.Fatalf("expected cancel response in transcript:\n%s", transcript)
 	}
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
+}
+
+func TestACPCompactAndCompressForwardingAndAlias(t *testing.T) {
+	cases := []struct {
+		name       string
+		advertised string
+		input      string
+		wantSent   string
+	}{
+		{name: "compress_maps_to_compact", advertised: "compact,help", input: "/compress focus auth", wantSent: "/compact focus auth"},
+		{name: "compact_maps_to_compress", advertised: "compress,help", input: "/compact", wantSent: "/compress"},
+		{name: "verbatim_without_advertised", advertised: "", input: "/compress keep tests", wantSent: "/compress keep tests"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GO_WANT_SERVER_ACP", "1")
+			t.Setenv("EZH_TEST_ACP_COMMANDS", tc.advertised)
+			_, s, _, cleanup := newTestSession(t, "package main\n")
+			defer cleanup()
+
+			info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := s.acpAgent(info.ID)
+			if tc.advertised != "" {
+				deadline := time.Now().Add(2 * time.Second)
+				for {
+					a.mu.Lock()
+					n := len(a.availableCommands)
+					a.mu.Unlock()
+					if n > 0 {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("timed out waiting for available_commands_update")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+
+			a.prompt(tc.input)
+			a.mu.Lock()
+			transcript := strings.Join(a.lines, "\n")
+			compactions := a.usage.compactions
+			used := a.usage.contextUsed
+			a.mu.Unlock()
+			if !strings.Contains(transcript, "received:"+tc.wantSent) {
+				t.Fatalf("transcript did not receive %q:\n%s", tc.wantSent, transcript)
+			}
+			if !strings.Contains(transcript, "— compacted") {
+				t.Fatalf("transcript missing compacted marker:\n%s", transcript)
+			}
+			if compactions != 1 || used != 18000 {
+				t.Fatalf("usage after compact: compactions=%d used=%d", compactions, used)
+			}
+		})
+	}
+}
+
+func TestACPUsageDoesNotBlockDuringTaskOrCompact(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	t.Setenv("EZH_TEST_ACP_COMMANDS", "compact,help")
+	t.Setenv("EZH_TEST_ACP_SLOW_COMPACT", "1")
+
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 110, 26, "")
+
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "connected to")
+	a := s.acpAgent(info.ID)
+
+	sendKeys := func(text string) {
+		for _, r := range text {
+			notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: string(r)})
+		}
+		notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+	}
+
+	// 1. Start a slow agent task, then immediately query /usage while it is still busy.
+	sendKeys("slowtask")
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		a.mu.Lock()
+		ready := a.busy && a.usage.hasContext
+		a.mu.Unlock()
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("slowtask did not become busy with usage_update")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	sendKeys("/usage")
+	waitForFrame(t, frames, "80,000 / 200,000")
+	// Verify slowtask is STILL running when /usage already answered (proves non-blocking!).
+	a.mu.Lock()
+	stillBusyDuringTask := a.busy
+	transcript1 := strings.Join(a.lines, "\n")
+	a.mu.Unlock()
+	if !stillBusyDuringTask {
+		t.Fatal("expected /usage to respond while slowtask was still busy")
+	}
+	if !strings.Contains(transcript1, "usage: working") {
+		t.Fatalf("missing working status in /usage:\n%s", transcript1)
+	}
+
+	// Wait for slowtask to finish.
+	waitForFrame(t, frames, "slowtask done")
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		a.mu.Lock()
+		busy := a.busy
+		a.mu.Unlock()
+		if !busy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("slowtask did not finish")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 2. Start slow /compress (mapped to /compact), and query /usage while compacting.
+	sendKeys("/compress")
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		a.mu.Lock()
+		compacting := a.busy && a.usage.activeTask == "compacting" && a.usage.contextUsed == 53000
+		a.mu.Unlock()
+		if compacting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("/compress did not enter compacting state")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	sendKeys("/usage")
+	waitForFrame(t, frames, "53,000 / 200,000")
+	a.mu.Lock()
+	stillCompacting := a.busy
+	transcript2 := strings.Join(a.lines, "\n")
+	a.mu.Unlock()
+	if !stillCompacting {
+		t.Fatal("expected /usage to respond while /compact was still running")
+	}
+	if !strings.Contains(transcript2, "usage: compacting") {
+		t.Fatalf("missing compacting status in /usage:\n%s", transcript2)
+	}
+
+	// 3. Wait for compact to complete, then check updated post-compaction /usage.
+	waitForFrame(t, frames, "— compacted")
+	sendKeys("/usage")
+	waitForFrame(t, frames, "18,000 / 200,000")
+	a.mu.Lock()
+	transcript3 := strings.Join(a.lines, "\n")
+	a.mu.Unlock()
+	if !strings.Contains(transcript3, "1 compact") {
+		t.Fatalf("post-compaction /usage missing compaction count:\n%s", transcript3)
+	}
+
 	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
 }

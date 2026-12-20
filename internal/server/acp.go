@@ -18,6 +18,28 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/core"
 )
 
+type acpUsage struct {
+	contextUsed      int64
+	contextSize      int64
+	hasContext       bool
+	costAmount       float64
+	costCurrency     string
+	hasCost          bool
+	turns            int
+	compactions      int
+	lastTurn         acp.TurnUsage
+	totalInput       int64
+	totalOutput      int64
+	totalThought     int64
+	totalCachedRead  int64
+	totalCachedWrite int64
+	totalTokens      int64
+	hasTurnUsage     bool
+	activeTask       string
+	turnStartedAt    time.Time
+	sessionStartedAt time.Time
+}
+
 // acpAgent is one ACP conversation owned by the session. Its transcript is
 // kept here, not in the core, so closing and reopening the chat window loses
 // nothing.
@@ -32,12 +54,14 @@ type acpAgent struct {
 	cli         *acp.Session
 	log         *os.File
 
-	mu         sync.Mutex
-	lines      []string
-	busy       bool
-	closed     bool
-	exitCode   int
-	messageKey string
+	mu                sync.Mutex
+	lines             []string
+	busy              bool
+	closed            bool
+	exitCode          int
+	messageKey        string
+	availableCommands []acp.AvailableCommand
+	usage             acpUsage
 }
 
 func (a *acpAgent) info() agent.Info {
@@ -145,6 +169,7 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 	a := &acpAgent{
 		s: s, id: id, command: append([]string(nil), command...), dir: dir, worktree: worktree,
 		permissions: permissions, log: logFile,
+		usage: acpUsage{sessionStartedAt: time.Now()},
 	}
 	title := strings.Join(command, " ") + " [" + id + "]"
 	if worktree != "" {
@@ -398,6 +423,8 @@ func (s *Session) handleChatRequest(req core.ChatRequest) {
 		if run {
 			go a.prompt(req.Text)
 		}
+	case core.ChatUsage:
+		go a.showUsage()
 	case core.ChatCancel:
 		a.cli.Cancel()
 		s.cancelApprovals(a.id)
@@ -408,24 +435,94 @@ func (s *Session) handleChatRequest(req core.ChatRequest) {
 	}
 }
 
+func parseCompactCommand(text string) (cmd, rest string, ok bool) {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "/") {
+		return "", "", false
+	}
+	name := trimmed[1:]
+	if idx := strings.IndexAny(name, " \t\n"); idx >= 0 {
+		rest = strings.TrimSpace(name[idx+1:])
+		name = name[:idx]
+	}
+	lower := strings.ToLower(name)
+	if lower == "compact" || lower == "compress" {
+		return lower, rest, true
+	}
+	return "", "", false
+}
+
+func (a *acpAgent) resolveCompactCommandLocked(cmd, rest string) string {
+	var hasCompact, hasCompress bool
+	for _, c := range a.availableCommands {
+		name := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(c.Name), "/"))
+		switch name {
+		case "compact":
+			hasCompact = true
+		case "compress":
+			hasCompress = true
+		}
+	}
+	target := cmd
+	if cmd == "compress" && hasCompact && !hasCompress {
+		target = "compact"
+	} else if cmd == "compact" && hasCompress && !hasCompact {
+		target = "compress"
+	}
+	if rest != "" {
+		return "/" + target + " " + rest
+	}
+	return "/" + target
+}
+
+func (a *acpAgent) recordTurnUsageLocked(u acp.TurnUsage) {
+	total := u.TotalTokens
+	if total == 0 {
+		total = u.InputTokens + u.OutputTokens + u.ThoughtTokens
+	}
+	u.TotalTokens = total
+	a.usage.lastTurn = u
+	a.usage.totalInput += u.InputTokens
+	a.usage.totalOutput += u.OutputTokens
+	a.usage.totalThought += u.ThoughtTokens
+	a.usage.totalCachedRead += u.CachedReadTokens
+	a.usage.totalCachedWrite += u.CachedWriteTokens
+	a.usage.totalTokens += total
+	a.usage.hasTurnUsage = true
+}
+
 func (a *acpAgent) prompt(text string) {
-	if strings.TrimSpace(text) == "/clear" {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "/clear" {
 		a.clearSession()
 		return
 	}
+	if trimmed == "/usage" || strings.HasPrefix(trimmed, "/usage ") {
+		a.showUsage()
+		return
+	}
+	compactCmd, compactRest, isCompact := parseCompactCommand(text)
 	a.mu.Lock()
 	if a.busy || a.closed {
 		a.mu.Unlock()
 		return
 	}
+	sendText := text
+	status := "working"
+	if isCompact {
+		sendText = a.resolveCompactCommandLocked(compactCmd, compactRest)
+		status = "compacting"
+	}
 	a.busy = true
+	a.usage.activeTask = status
+	a.usage.turnStartedAt = time.Now()
 	a.lines = append(a.lines, "you: "+text)
 	if strings.HasPrefix(text, "/") {
 		a.lines = append(a.lines, "")
 	}
 	a.mu.Unlock()
 	a.s.run(func(c *core.Core) {
-		c.SetChatBusy(a.id, true, "working")
+		c.SetChatBusy(a.id, true, status)
 	})
 	a.s.invalidateClients()
 
@@ -433,10 +530,22 @@ func (a *acpAgent) prompt(text string) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	stop, err := a.cli.Prompt(ctx, text)
+	res, err := a.cli.PromptDetailed(ctx, sendText)
 
 	a.mu.Lock()
 	a.busy = false
+	a.usage.activeTask = ""
+	a.usage.turnStartedAt = time.Time{}
+	if err == nil {
+		if isCompact {
+			a.usage.compactions++
+		} else {
+			a.usage.turns++
+		}
+	}
+	if res.Usage != nil {
+		a.recordTurnUsageLocked(*res.Usage)
+	}
 	closed := a.closed
 	a.mu.Unlock()
 	if closed {
@@ -445,14 +554,186 @@ func (a *acpAgent) prompt(text string) {
 	switch {
 	case err != nil:
 		a.line("error: " + err.Error())
-	case stop != "":
-		a.line("— " + stop)
+	case isCompact:
+		if res.StopReason != "" && res.StopReason != "end_turn" {
+			a.line("— compacted (" + res.StopReason + ")")
+		} else {
+			a.line("— compacted")
+		}
+	case res.StopReason != "":
+		a.line("— " + res.StopReason)
 	default:
 		a.line("— turn finished")
 	}
 	a.s.run(func(c *core.Core) { c.SetChatBusy(a.id, false, "") })
 	a.s.invalidateClients()
-	a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.prompt", Detail: firstLine(text), Result: "ok"})
+	method := "acp.prompt"
+	detail := firstLine(text)
+	if isCompact {
+		method = "acp.compact"
+		detail = firstLine(sendText)
+	}
+	a.s.journal.Append(agent.Entry{Agent: a.id, Method: method, Detail: detail, Result: "ok"})
+}
+
+func (a *acpAgent) showUsage() {
+	a.mu.Lock()
+	busy := a.busy
+	closed := a.closed
+	u := a.usage
+	cmds := append([]acp.AvailableCommand(nil), a.availableCommands...)
+	a.mu.Unlock()
+
+	now := time.Now()
+	state := "idle"
+	switch {
+	case closed:
+		state = "exited"
+	case busy:
+		task := u.activeTask
+		if task == "" {
+			task = "working"
+		}
+		if !u.turnStartedAt.IsZero() {
+			state = fmt.Sprintf("%s (%s)", task, formatShortDuration(now.Sub(u.turnStartedAt)))
+		} else {
+			state = task
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("usage: ")
+	b.WriteString(state)
+
+	if u.hasContext && u.contextSize > 0 {
+		pct := float64(u.contextUsed) * 100 / float64(u.contextSize)
+		fmt.Fprintf(&b, "\n  context: %s / %s tokens (%.1f%%) %s",
+			formatTokenCount(u.contextUsed), formatTokenCount(u.contextSize), pct, usageBar(pct, 16))
+	} else if u.hasContext {
+		fmt.Fprintf(&b, "\n  context: %s tokens", formatTokenCount(u.contextUsed))
+	} else if !u.hasTurnUsage {
+		b.WriteString("\n  context: not reported by agent yet")
+	}
+
+	if u.hasCost {
+		cur := u.costCurrency
+		if cur == "" {
+			cur = "USD"
+		}
+		fmt.Fprintf(&b, "\n  cost: %.4f %s", u.costAmount, cur)
+	}
+
+	if u.hasTurnUsage {
+		fmt.Fprintf(&b, "\n  tokens: %s total (in %s · out %s",
+			formatTokenCount(u.totalTokens), formatTokenCount(u.totalInput), formatTokenCount(u.totalOutput))
+		if u.totalCachedRead > 0 {
+			fmt.Fprintf(&b, " · cache %s", formatTokenCount(u.totalCachedRead))
+		}
+		if u.totalThought > 0 {
+			fmt.Fprintf(&b, " · thought %s", formatTokenCount(u.totalThought))
+		}
+		b.WriteByte(')')
+		if u.lastTurn.TotalTokens > 0 {
+			fmt.Fprintf(&b, "\n  last turn: %s (in %s · out %s)",
+				formatTokenCount(u.lastTurn.TotalTokens), formatTokenCount(u.lastTurn.InputTokens), formatTokenCount(u.lastTurn.OutputTokens))
+		}
+	}
+
+	var sessParts []string
+	sessParts = append(sessParts, fmt.Sprintf("%d turns", u.turns))
+	if u.compactions > 0 {
+		sessParts = append(sessParts, fmt.Sprintf("%d compact", u.compactions))
+	}
+	if !u.sessionStartedAt.IsZero() {
+		sessParts = append(sessParts, formatShortDuration(now.Sub(u.sessionStartedAt)))
+	}
+	b.WriteString("\n  session: " + strings.Join(sessParts, " · "))
+
+	if len(cmds) > 0 {
+		names := make([]string, 0, len(cmds))
+		for _, c := range cmds {
+			n := strings.TrimSpace(c.Name)
+			if n == "" {
+				continue
+			}
+			if !strings.HasPrefix(n, "/") {
+				n = "/" + n
+			}
+			names = append(names, n)
+		}
+		if len(names) > 0 {
+			b.WriteString("\n  commands: " + strings.Join(names, ", "))
+		}
+	}
+
+	a.resetMessage()
+	a.line(b.String())
+	a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.usage", Detail: state, Result: "ok"})
+}
+
+func formatTokenCount(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	if len(s) <= 3 {
+		return s
+	}
+	neg := false
+	if s[0] == '-' {
+		neg = true
+		s = s[1:]
+	}
+	var b strings.Builder
+	if neg {
+		b.WriteByte('-')
+	}
+	rem := len(s) % 3
+	if rem > 0 {
+		b.WriteString(s[:rem])
+		if len(s) > rem {
+			b.WriteByte(',')
+		}
+	}
+	for i := rem; i < len(s); i += 3 {
+		if i > rem {
+			b.WriteByte(',')
+		}
+		b.WriteString(s[i : i+3])
+	}
+	return b.String()
+}
+
+func usageBar(pct float64, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	filled := int(pct/100*float64(width) + 0.5)
+	if filled > width {
+		filled = width
+	}
+	return "[" + strings.Repeat("█", filled) + strings.Repeat("░", width-filled) + "]"
+}
+
+func formatShortDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	sec := int(d.Seconds())
+	if sec < 60 {
+		return fmt.Sprintf("%ds", sec)
+	}
+	min := sec / 60
+	sec %= 60
+	if min < 60 {
+		return fmt.Sprintf("%dm%02ds", min, sec)
+	}
+	hr := min / 60
+	min %= 60
+	return fmt.Sprintf("%dh%02dm", hr, min)
 }
 
 func (a *acpAgent) clearSession() {
@@ -486,6 +767,7 @@ func (a *acpAgent) clearSession() {
 	a.lines = a.lines[:0]
 	a.messageKey = ""
 	a.busy = false
+	a.usage = acpUsage{sessionStartedAt: time.Now()}
 	a.mu.Unlock()
 	a.s.run(func(c *core.Core) {
 		c.ClearChat(a.id)
@@ -568,6 +850,38 @@ func (a *acpAgent) update(u acp.SessionUpdate) {
 	case "current_mode_update":
 		if u.CurrentModeID != "" {
 			a.line("mode: " + u.CurrentModeID)
+		}
+	case "available_commands_update":
+		a.mu.Lock()
+		a.availableCommands = append(a.availableCommands[:0], u.AvailableCommands...)
+		a.mu.Unlock()
+	case "usage_update":
+		a.mu.Lock()
+		if u.Size > 0 || u.Used > 0 {
+			a.usage.contextUsed = u.Used
+			a.usage.contextSize = u.Size
+			a.usage.hasContext = true
+		}
+		if u.Cost != nil {
+			a.usage.costAmount = u.Cost.Amount
+			a.usage.costCurrency = u.Cost.Currency
+			a.usage.hasCost = true
+		}
+		if u.Usage != nil {
+			a.recordTurnUsageLocked(*u.Usage)
+		}
+		a.mu.Unlock()
+	case "compaction_update":
+		if u.Status != "" {
+			a.resetMessage()
+			a.line("compact: " + u.Status)
+		}
+		if u.Content != nil && u.Content.Type == "text" && u.Content.Text != "" {
+			a.chunk("compact:"+u.MessageID, "agent: ", u.Content.Text)
+		}
+	case "compaction_summary_chunk":
+		if u.Content != nil && u.Content.Type == "text" {
+			a.chunk("compact:"+u.MessageID, "agent: ", u.Content.Text)
 		}
 	}
 }

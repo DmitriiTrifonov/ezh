@@ -18,6 +18,7 @@ const (
 	ChatPrompt ChatKind = iota + 1 // send ChatRequest.Text as a user message
 	ChatCancel                     // cancel the running prompt turn
 	ChatClose                      // stop the agent and close the conversation
+	ChatUsage                      // display live usage/context stats without blocking
 )
 
 // ChatRequest is one action the ACP chat window needs from the server. The
@@ -447,8 +448,28 @@ func (c *Core) chatMoveVertical(delta int) bool {
 	return true
 }
 
+func isChatUsageCommand(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	return trimmed == "/usage" || strings.HasPrefix(trimmed, "/usage ")
+}
+
 func (c *Core) submitChatInput() {
-	if c.chat.busy || c.chat.closed || c.chat.input == "" || c.chat.id == "" {
+	if c.chat.closed || c.chat.input == "" || c.chat.id == "" {
+		return
+	}
+	if isChatUsageCommand(c.chat.input) {
+		c.chatReq = &ChatRequest{Kind: ChatUsage, ID: c.chat.id, Text: strings.TrimSpace(c.chat.input)}
+		c.chat.input = ""
+		c.chat.cursor = 0
+		c.chat.goalCol = -1
+		if c.chat.vim.active {
+			c.resetChatVimBuffer()
+		}
+		c.chat.follow = true
+		return
+	}
+	if c.chat.busy {
+		c.info("agent is busy (/usage works now, Ctrl-c cancels)")
 		return
 	}
 	c.chat.lines = append(c.chat.lines, "you: "+c.chat.input)
@@ -882,7 +903,11 @@ func (c *Core) renderChatTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Curso
 		case c.chat.closed:
 			hint = "Agent exited"
 		case c.chat.busy:
-			hint = "Working…  Ctrl-C to cancel"
+			if c.chat.status == "compacting" {
+				hint = "Compacting…  /usage or Ctrl-C"
+			} else {
+				hint = "Working…  /usage or Ctrl-C"
+			}
 		}
 		g.Text(x+3, iy, x+w-1, hint, hintStyle)
 	} else {
@@ -954,6 +979,8 @@ func (c *Core) chatLineStyles(line string) (ui.Style, ui.Style, int) {
 		prefix, body = c.theme.ChatPlan, c.theme.ChatPlan
 	case strings.HasPrefix(line, "auto-approved: "):
 		prefix, body = c.theme.ChatAgent, c.theme.ChatAgent
+	case strings.HasPrefix(line, "usage: "):
+		prefix, body, prefixLen = c.theme.ChatPlan, c.theme.Text, len("usage: ")
 	case strings.HasPrefix(line, "question: "):
 		prefix, body, prefixLen = c.theme.ChatPlan, c.theme.ChatPlan, len("question: ")
 	case strings.HasPrefix(line, "answer: "):

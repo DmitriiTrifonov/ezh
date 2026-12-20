@@ -76,20 +76,55 @@ type PlanEntry struct {
 	Status   string `json:"status,omitempty"`
 }
 
+// AvailableCommand is one slash command advertised by the agent through an
+// available_commands_update notification.
+type AvailableCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// Cost is the monetary cost reported by a usage_update notification.
+type Cost struct {
+	Amount   float64 `json:"amount"`
+	Currency string  `json:"currency,omitempty"`
+}
+
+// TurnUsage is the token breakdown reported in session/prompt responses (and
+// optionally in session/update notifications).
+type TurnUsage struct {
+	TotalTokens       int64 `json:"totalTokens,omitempty"`
+	InputTokens       int64 `json:"inputTokens,omitempty"`
+	OutputTokens      int64 `json:"outputTokens,omitempty"`
+	ThoughtTokens     int64 `json:"thoughtTokens,omitempty"`
+	CachedReadTokens  int64 `json:"cachedReadTokens,omitempty"`
+	CachedWriteTokens int64 `json:"cachedWriteTokens,omitempty"`
+}
+
+// PromptResult is the agent's answer to session/prompt.
+type PromptResult struct {
+	StopReason string     `json:"stopReason"`
+	Usage      *TurnUsage `json:"usage,omitempty"`
+}
+
 // SessionUpdate is the update object of a session/update notification. Fields
 // not relevant to its SessionUpdate variant stay empty.
 type SessionUpdate struct {
-	SessionUpdate string         `json:"sessionUpdate"`
-	MessageID     string         `json:"messageId,omitempty"`
-	Content       *ContentBlock  `json:"content,omitempty"`
-	ToolCallID    string         `json:"toolCallId,omitempty"`
-	Title         string         `json:"title,omitempty"`
-	Name          string         `json:"name,omitempty"`
-	Kind          string         `json:"kind,omitempty"`
-	Status        string         `json:"status,omitempty"`
-	Entries       []PlanEntry    `json:"entries,omitempty"`
-	CurrentModeID string         `json:"currentModeId,omitempty"`
-	Locations     []ToolLocation `json:"locations,omitempty"`
+	SessionUpdate     string             `json:"sessionUpdate"`
+	MessageID         string             `json:"messageId,omitempty"`
+	Content           *ContentBlock      `json:"content,omitempty"`
+	ToolCallID        string             `json:"toolCallId,omitempty"`
+	Title             string             `json:"title,omitempty"`
+	Name              string             `json:"name,omitempty"`
+	Kind              string             `json:"kind,omitempty"`
+	Status            string             `json:"status,omitempty"`
+	Entries           []PlanEntry        `json:"entries,omitempty"`
+	CurrentModeID     string             `json:"currentModeId,omitempty"`
+	Locations         []ToolLocation     `json:"locations,omitempty"`
+	AvailableCommands []AvailableCommand `json:"availableCommands,omitempty"`
+	Used              int64              `json:"used,omitempty"`
+	Size              int64              `json:"size,omitempty"`
+	Cost              *Cost              `json:"cost,omitempty"`
+	Usage             *TurnUsage         `json:"usage,omitempty"`
 }
 
 // ToolLocation is a file a tool call touched.
@@ -280,18 +315,23 @@ func (s *Session) NewSession(ctx context.Context, cwd string) (string, error) {
 // Prompt sends one user message and waits for the turn to finish. The turn's
 // progress arrives through OnUpdate; the permission callback may block.
 func (s *Session) Prompt(ctx context.Context, text string) (string, error) {
+	res, err := s.PromptDetailed(ctx, text)
+	return res.StopReason, err
+}
+
+// PromptDetailed sends one user message and returns both the stop reason and
+// any token usage breakdown included in the agent's session/prompt result.
+func (s *Session) PromptDetailed(ctx context.Context, text string) (PromptResult, error) {
 	id := s.SessionID()
 	if id == "" {
-		return "", errors.New("acp: no session")
+		return PromptResult{}, errors.New("acp: no session")
 	}
-	var out struct {
-		StopReason string `json:"stopReason"`
-	}
+	var out PromptResult
 	err := s.request(ctx, "session/prompt", map[string]any{
 		"sessionId": id,
 		"prompt":    []ContentBlock{{Type: "text", Text: text}},
 	}, &out)
-	return out.StopReason, err
+	return out, err
 }
 
 // Cancel asks the agent to stop the current turn. It is a notification.

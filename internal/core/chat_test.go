@@ -941,3 +941,36 @@ func TestChatVimModeToggleEditingAndEscExit(t *testing.T) {
 		t.Fatalf("after submit in Vim mode: input=%q vimActive=%v", c.chat.input, c.chat.vim.active)
 	}
 }
+
+func TestChatUsageAllowedWhileBusyAndInVimMode(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", []string{"agent: working"}, true, "compacting")
+
+	var g ui.Grid
+	c.Render(&g)
+	if !strings.Contains(gridText(&g), "Compacting") {
+		t.Fatalf("expected compacting hint in input:\n%s", gridText(&g))
+	}
+
+	// Regular prompt is rejected while busy, but /usage is sent immediately.
+	keys(c, "wait<CR>")
+	if _, ok := c.TakeChatRequest(); ok {
+		t.Fatal("regular prompt should not send while busy")
+	}
+	c.chat.input = ""
+	keys(c, "/usage<CR>")
+	req, ok := c.TakeChatRequest()
+	if !ok || req.Kind != ChatUsage || req.ID != "acp-1" {
+		t.Fatalf("/usage while busy = (%+v, %v), want ChatUsage", req, ok)
+	}
+	if !c.chat.busy {
+		t.Fatal("/usage should not clear busy state")
+	}
+
+	// Also works from Vim mode while busy.
+	keys(c, "<C-g>i/usage<Esc><CR>")
+	req, ok = c.TakeChatRequest()
+	if !ok || req.Kind != ChatUsage || req.ID != "acp-1" {
+		t.Fatalf("/usage from Vim mode while busy = (%+v, %v), want ChatUsage", req, ok)
+	}
+}
