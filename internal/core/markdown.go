@@ -64,60 +64,102 @@ func (c *Core) markdownPreviewKey(k string) {
 	}
 }
 
+type markdownLineSpec struct {
+	text    string
+	base    ui.Style
+	prefix  string
+	prefixS ui.Style
+	repeatP bool
+	x       int
+	tw      int
+	inline  bool
+	blank   bool
+	rule    bool
+	fence   bool
+}
+
 func (c *Core) renderMarkdownPreview(g *ui.Grid, y0, rows int) {
 	g.Fill(0, y0, g.W, rows, ' ', c.theme.Text)
+	if g.W <= 0 || rows <= 0 {
+		return
+	}
 	s := c.text()
-	c.markdownTop = min(max(c.markdownTop, 0), max(edit.LastLine(s)-rows+1, 0))
+	last := edit.LastLine(s)
+	totalRows := 0
 	code := false
-	for line := 0; line < c.markdownTop; line++ {
-		text := c.markdownLine(s, line)
-		trimmed := strings.TrimSpace(text)
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+	for line := 0; line <= last; line++ {
+		spec := c.markdownLineSpec(c.markdownLine(s, line), code, g.W)
+		if spec.fence {
 			code = !code
 		}
+		totalRows += c.drawMarkdownLine(nil, spec, y0, rows, 0, 0)
 	}
-	for line, y := c.markdownTop, y0; line <= edit.LastLine(s) && y < y0+rows; line, y = line+1, y+1 {
-		text := c.markdownLine(s, line)
-		trimmed := strings.TrimSpace(text)
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+	c.markdownTop = min(max(c.markdownTop, 0), max(totalRows-rows, 0))
+	vrow := 0
+	code = false
+	for line := 0; line <= last && vrow < c.markdownTop+rows; line++ {
+		spec := c.markdownLineSpec(c.markdownLine(s, line), code, g.W)
+		if spec.fence {
 			code = !code
-			continue
 		}
-		x, base := 1, c.theme.Text
-		if code {
-			base = c.theme.ChatCode
-		} else if trimmed == "" {
-			continue
-		} else if level := markdownHeadingLevel(text); level > 0 {
-			text = strings.TrimSpace(text[level:])
-			base = c.theme.ChatHeading
-			base.Attr |= ui.Bold
-			x += max(3-level, 0)
-		} else if strings.HasPrefix(trimmed, ">") {
-			text = strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
-			g.Text(x, y, g.W, "│ ", c.theme.StatusDim)
-			x += 2
-			base = c.theme.StatusDim
-		} else if markdownHorizontalRule(trimmed) {
-			for ; x < g.W-1; x++ {
-				g.Set(x, y, '─', c.theme.StatusDim)
-			}
-			continue
-		} else if strings.HasPrefix(trimmed, "- [ ] ") || strings.HasPrefix(trimmed, "- [x] ") || strings.HasPrefix(trimmed, "- [X] ") {
-			mark := "☐"
-			if trimmed[2] != ' ' {
-				mark = "☑"
-			}
-			g.Text(x, y, g.W, mark, c.theme.ChatPlan)
-			x += 2
-			text = trimmed[6:]
-		} else if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") || strings.HasPrefix(trimmed, "+ ") {
-			g.Text(x, y, g.W, "•", c.theme.ChatHeading)
-			x += 2
-			text = trimmed[2:]
-		}
-		c.drawMarkdownInline(g, x, y, text, base)
+		vrow += c.drawMarkdownLine(g, spec, y0, rows, vrow, c.markdownTop)
 	}
+}
+
+func (c *Core) markdownLineSpec(text string, code bool, paneW int) markdownLineSpec {
+	trimmed := strings.TrimSpace(text)
+	if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+		return markdownLineSpec{blank: true, fence: true}
+	}
+	spec := markdownLineSpec{
+		text:   text,
+		base:   c.theme.Text,
+		x:      1,
+		inline: !code,
+	}
+	switch {
+	case code:
+		spec.base = c.theme.ChatCode
+	case trimmed == "":
+		return markdownLineSpec{blank: true}
+	case markdownHeadingLevel(text) > 0:
+		level := markdownHeadingLevel(text)
+		spec.text = strings.TrimSpace(text[level:])
+		spec.base = c.theme.ChatHeading
+		spec.base.Attr |= ui.Bold
+		spec.x += max(3-level, 0)
+	case strings.HasPrefix(trimmed, ">"):
+		spec.text = strings.TrimSpace(strings.TrimPrefix(trimmed, ">"))
+		spec.prefix = "│ "
+		spec.prefixS = c.theme.StatusDim
+		spec.repeatP = true
+		spec.x += 2
+		spec.base = c.theme.StatusDim
+	case markdownHorizontalRule(trimmed):
+		return markdownLineSpec{rule: true}
+	case strings.HasPrefix(trimmed, "- [ ] ") || strings.HasPrefix(trimmed, "- [x] ") || strings.HasPrefix(trimmed, "- [X] "):
+		spec.prefix = "☐"
+		if trimmed[3] != ' ' {
+			spec.prefix = "☑"
+		}
+		spec.prefixS = c.theme.ChatPlan
+		spec.x += 2
+		spec.text = trimmed[6:]
+	case strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") || strings.HasPrefix(trimmed, "+ "):
+		spec.prefix = "•"
+		spec.prefixS = c.theme.ChatHeading
+		spec.x += 2
+		spec.text = trimmed[2:]
+	}
+	limit := paneW - 1
+	if limit <= 1 {
+		limit = paneW
+	}
+	if spec.x >= limit {
+		spec.x = max(limit-1, 0)
+	}
+	spec.tw = max(limit-spec.x, 1)
+	return spec
 }
 
 func (c *Core) markdownLine(s edit.Text, line int) string {
@@ -148,32 +190,101 @@ func markdownHorizontalRule(s string) bool {
 	return true
 }
 
-func (c *Core) drawMarkdownInline(g *ui.Grid, x, y int, text string, base ui.Style) {
-	code, bold, italic := false, false, false
-	for i := 0; i < len(text) && x < g.W; {
-		size := 1
-		switch {
-		case text[i] == '`':
-			code = !code
-		case strings.HasPrefix(text[i:], "**") || strings.HasPrefix(text[i:], "__"):
-			bold = !bold
-			size = 2
-		case text[i] == '*' || text[i] == '_':
-			italic = !italic
-		default:
-			style := base
-			if code {
-				style = c.theme.ChatCode
+func (c *Core) drawMarkdownLine(g *ui.Grid, spec markdownLineSpec, y0, rows, baseY, skip int) int {
+	if spec.blank {
+		return 1
+	}
+	if spec.rule {
+		if g != nil {
+			sy := baseY - skip
+			if sy >= 0 && sy < rows {
+				for x := 1; x < g.W-1; x++ {
+					g.Set(x, y0+sy, '─', c.theme.StatusDim)
+				}
 			}
-			if bold {
-				style.Attr |= ui.Bold
-			}
-			if italic {
-				style.Attr |= ui.Italic
-			}
-			_, size = utf8.DecodeRuneInString(text[i:])
-			x = g.Text(x, y, g.W, text[i:i+size], style)
 		}
+		return 1
+	}
+	if g != nil && spec.prefix != "" {
+		sy := baseY - skip
+		if sy >= 0 && sy < rows {
+			g.Text(max(spec.x-2, 0), y0+sy, g.W, spec.prefix, spec.prefixS)
+		}
+	}
+	tab := max(c.cfg.TabWidth, 1)
+	code, bold, italic := false, false, false
+	sub, vcol := 0, 0
+	for i := 0; i < len(spec.text); {
+		if spec.inline {
+			switch {
+			case spec.text[i] == '`':
+				code = !code
+				i++
+				continue
+			case strings.HasPrefix(spec.text[i:], "**") || strings.HasPrefix(spec.text[i:], "__"):
+				bold = !bold
+				i += 2
+				continue
+			case spec.text[i] == '*' || spec.text[i] == '_':
+				italic = !italic
+				i++
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(spec.text[i:])
+		show, w, wrapped := glyphWrap(r, vcol, tab, spec.tw)
+		if wrapped {
+			sub++
+			vcol = 0
+			if g != nil && spec.prefix != "" && spec.repeatP {
+				sy := baseY + sub - skip
+				if sy >= 0 && sy < rows {
+					g.Text(max(spec.x-2, 0), y0+sy, g.W, spec.prefix, spec.prefixS)
+				}
+			}
+		}
+		if g != nil {
+			sy := baseY + sub - skip
+			if sy >= 0 && sy < rows {
+				style := spec.base
+				if spec.inline {
+					if code {
+						style = c.theme.ChatCode
+					}
+					if bold {
+						style.Attr |= ui.Bold
+					}
+					if italic {
+						style.Attr |= ui.Italic
+					}
+				}
+				paintGlyph(g, spec.x+vcol, y0+sy, show, w, style)
+			}
+		}
+		vcol += w
 		i += size
+	}
+	return sub + 1
+}
+
+func paintGlyph(g *ui.Grid, x, y int, show [2]rune, w int, st ui.Style) {
+	if x >= g.W {
+		return
+	}
+	if x+w > g.W {
+		for k := x; k < g.W; k++ {
+			g.Set(k, y, ' ', st)
+		}
+		return
+	}
+	g.Set(x, y, show[0], st)
+	for k := 1; k < w; k++ {
+		ch := rune(0)
+		if show[1] != 0 && k == 1 {
+			ch = show[1]
+		} else if show[0] == ' ' {
+			ch = ' '
+		}
+		g.Set(x+k, y, ch, st)
 	}
 }

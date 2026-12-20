@@ -87,10 +87,141 @@ func TestMarkdownPreviewIsPerTab(t *testing.T) {
 
 func TestMarkdownPreviewRenderDoesNotAllocate(t *testing.T) {
 	c := newMarkdownCore(t)
+	c.Resize(20, 10) // force soft wrap across headings, lists, quotes and code
 	keys(c, "<Space>m")
+	keys(c, "j")
 	g := renderCoreGrid(c)
 	if got := testing.AllocsPerRun(20, func() { c.Render(g) }); got != 0 {
 		t.Fatalf("Markdown preview allocated %v times per frame", got)
+	}
+}
+
+func TestMarkdownPreviewSoftWrapAndScroll(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "LONG.md")
+	content := strings.Join([]string{
+		"123456789012345678901234567890",
+		"- [ ] open task with a long description",
+		"> quoted text that must wrap cleanly",
+		"Hello **bold phrase wrapping** end",
+		"```go",
+		"\tfmt.Println(\"*literal*\")",
+		"```",
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default().Editor
+	cfg.ToolStrip = false
+	cfg.MouseScroll = "cursor"
+	c, err := New(cfg, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Width 20 => text limit 19, normal x=1 => tw=18; quote/list x=3 => tw=16.
+	c.Resize(20, 16)
+	keys(c, "<Space>m")
+
+	g := renderCoreGrid(c)
+	rows := strings.Split(gridText(g), "\n")
+	// Row 0: first 18 chars of line 0; Row 1: remaining 12 chars.
+	if got := strings.TrimSpace(rows[0]); got != "123456789012345678" {
+		t.Fatalf("row 0 = %q, want %q", got, "123456789012345678")
+	}
+	if got := strings.TrimSpace(rows[1]); got != "901234567890" {
+		t.Fatalf("row 1 = %q, want %q", got, "901234567890")
+	}
+	// Row 2: checklist open marker + first 16 chars; Row 3: hanging indent at col 3.
+	if got := strings.TrimRight(rows[2], " "); got != " ☐ open task with a" {
+		t.Fatalf("row 2 = %q, want %q", got, " ☐ open task with a")
+	}
+	if !strings.HasPrefix(rows[3], "   ") || strings.Contains(rows[3], "☐") {
+		t.Fatalf("row 3 should have hanging indent without repeated marker: %q", rows[3])
+	}
+	// Blockquote repeats "│ " on wrapped continuation rows.
+	quoteRows := 0
+	for _, r := range rows {
+		if strings.HasPrefix(r, " │ ") {
+			quoteRows++
+		}
+	}
+	if quoteRows < 2 {
+		t.Fatalf("expected blockquote to wrap with repeated bar, got %d rows:\n%s", quoteRows, gridText(g))
+	}
+	// Inline bold style must continue onto the wrapped row.
+	boldFound := false
+	for y := 0; y < c.textRows(); y++ {
+		if strings.Contains(rows[y], "wrapping") {
+			idx := strings.Index(rows[y], "wrapping")
+			if g.At(idx, y).Style.Attr&ui.Bold == 0 {
+				t.Fatalf("wrapped bold text on row %d lost Bold attr: %q", y, rows[y])
+			}
+			boldFound = true
+		}
+	}
+	if !boldFound {
+		t.Fatalf("wrapped bold word not found:\n%s", gridText(g))
+	}
+	// Fenced code preserves literal asterisks and wraps instead of clipping.
+	var compact strings.Builder
+	for _, r := range rows[:c.textRows()] {
+		compact.WriteString(strings.TrimSpace(r))
+	}
+	if !strings.Contains(compact.String(), `fmt.Println("*literal*")`) {
+		t.Fatalf("fenced code content missing or mangled:\n%s", strings.Join(rows[:c.textRows()], "\n"))
+	}
+
+	// Scrolling down by 1 visual row on a single long paragraph reveals its tail.
+	singlePath := filepath.Join(t.TempDir(), "SINGLE.md")
+	longLine := strings.Repeat("abcdefghij", 10) + "TAIL\n"
+	if err := os.WriteFile(singlePath, []byte(longLine), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	c2, err := New(cfg, singlePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2.Resize(20, 6) // 4 text rows; 104 chars at tw=18 => 6 visual rows
+	keys(c2, "<Space>m")
+	if strings.Contains(gridText(renderCoreGrid(c2)), "TAIL") {
+		t.Fatal("TAIL should be below the initial 4-row viewport")
+	}
+	keys(c2, "jjjj")
+	got := gridText(renderCoreGrid(c2))
+	if !strings.Contains(got, "TAIL") {
+		t.Fatalf("scrolling by visual rows did not reveal TAIL:\n%s", got)
+	}
+	if c2.markdownTop != 2 {
+		t.Fatalf("markdownTop = %d, want clamped to 2", c2.markdownTop)
+	}
+}
+
+func TestMarkdownPreviewSoftWrapNarrowPaneAndWideChars(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "WIDE.md")
+	if err := os.WriteFile(path, []byte("a漢字b漢字c\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default().Editor
+	cfg.ToolStrip = false
+	c, err := New(cfg, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Very narrow widths must wrap without panicking or clipping.
+	for _, w := range []int{1, 2, 3, 6} {
+		c.Resize(w, 8)
+		if !c.markdownPreview {
+			keys(c, "<Space>m")
+		}
+		renderCoreGrid(c)
+	}
+	// At width 6 (limit 5, x=1 => tw=4), "a漢字b漢字c" wraps across multiple rows with all runes intact.
+	g := renderCoreGrid(c)
+	var b strings.Builder
+	for _, r := range strings.Split(gridText(g), "\n")[:c.textRows()] {
+		b.WriteString(strings.TrimSpace(r))
+	}
+	if b.String() != "a漢字b漢字c" {
+		t.Fatalf("wrapped wide text = %q, want %q", b.String(), "a漢字b漢字c")
 	}
 }
 
