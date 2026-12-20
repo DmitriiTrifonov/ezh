@@ -811,3 +811,129 @@ func TestCommitFooterHintsClickable(t *testing.T) {
 		t.Fatal("clicking Esc cancels did not close commit tile")
 	}
 }
+
+func textTerminalFrame(w, h int, lines ...string) term.Frame {
+	f := term.Frame{Width: w, Height: h, Cells: make([]ui.Cell, w*h)}
+	for i := range f.Cells {
+		f.Cells[i].Ch = ' '
+	}
+	for row, line := range lines {
+		if row >= h {
+			break
+		}
+		col := 0
+		for _, r := range line {
+			rw := ui.RuneWidth(r)
+			if col+rw > w {
+				break
+			}
+			f.Cells[row*w+col].Ch = r
+			for k := 1; k < rw; k++ {
+				f.Cells[row*w+col+k].Ch = 0
+			}
+			col += rw
+		}
+	}
+	return f
+}
+
+func TestTerminalMouseSelectionAndCopy(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	frame := textTerminalFrame(20, 6, "first line", "second 漢字", "third line")
+	c.ShowTerminal("agent-1", "kimi", frame)
+	x, y, _, _ := c.terminalRect(0)
+
+	// Without selection, Ctrl-c is not consumed so the server forwards SIGINT.
+	if c.TerminalKey("<C-c>") {
+		t.Fatal("Ctrl-c without selection should pass through to PTY")
+	}
+
+	// Drag across two rows (including wide runes and trailing empty cells).
+	c.Mouse(Mouse{X: x + 6, Y: y + 0, Action: Press})
+	c.Mouse(Mouse{X: x + 10, Y: y + 1, Action: Drag})
+	c.Mouse(Mouse{X: x + 10, Y: y + 1, Action: Release})
+
+	// Highlighted cells use the selection background and render without allocations.
+	var g ui.Grid
+	c.Render(&g)
+	if g.At(x+6, y).Style.Bg != c.theme.Selection.Bg {
+		t.Fatal("selected PTY cell does not have selection background")
+	}
+	if g.At(x+5, y).Style.Bg == c.theme.Selection.Bg {
+		t.Fatal("unselected PTY cell has selection background")
+	}
+	if allocs := testing.AllocsPerRun(20, func() { c.Render(&g) }); allocs != 0 {
+		t.Fatalf("PTY selection render allocated %v times per frame", allocs)
+	}
+
+	// Ctrl-c (and Cmd-c/Ctrl-Shift-c mapped to <C-c>) copies and clears selection.
+	if !c.TerminalKey("<C-c>") {
+		t.Fatal("Ctrl-c with active PTY selection was not consumed")
+	}
+	want := "line\nsecond 漢字"
+	if got, ok := c.TakeClipboard(); !ok || got != want {
+		t.Fatalf("clipboard = (%q, %v), want (%q, true)", got, ok, want)
+	}
+	// Next Ctrl-c passes through to PTY again.
+	if c.TerminalKey("<C-c>") {
+		t.Fatal("Ctrl-c after copying should pass through to PTY")
+	}
+
+	// Reverse drag + right-click copies as well.
+	c.Mouse(Mouse{X: x + 4, Y: y + 2, Action: Press})
+	c.Mouse(Mouse{X: x + 0, Y: y + 2, Action: Drag})
+	c.Mouse(Mouse{X: x + 0, Y: y + 2, Action: Release})
+	c.Mouse(Mouse{X: x + 2, Y: y + 2, Action: Context})
+	if got, ok := c.TakeClipboard(); !ok || got != "third" {
+		t.Fatalf("right-click clipboard = (%q, %v), want (%q, true)", got, ok, "third")
+	}
+}
+
+func TestTerminalShiftDragSelectsDespiteMouseMotion(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	frame := textTerminalFrame(20, 6, "alpha beta gamma")
+	frame.Mouse = true
+	frame.MouseSGR = true
+	frame.MouseMotion = true
+	c.ShowTerminal("agent-1", "kimi", frame)
+	x, y, _, _ := c.terminalRect(0)
+
+	// Shift+drag selects locally instead of forwarding to the PTY app.
+	c.Mouse(Mouse{X: x + 6, Y: y, Action: Press, Shift: true})
+	c.Mouse(Mouse{X: x + 9, Y: y, Action: Drag, Shift: true})
+	c.Mouse(Mouse{X: x + 9, Y: y, Action: Release, Shift: true})
+	if _, ok := c.TakeTerminalMouse(); ok {
+		t.Fatal("Shift+drag was forwarded to the PTY app")
+	}
+	if !c.TerminalKey("<C-c>") {
+		t.Fatal("Ctrl-c did not copy Shift+drag PTY selection")
+	}
+	if got, ok := c.TakeClipboard(); !ok || got != "beta" {
+		t.Fatalf("Shift+drag clipboard = (%q, %v), want (%q, true)", got, ok, "beta")
+	}
+}
+
+func TestTerminalDragOutsidePanelClampsAndScrollClears(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	frame := textTerminalFrame(20, 6, "hello world")
+	frame.HistoryRows = 5
+	c.ShowTerminal("agent-1", "kimi", frame)
+	x, y, w, _ := c.terminalRect(0)
+
+	// Start inside, release past the right edge.
+	c.Mouse(Mouse{X: x + 6, Y: y, Action: Press})
+	c.Mouse(Mouse{X: x + w + 5, Y: y, Action: Drag})
+	c.Mouse(Mouse{X: x + w + 5, Y: y, Action: Release})
+	if !c.terminals[0].sel.active || c.terminals[0].sel.dragging {
+		t.Fatalf("selection after dragging outside = %+v", c.terminals[0].sel)
+	}
+	if got := selectedTerminalText(&c.terminals[0]); got != "world" {
+		t.Fatalf("selected text = %q, want %q", got, "world")
+	}
+
+	// Scrolling clears the selection.
+	c.Mouse(Mouse{X: x + 1, Y: y, Action: WheelUp})
+	if c.terminals[0].sel.active {
+		t.Fatal("wheel scroll did not clear PTY selection")
+	}
+}

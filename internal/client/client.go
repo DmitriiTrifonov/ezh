@@ -386,16 +386,17 @@ func (s *mouseState) translate(ev *tcell.EventMouse) (core.Mouse, bool) {
 	x, y := ev.Position()
 	b := ev.Buttons()
 	ctrl := ev.Modifiers()&tcell.ModCtrl != 0
+	shift := ev.Modifiers()&tcell.ModShift != 0
 	switch {
 	case b&tcell.WheelUp != 0:
-		return core.Mouse{X: x, Y: y, Action: core.WheelUp, Ctrl: ctrl}, true
+		return core.Mouse{X: x, Y: y, Action: core.WheelUp, Ctrl: ctrl, Shift: shift}, true
 	case b&tcell.WheelDown != 0:
-		return core.Mouse{X: x, Y: y, Action: core.WheelDown, Ctrl: ctrl}, true
+		return core.Mouse{X: x, Y: y, Action: core.WheelDown, Ctrl: ctrl, Shift: shift}, true
 	}
 	if b&tcell.ButtonMiddle != 0 {
 		if !s.middleDown {
 			s.middleDown = true
-			return core.Mouse{X: x, Y: y, Action: core.Middle, Ctrl: ctrl}, true
+			return core.Mouse{X: x, Y: y, Action: core.Middle, Ctrl: ctrl, Shift: shift}, true
 		}
 		return core.Mouse{}, false
 	}
@@ -403,7 +404,7 @@ func (s *mouseState) translate(ev *tcell.EventMouse) (core.Mouse, bool) {
 	if b&tcell.ButtonSecondary != 0 {
 		if !s.rightDown {
 			s.rightDown = true
-			return core.Mouse{X: x, Y: y, Action: core.Context, Ctrl: ctrl}, true
+			return core.Mouse{X: x, Y: y, Action: core.Context, Ctrl: ctrl, Shift: shift}, true
 		}
 		return core.Mouse{}, false
 	}
@@ -421,5 +422,5 @@ func (s *mouseState) translate(ev *tcell.EventMouse) (core.Mouse, bool) {
 		return core.Mouse{}, false
 	}
 	s.down, s.x, s.y = held, x, y
-	return core.Mouse{X: x, Y: y, Action: act, Ctrl: ctrl}, true
+	return core.Mouse{X: x, Y: y, Action: act, Ctrl: ctrl, Shift: shift}, true
 }

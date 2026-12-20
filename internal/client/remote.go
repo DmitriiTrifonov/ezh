@@ -222,7 +222,7 @@ func (r *remote) handle(ev tcell.Event) {
 	case *tcell.EventMouse:
 		if m, ok := r.mouse.translate(ev); ok {
 			_ = r.cli.Notify(proto.MethodInputMouse, proto.InputMouse{
-				X: m.X, Y: m.Y, Action: mouseAction(m.Action), Ctrl: m.Ctrl,
+				X: m.X, Y: m.Y, Action: mouseAction(m.Action), Ctrl: m.Ctrl, Shift: m.Shift,
 			})
 		}
 	case *tcell.EventPaste:

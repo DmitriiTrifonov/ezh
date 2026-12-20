@@ -24,6 +24,32 @@ const (
 	panelKindCount
 )
 
+type terminalPos struct {
+	row, col int
+}
+
+type terminalSelection struct {
+	start, end terminalPos
+	active     bool
+	dragging   bool
+}
+
+func terminalPosLess(a, b terminalPos) bool {
+	return a.row < b.row || (a.row == b.row && a.col < b.col)
+}
+
+func (s terminalSelection) contains(row, col int) bool {
+	if !s.active {
+		return false
+	}
+	a, b := s.start, s.end
+	if terminalPosLess(b, a) {
+		a, b = b, a
+	}
+	pos := terminalPos{row: row, col: col}
+	return !terminalPosLess(pos, a) && !terminalPosLess(b, pos)
+}
+
 type terminalState struct {
 	id        string
 	title     string
@@ -33,6 +59,7 @@ type terminalState struct {
 	frame     term.Frame
 	scrolled  bool
 	scrollTop int
+	sel       terminalSelection
 }
 
 const (
@@ -430,9 +457,11 @@ func (c *Core) scrollTerminal(id string, delta int) {
 		top = min(max(top+delta, 0), panel.frame.HistoryRows)
 		panel.scrolled = top < panel.frame.HistoryRows
 		panel.scrollTop = top
+		panel.sel = terminalSelection{}
 		if c.terminal.id == id {
 			c.terminal.scrolled = panel.scrolled
 			c.terminal.scrollTop = top
+			c.terminal.sel = terminalSelection{}
 		}
 		return
 	}
@@ -446,9 +475,11 @@ func (c *Core) scrollTerminalLive(id string) {
 		panel := &c.terminals[i]
 		panel.scrolled = false
 		panel.scrollTop = panel.frame.HistoryRows
+		panel.sel = terminalSelection{}
 		if c.terminal.id == id {
 			c.terminal.scrolled = false
 			c.terminal.scrollTop = panel.scrollTop
+			c.terminal.sel = terminalSelection{}
 		}
 		return
 	}
@@ -762,6 +793,12 @@ func (c *Core) TerminalKey(key string) bool {
 		c.componentKey(key)
 		return true
 	}
+	if key == "<C-c>" {
+		if idx := c.terminalIndex(c.terminal.id); idx >= 0 && c.terminals[idx].sel.active {
+			c.copyTerminalSelection(&c.terminals[idx])
+			return true
+		}
+	}
 	return false
 }
 
@@ -1028,7 +1065,11 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 		for row := 0; row < min(rows, f.Height); row++ {
 			for col := 0; col < min(w, f.Width); col++ {
 				cell := f.Cells[row*f.Width+col]
-				g.Set(x+col, y+row, cell.Ch, cell.Style)
+				st := cell.Style
+				if panel.sel.contains(row, col) {
+					st.Bg = c.theme.Selection.Bg
+				}
+				g.Set(x+col, y+row, cell.Ch, st)
 			}
 		}
 	}
@@ -1261,17 +1302,18 @@ func (c *Core) terminalMouse(m Mouse) bool {
 				c.componentMouse(panel, 0, 0, c.w, c.h, m)
 				return true
 			}
-			if c.forwardTerminalMouse(panel, m.X, m.Y, m.Action) {
+			c.handleTerminalPanelMouse(panel, m.X, m.Y, m)
+			return true
+		}
+	}
+	// Continue an active PTY drag even if the pointer leaves the panel bounds.
+	if m.Action == Drag || m.Action == Release {
+		for i := range c.terminals {
+			if c.terminals[i].kind == panelTerminal && c.terminals[i].sel.dragging {
+				x, y, _, _ := c.terminalRect(i)
+				c.handleTerminalPanelMouse(&c.terminals[i], m.X-x, m.Y-y, m)
 				return true
 			}
-			if m.Action == WheelUp || m.Action == WheelDown {
-				delta := wheelStep
-				if m.Action == WheelUp {
-					delta = -delta
-				}
-				c.scrollTerminal(panel.id, delta)
-			}
-			return true
 		}
 	}
 	geo := c.dockGeometry()
@@ -1346,20 +1388,134 @@ func (c *Core) terminalMouse(m Mouse) bool {
 			if m.Action == WheelUp || m.Action == WheelDown {
 				c.FocusTerminal(panel.id)
 			}
-			if c.forwardTerminalMouse(panel, m.X-x, m.Y-y, m.Action) {
-				return true
-			}
-			if m.Action == WheelUp || m.Action == WheelDown {
-				delta := wheelStep
-				if m.Action == WheelUp {
-					delta = -delta
-				}
-				c.scrollTerminal(panel.id, delta)
-			}
+			c.handleTerminalPanelMouse(panel, m.X-x, m.Y-y, m)
 			return true
 		}
 	}
 	return false
+}
+
+func (c *Core) terminalClampPos(panel *terminalState, localX, localY int) (terminalPos, bool) {
+	f := panel.frame
+	if f.Width <= 0 || f.Height <= 0 {
+		return terminalPos{}, false
+	}
+	return terminalPos{
+		row: min(max(localY, 0), f.Height-1),
+		col: min(max(localX, 0), f.Width-1),
+	}, true
+}
+
+func (c *Core) handleTerminalPanelMouse(panel *terminalState, localX, localY int, m Mouse) {
+	switch m.Action {
+	case Context:
+		if panel.sel.active {
+			c.copyTerminalSelection(panel)
+		}
+		return
+	case WheelUp, WheelDown:
+		if !m.Shift && c.forwardTerminalMouse(panel, localX, localY, m.Action) {
+			return
+		}
+		delta := wheelStep
+		if m.Action == WheelUp {
+			delta = -delta
+		}
+		c.scrollTerminal(panel.id, delta)
+		return
+	case Press:
+		panel.sel = terminalSelection{}
+		forwarded := !m.Shift && c.forwardTerminalMouse(panel, localX, localY, m.Action)
+		// Start local selection when mouse reporting is off, Shift is held,
+		// or the app only tracks clicks without motion.
+		if !forwarded || !panel.frame.MouseMotion {
+			if pos, ok := c.terminalClampPos(panel, localX, localY); ok {
+				panel.sel = terminalSelection{start: pos, end: pos, dragging: true}
+			}
+		}
+	case Drag:
+		if panel.sel.dragging {
+			if pos, ok := c.terminalClampPos(panel, localX, localY); ok {
+				panel.sel.end = pos
+				panel.sel.active = panel.sel.start != pos
+			}
+			return
+		}
+		if !m.Shift {
+			c.forwardTerminalMouse(panel, localX, localY, m.Action)
+		}
+	case Release:
+		if panel.sel.dragging {
+			if pos, ok := c.terminalClampPos(panel, localX, localY); ok {
+				panel.sel.end = pos
+				panel.sel.active = panel.sel.start != pos
+			}
+			panel.sel.dragging = false
+			if !m.Shift && !panel.sel.active {
+				c.forwardTerminalMouse(panel, localX, localY, m.Action)
+			}
+			return
+		}
+		if !m.Shift {
+			c.forwardTerminalMouse(panel, localX, localY, m.Action)
+		}
+	}
+}
+
+func selectedTerminalText(panel *terminalState) string {
+	if !panel.sel.active {
+		return ""
+	}
+	f := panel.frame
+	if f.Width <= 0 || f.Height <= 0 || len(f.Cells) < f.Width*f.Height {
+		return ""
+	}
+	a, b := panel.sel.start, panel.sel.end
+	if terminalPosLess(b, a) {
+		a, b = b, a
+	}
+	a.row = min(max(a.row, 0), f.Height-1)
+	b.row = min(max(b.row, 0), f.Height-1)
+	a.col = min(max(a.col, 0), f.Width-1)
+	b.col = min(max(b.col, 0), f.Width-1)
+
+	var out strings.Builder
+	var rowBuf strings.Builder
+	for row := a.row; row <= b.row; row++ {
+		if row > a.row {
+			out.WriteByte('\n')
+		}
+		c0, c1 := 0, f.Width-1
+		if row == a.row {
+			c0 = a.col
+		}
+		if row == b.row {
+			c1 = b.col
+		}
+		rowBuf.Reset()
+		for col := c0; col <= c1; col++ {
+			ch := f.Cells[row*f.Width+col].Ch
+			if ch == 0 {
+				continue
+			}
+			rowBuf.WriteRune(ch)
+		}
+		out.WriteString(strings.TrimRight(rowBuf.String(), " "))
+	}
+	return out.String()
+}
+
+func (c *Core) copyTerminalSelection(panel *terminalState) {
+	text := selectedTerminalText(panel)
+	panel.sel = terminalSelection{}
+	if c.terminal.id == panel.id {
+		c.terminal.sel = terminalSelection{}
+	}
+	if text == "" {
+		return
+	}
+	c.copyToClipboard(text)
+	c.info("terminal selection copied")
 }
 
 func terminalDirectionName(direction string) string {

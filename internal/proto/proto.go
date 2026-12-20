@@ -149,6 +149,7 @@ type InputMouse struct {
 	Y      int    `json:"y"`
 	Action string `json:"action"` // press, drag, release, wheel_up, wheel_down
 	Ctrl   bool   `json:"ctrl,omitempty"`
+	Shift  bool   `json:"shift,omitempty"`
 }
 
 // InputPaste brackets a terminal paste.

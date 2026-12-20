@@ -415,7 +415,7 @@ func (s *Session) register(cc *clientConn) {
 		var hasQuestion bool
 		s.input(cc, func(c *core.Core) {
 			if len(c.Questions()) > 0 {
-				c.Mouse(core.Mouse{X: in.X, Y: in.Y, Action: action, Ctrl: in.Ctrl})
+				c.Mouse(core.Mouse{X: in.X, Y: in.Y, Action: action, Ctrl: in.Ctrl, Shift: in.Shift})
 				questionRes, hasQuestion = c.TakeQuestionAnswer()
 				return
 			}
@@ -432,7 +432,7 @@ func (s *Session) register(cc *clientConn) {
 					wasScrolled = true
 				}
 			}
-			c.Mouse(core.Mouse{X: in.X, Y: in.Y, Action: action, Ctrl: in.Ctrl})
+			c.Mouse(core.Mouse{X: in.X, Y: in.Y, Action: action, Ctrl: in.Ctrl, Shift: in.Shift})
 			if ev, ok := c.TakeTerminalMouse(); ok {
 				forward = &ev
 			} else if action == core.WheelUp || action == core.WheelDown || (action == core.Press && wasScrolled) {

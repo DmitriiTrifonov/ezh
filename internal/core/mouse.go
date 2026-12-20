@@ -27,6 +27,7 @@ type Mouse struct {
 	X, Y   int
 	Action MouseAction
 	Ctrl   bool // Ctrl was held during the event
+	Shift  bool // Shift was held during the event
 }
 
 const (
