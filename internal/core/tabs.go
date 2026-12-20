@@ -18,15 +18,17 @@ type tabHit struct {
 }
 
 type tabState struct {
-	doc        *Doc
-	km         vim.Keymap
-	top, left  int
-	topWrap    int
-	preview    bool
-	previewTop int
-	help       bool
-	helpKey    string
-	scratch    bool
+	doc         *Doc
+	km          vim.Keymap
+	top, left   int
+	topWrap     int
+	preview     bool
+	previewTop  int
+	previewLink int
+	mdCache     markdownCache
+	help        bool
+	helpKey     string
+	scratch     bool
 }
 
 func (c *Core) syncTab() {
@@ -35,14 +37,14 @@ func (c *Core) syncTab() {
 	}
 	t := c.tabs[c.activeTab]
 	t.doc, t.km, t.top, t.left, t.topWrap = c.doc, c.km, c.top, c.left, c.topWrap
-	t.preview, t.previewTop = c.markdownPreview, c.markdownTop
+	t.preview, t.previewTop, t.previewLink = c.markdownPreview, c.markdownTop, c.markdownFocusLink
 }
 
 func (c *Core) loadTab(index int) {
 	c.activeTab = index
 	t := c.tabs[index]
 	c.doc, c.km, c.top, c.left, c.topWrap = t.doc, t.km, t.top, t.left, t.topWrap
-	c.markdownPreview, c.markdownTop = t.preview, t.previewTop
+	c.markdownPreview, c.markdownTop, c.markdownFocusLink = t.preview, t.previewTop, t.previewLink
 	c.freeScrollActive = false
 	c.refreshDiagnosticText()
 	c.gitDocChanged()

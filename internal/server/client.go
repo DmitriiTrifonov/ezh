@@ -29,6 +29,8 @@ type clientConn struct {
 	pending     *proto.Frame
 	pendingClip string
 	hasClip     bool
+	pendingURL  string
+	hasURL      bool
 	wake        chan struct{}
 	subs        map[string]bool
 	watchID     string // detach this client when that agent exits
@@ -87,9 +89,19 @@ func (cc *clientConn) writer() {
 			hasClip := cc.hasClip
 			cc.pendingClip = ""
 			cc.hasClip = false
+			openURL := cc.pendingURL
+			hasURL := cc.hasURL
+			cc.pendingURL = ""
+			cc.hasURL = false
 			cc.mu.Unlock()
 			if hasClip {
 				if err := cc.conn.Notify(proto.MethodUIClipboard, proto.Clipboard{Text: clip}); err != nil {
+					cc.close()
+					return
+				}
+			}
+			if hasURL {
+				if err := cc.conn.Notify(proto.MethodUIOpenURL, proto.OpenURL{URL: openURL}); err != nil {
 					cc.close()
 					return
 				}
@@ -135,6 +147,17 @@ func (cc *clientConn) sendClipboard(text string) {
 	cc.mu.Lock()
 	cc.pendingClip = text
 	cc.hasClip = true
+	cc.mu.Unlock()
+	select {
+	case cc.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (cc *clientConn) sendOpenURL(rawURL string) {
+	cc.mu.Lock()
+	cc.pendingURL = rawURL
+	cc.hasURL = true
 	cc.mu.Unlock()
 	select {
 	case cc.wake <- struct{}{}:

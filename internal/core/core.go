@@ -62,8 +62,10 @@ type Core struct {
 	gitStatusEnd           int
 	markdownPreview        bool
 	markdownTop            int
+	markdownFocusLink      int
 	markdownStatusStart    int
 	markdownStatusEnd      int
+	markdownFallbackCache  markdownCache
 	review                 reviewState
 	changeset              changesetState
 	changesetResolvedAgent string
@@ -96,6 +98,8 @@ type Core struct {
 	test                   testState
 	clipboardReq           string
 	hasClipboard           bool
+	openURLReq             string
+	hasOpenURL             bool
 
 	w, h      int // screen size
 	top, left int // first visible line, first visible display column

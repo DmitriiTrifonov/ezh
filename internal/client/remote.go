@@ -43,6 +43,7 @@ func attach(scr tcell.Screen, rw io.ReadWriteCloser, opt Options) error {
 		opt:       opt,
 		frames:    make(chan proto.Frame, 1),
 		clipboard: make(chan string, 4),
+		openURL:   make(chan string, 4),
 		detached:  make(chan struct{}),
 		quit:      make(chan struct{}),
 	}
@@ -103,6 +104,8 @@ func attach(scr tcell.Screen, rw io.ReadWriteCloser, opt Options) error {
 			r.apply(f)
 		case text := <-r.clipboard:
 			copyToClipboard(r.scr, text)
+		case rawURL := <-r.openURL:
+			openExternalURL(r.scr, rawURL)
 		case <-r.detached:
 			return nil
 		case <-r.quit:
@@ -131,6 +134,7 @@ type remote struct {
 
 	frames    chan proto.Frame
 	clipboard chan string
+	openURL   chan string
 	detached  chan struct{}
 	quit      chan struct{}
 
@@ -180,6 +184,24 @@ func (r *remote) register() {
 			}
 			select {
 			case r.clipboard <- clip.Text:
+			default:
+			}
+		}
+	})
+	r.cli.Handle(proto.MethodUIOpenURL, func(p json.RawMessage) {
+		var req proto.OpenURL
+		if err := json.Unmarshal(p, &req); err != nil {
+			return
+		}
+		select {
+		case r.openURL <- req.URL:
+		default:
+			select {
+			case <-r.openURL:
+			default:
+			}
+			select {
+			case r.openURL <- req.URL:
 			default:
 			}
 		}

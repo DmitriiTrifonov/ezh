@@ -529,6 +529,9 @@ func (s *Session) loop() {
 			if text, ok := s.core.TakeClipboard(); ok {
 				s.sendClipboard(text)
 			}
+			if rawURL, ok := s.core.TakeOpenURL(); ok {
+				s.sendOpenURL(rawURL)
+			}
 			if wrap, ok := s.core.TakeWrapSave(); ok {
 				s.saveEditorWrap(wrap)
 			}
@@ -788,6 +791,20 @@ func (s *Session) sendClipboard(text string) {
 	s.mu.Unlock()
 	for _, cc := range list {
 		cc.sendClipboard(text)
+	}
+}
+
+func (s *Session) sendOpenURL(rawURL string) {
+	s.mu.Lock()
+	list := make([]*clientConn, 0, len(s.clients))
+	for cc := range s.clients {
+		if cc.attached {
+			list = append(list, cc)
+		}
+	}
+	s.mu.Unlock()
+	for _, cc := range list {
+		cc.sendOpenURL(rawURL)
 	}
 }
 

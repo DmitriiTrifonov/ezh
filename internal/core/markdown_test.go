@@ -291,3 +291,537 @@ func renderCoreGrid(c *Core) *ui.Grid {
 	c.Render(g)
 	return g
 }
+
+// findTextCell locates the first occurrence of needle in the rendered grid and
+// returns its cell (x, y). It handles multibyte runes by scanning grid cells.
+func findTextCell(t *testing.T, g *ui.Grid, needle string) (int, int) {
+	t.Helper()
+	return findTextCellFrom(t, g, 0, needle)
+}
+
+func findTextCellFrom(t *testing.T, g *ui.Grid, minY int, needle string) (int, int) {
+	t.Helper()
+	want := []rune(needle)
+	for y := minY; y < g.H; y++ {
+		for x := 0; x < g.W; x++ {
+			cx := x
+			matched := true
+			for _, wr := range want {
+				if cx >= g.W || g.At(cx, y).Ch != wr {
+					matched = false
+					break
+				}
+				cx += max(ui.RuneWidth(wr), 1)
+			}
+			if matched {
+				return x, y
+			}
+		}
+	}
+	t.Fatalf("text %q not found in grid:\n%s", needle, gridText(g))
+	return -1, -1
+}
+
+func TestMarkdownPreviewTableRenderingAndAlignment(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "TABLES.md")
+	content := strings.Join([]string{
+		"| Name | Center | Num |",
+		"| :--- | :---: | ---: |",
+		"| **alpha** | `a | b` | 7 |",
+		"| a\\|b | mid | 1234 |",
+		"",
+		"Col1 | Col2",
+		"--- | ---",
+		"x | y",
+		"",
+		"Paragraph before rule",
+		"---",
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default().Editor
+	cfg.ToolStrip = false
+	c, err := New(cfg, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Resize(60, 24)
+	keys(c, "<Space>m")
+
+	g := renderCoreGrid(c)
+	got := gridText(g)
+	for _, want := range []string{"┌", "┬", "┐", "├", "┼", "┤", "└", "┴", "┘", "Name", "Center", "Num", "alpha", "a | b", "a|b", "1234", "Col1", "Col2"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("rendered table missing %q:\n%s", want, got)
+		}
+	}
+	for _, unwanted := range []string{"| :---", "**alpha**", "`a | b`", "a\\|b"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("rendered table contains raw markup %q:\n%s", unwanted, got)
+		}
+	}
+
+	// Verify header is bold.
+	hx, hy := findTextCell(t, g, "Name")
+	if g.At(hx, hy).Style.Attr&ui.Bold == 0 {
+		t.Fatalf("table header cell is not bold at (%d,%d)", hx, hy)
+	}
+
+	// Verify right alignment: '7' ends at the same column as '4' in '1234'.
+	x7, _ := findTextCell(t, g, "7")
+	x1234, _ := findTextCell(t, g, "1234")
+	if x7 != x1234+3 {
+		t.Fatalf("right-aligned '7' at x=%d, expected x=%d (end of '1234' at %d):\n%s", x7, x1234+3, x1234, got)
+	}
+
+	// Verify center alignment: "mid" is centered in the 6-wide "Center" column.
+	xCenter, _ := findTextCell(t, g, "Center")
+	xMid, _ := findTextCell(t, g, "mid")
+	if xMid != xCenter+1 {
+		t.Fatalf("center-aligned 'mid' at x=%d, expected x=%d (header 'Center' at %d):\n%s", xMid, xCenter+1, xCenter, got)
+	}
+
+	// Verify standalone "Paragraph before rule\n---" is NOT turned into a table.
+	_, ruleY := findTextCell(t, g, "Paragraph before rule")
+	if strings.Contains(strings.Split(got, "\n")[ruleY+1], "┌") {
+		t.Fatalf("horizontal rule after paragraph was misparsed as a table:\n%s", got)
+	}
+}
+
+func TestMarkdownPreviewTableWrappingAndNarrowWidths(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "WRAP_TABLE.md")
+	content := strings.Join([]string{
+		"| # | Описание | Статус |",
+		"|---|---|---|",
+		"| 1 | Длинное описание с переносом слов | ✅ ок |",
+		"| 2 | Вторая строка с 漢字 символами | готово |",
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default().Editor
+	cfg.ToolStrip = false
+	c, err := New(cfg, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Very narrow widths must never panic.
+	keys(c, "<Space>m")
+	for _, w := range []int{1, 2, 4, 10, 20, 34} {
+		c.Resize(w, 20)
+		renderCoreGrid(c)
+	}
+
+	// At width 34, the middle column wraps while column '#' stays intact and
+	// wrapped body rows get a horizontal divider between row 1 and row 2.
+	c.Resize(34, 20)
+	g := renderCoreGrid(c)
+	got := gridText(g)
+	if !strings.Contains(got, "│ 1 │") {
+		t.Fatalf("narrow column '#' should stay intact with water-fill shrinking:\n%s", got)
+	}
+	if strings.Count(got, "┼") < 2 {
+		t.Fatalf("expected row divider between wrapped body rows, got:\n%s", got)
+	}
+	for _, want := range []string{"Длинное", "переносом", "слов", "漢字", "готово"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("wrapped table missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestMarkdownPreviewClickableRepoLinks(t *testing.T) {
+	parent := t.TempDir()
+	repo := filepath.Join(parent, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "pkg", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	outsideFile := filepath.Join(parent, "outside.txt")
+	if err := os.WriteFile(outsideFile, []byte("secret\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	helloPath := filepath.Join(repo, "pkg", "hello.go")
+	if err := os.WriteFile(helloPath, []byte("package pkg\n\nfunc Hello() {}\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	nestedPath := filepath.Join(repo, "pkg", "sub", "nested.go")
+	if err := os.WriteFile(nestedPath, []byte("package sub\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	spacePath := filepath.Join(repo, "docs", "with space.md")
+	if err := os.WriteFile(spacePath, []byte("# Space Doc\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	guidePath := filepath.Join(repo, "docs", "guide.md")
+	guideContent := strings.Join([]string{
+		"# Guide",
+		"",
+		"Root rel: [Nested](/pkg/sub/nested.go)",
+		"Repo rel: [HelloRepo](pkg/hello.go)",
+		"Encoded: [SpaceDoc](with%20space.md)",
+		"Dir link: [PkgDir](../pkg)",
+		"Outside: [Escape](../../outside.txt)",
+		"Broken: [Missing](nope.go)",
+		"",
+		"filler 1",
+		"filler 2",
+		"filler 3",
+		"filler 4",
+		"filler 5",
+		"",
+		"## Details",
+		"Reached details!",
+	}, "\n") + "\n"
+	if err := os.WriteFile(guidePath, []byte(guideContent), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	readmePath := filepath.Join(repo, "README.md")
+	readmeContent := strings.Join([]string{
+		"# Repo",
+		"",
+		"Open [Hello](pkg/hello.go) or [Line3](pkg/hello.go#L3) or [Line2Col5](pkg/hello.go:2:5).",
+		"Read [Guide Details](docs/guide.md#details).",
+	}, "\n") + "\n"
+	if err := os.WriteFile(readmePath, []byte(readmeContent), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default().Editor
+	cfg.ToolStrip = false
+	c, err := New(cfg, readmePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Resize(80, 14)
+	keys(c, "<Space>m")
+
+	g := renderCoreGrid(c)
+	// Verify link is underlined and raw markdown syntax is hidden.
+	lx, ly := findTextCell(t, g, "Hello")
+	if g.At(lx, ly).Style.Attr&ui.Underline == 0 {
+		t.Fatalf("link cell at (%d,%d) is not underlined", lx, ly)
+	}
+	if strings.Contains(gridText(g), "(pkg/hello.go)") {
+		t.Fatalf("raw link destination leaked into preview:\n%s", gridText(g))
+	}
+
+	// Click [Hello](pkg/hello.go) -> opens pkg/hello.go in a tab.
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if c.doc.Path != helloPath {
+		t.Fatalf("after clicking Hello, doc.Path = %q, want %q", c.doc.Path, helloPath)
+	}
+	if c.markdownPreview {
+		t.Fatal("opening Go file should not be in markdown preview")
+	}
+
+	// Switch back to README.md tab and click [Line3](pkg/hello.go#L3).
+	c.switchTab(0)
+	g = renderCoreGrid(c)
+	lx, ly = findTextCell(t, g, "Line3")
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if c.doc.Path != helloPath {
+		t.Fatalf("after clicking Line3, doc.Path = %q, want %q", c.doc.Path, helloPath)
+	}
+	if gotLine := c.doc.ed.Text().String()[:c.primary().Head]; strings.Count(gotLine, "\n") != 2 {
+		t.Fatalf("cursor not on 1-based line 3 after #L3 link, prefix=%q", gotLine)
+	}
+
+	// Switch back to README.md and click [Line2Col5](pkg/hello.go:2:5) (line 2 is empty, lands on line 2).
+	c.switchTab(0)
+	g = renderCoreGrid(c)
+	lx, ly = findTextCell(t, g, "Line2Col5")
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if gotLine := c.doc.ed.Text().String()[:c.primary().Head]; strings.Count(gotLine, "\n") != 1 {
+		t.Fatalf("cursor not on 1-based line 2 after :2:5 link, prefix=%q", gotLine)
+	}
+
+	// Switch back to README.md and click [Guide Details](docs/guide.md#details).
+	c.switchTab(0)
+	g = renderCoreGrid(c)
+	lx, ly = findTextCell(t, g, "Guide Details")
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if c.doc.Path != guidePath {
+		t.Fatalf("after clicking Guide Details, doc.Path = %q, want %q", c.doc.Path, guidePath)
+	}
+	if !c.markdownPreview {
+		t.Fatal("newly opened .md link from preview should open in preview mode")
+	}
+	if c.markdownTop == 0 {
+		t.Fatal("opening docs/guide.md#details did not scroll to #details")
+	}
+	if !strings.Contains(gridText(renderCoreGrid(c)), "Reached details!") {
+		t.Fatalf("target section not visible after #details jump:\n%s", gridText(renderCoreGrid(c)))
+	}
+
+	// Scroll back to top of guide.md and test repo-root-relative, URL-escaped, outside, missing, and dir links.
+	c.markdownTop = 0
+	g = renderCoreGrid(c)
+
+	// Outside repo link must be rejected.
+	lx, ly = findTextCell(t, g, "Escape")
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if c.doc.Path != guidePath {
+		t.Fatalf("outside link unexpectedly opened %q", c.doc.Path)
+	}
+	if msg, isErr := c.Message(); !isErr || !strings.Contains(msg, "outside") {
+		t.Fatalf("outside link message = (%q, err=%v), want outside error", msg, isErr)
+	}
+
+	// Missing file link must report not found.
+	lx, ly = findTextCell(t, g, "Missing")
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if msg, isErr := c.Message(); !isErr || !strings.Contains(msg, "not found") {
+		t.Fatalf("missing link message = (%q, err=%v), want not found error", msg, isErr)
+	}
+
+	// Root-relative /pkg/sub/nested.go.
+	lx, ly = findTextCell(t, g, "Nested")
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if c.doc.Path != nestedPath {
+		t.Fatalf("root-relative link opened %q, want %q", c.doc.Path, nestedPath)
+	}
+
+	// Back to guide.md -> URL-encoded with%20space.md.
+	guideTab := -1
+	for i, tab := range c.tabs {
+		if tab.doc.Path == guidePath {
+			guideTab = i
+			break
+		}
+	}
+	c.switchTab(guideTab)
+	g = renderCoreGrid(c)
+	lx, ly = findTextCell(t, g, "SpaceDoc")
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if c.doc.Path != spacePath {
+		t.Fatalf("URL-encoded link opened %q, want %q", c.doc.Path, spacePath)
+	}
+
+	// Back to guide.md -> directory link ../pkg opens Project tile.
+	c.switchTab(guideTab)
+	g = renderCoreGrid(c)
+	lx, ly = findTextCell(t, g, "PkgDir")
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if !c.projectOpen() {
+		t.Fatal("clicking directory link did not open project tile")
+	}
+}
+
+func TestMarkdownPreviewLinksInTablesWrappedRefsAndAnchors(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fileA := filepath.Join(repo, "my_file_name.go")
+	if err := os.WriteFile(fileA, []byte("package main\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	fileB := filepath.Join(repo, "arch.md")
+	if err := os.WriteFile(fileB, []byte("# Arch\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	mdPath := filepath.Join(repo, "INDEX.md")
+	content := strings.Join([]string{
+		"# Index",
+		"",
+		"| Component | File |",
+		"| --- | --- |",
+		"| Core | [`my_file_name.go`](my_file_name.go) |",
+		"",
+		"A [very long wrapped link that continues onto next label](my_file_name.go) here.",
+		"Reference [Architecture][arch] and [Jump](#target-section).",
+		"Web [Go](https://en.wikipedia.org/wiki/Go_(programming_language)) <https://go.dev> https://example.org/docs.",
+		"Identifier snake_case_ident stays intact.",
+		"",
+		"[arch]: arch.md",
+		"",
+		"pad 1",
+		"pad 2",
+		"pad 3",
+		"pad 4",
+		"pad 5",
+		"pad 6",
+		"",
+		"## Target Section",
+		"Found anchor!",
+	}, "\n") + "\n"
+	if err := os.WriteFile(mdPath, []byte(content), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default().Editor
+	cfg.ToolStrip = false
+	c, err := New(cfg, mdPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Resize(40, 16)
+	keys(c, "<Space>m")
+
+	g := renderCoreGrid(c)
+	got := gridText(g)
+	// Reference definition line must be hidden.
+	if strings.Contains(got, "[arch]:") {
+		t.Fatalf("reference link definition should be hidden:\n%s", got)
+	}
+	// Snake_case identifier must preserve underscores (not treated as italic).
+	if !strings.Contains(got, "snake_case_ident") || !strings.Contains(got, "my_file_name.go") {
+		t.Fatalf("underscores inside identifiers were mangled:\n%s", got)
+	}
+
+	// Click link inside table cell.
+	lx, ly := findTextCell(t, g, "my_file_name.go")
+	if g.At(lx, ly).Style.Attr&ui.Underline == 0 {
+		t.Fatalf("link inside table cell is not underlined at (%d,%d)", lx, ly)
+	}
+	// Right-click on the link must open context menu without opening the link!
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Context})
+	if c.doc.Path != mdPath {
+		t.Fatalf("right-click accidentally opened %q", c.doc.Path)
+	}
+	keys(c, "<Esc>") // close context menu
+
+	// Left-click opens my_file_name.go.
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if c.doc.Path != fileA {
+		t.Fatalf("table cell link opened %q, want %q", c.doc.Path, fileA)
+	}
+
+	// Back to INDEX.md -> click the SECOND wrapped line of "very long wrapped link label".
+	c.switchTab(0)
+	g = renderCoreGrid(c)
+	lx, ly = findTextCell(t, g, "label")
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if c.doc.Path != fileA {
+		t.Fatalf("wrapped link continuation click opened %q, want %q", c.doc.Path, fileA)
+	}
+
+	// Back to INDEX.md -> click reference link [Architecture][arch].
+	c.switchTab(0)
+	g = renderCoreGrid(c)
+	lx, ly = findTextCell(t, g, "Architecture")
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if c.doc.Path != fileB {
+		t.Fatalf("reference link opened %q, want %q", c.doc.Path, fileB)
+	}
+
+	// Back to INDEX.md -> click external URLs and verify TakeOpenURL.
+	c.switchTab(0)
+	g = renderCoreGrid(c)
+	lx, ly = findTextCell(t, g, "Go")
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if u, ok := c.TakeOpenURL(); !ok || u != "https://en.wikipedia.org/wiki/Go_(programming_language)" {
+		t.Fatalf("external balanced-paren URL = (%q, %v)", u, ok)
+	}
+	lx, ly = findTextCell(t, g, "https://go.dev")
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if u, ok := c.TakeOpenURL(); !ok || u != "https://go.dev" {
+		t.Fatalf("autolink URL = (%q, %v)", u, ok)
+	}
+	lx, ly = findTextCell(t, g, "example.org/docs")
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if u, ok := c.TakeOpenURL(); !ok || u != "https://example.org/docs" {
+		t.Fatalf("bare URL = (%q, %v)", u, ok)
+	}
+
+	// Click same-document anchor [Jump](#target-section).
+	lx, ly = findTextCell(t, g, "Jump")
+	c.Mouse(Mouse{X: lx, Y: ly, Action: Press})
+	if !strings.Contains(gridText(renderCoreGrid(c)), "Found anchor!") {
+		t.Fatalf("same-doc anchor jump did not show target section:\n%s", gridText(renderCoreGrid(c)))
+	}
+
+	// Keyboard link cycling: Tab selects first link (my_file_name.go) with Reverse attr, Enter opens it.
+	c.markdownTop = 0
+	keys(c, "<Tab>")
+	g = renderCoreGrid(c)
+	lx, ly = findTextCellFrom(t, g, c.tabRows(), "my_file_name.go")
+	if g.At(lx, ly).Style.Attr&ui.Reverse == 0 {
+		t.Fatalf("Tab-focused link is not highlighted with Reverse at (%d,%d)", lx, ly)
+	}
+	keys(c, "<CR>")
+	if c.doc.Path != fileA {
+		t.Fatalf("Enter on focused link opened %q, want %q", c.doc.Path, fileA)
+	}
+}
+
+func TestMarkdownPreviewTableAndLinksRenderDoesNotAllocate(t *testing.T) {
+	dir := t.TempDir()
+	path1 := filepath.Join(dir, "ONE.md")
+	path2 := filepath.Join(dir, "TWO.md")
+	doc := strings.Join([]string{
+		"# Title",
+		"",
+		"| # | Name | Link |",
+		"| :---: | :--- | ---: |",
+		"| 1 | **bold** cell wrapping text | [two](TWO.md) |",
+		"| 2 | `code` cell | https://example.com |",
+		"",
+		"See [ref][r] and <https://go.dev>.",
+		"[r]: ONE.md",
+	}, "\n") + "\n"
+	if err := os.WriteFile(path1, []byte(doc), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path2, []byte(doc), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default().Editor
+	cfg.ToolStrip = false
+	c, err := New(cfg, path1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Resize(60, 16)
+	keys(c, "<Space>m")
+	g := renderCoreGrid(c)
+	if got := testing.AllocsPerRun(20, func() { c.Render(g) }); got != 0 {
+		t.Fatalf("Markdown preview with tables/links allocated %v times per frame", got)
+	}
+
+	// Also verify 0 allocations per frame with two Markdown previews in a vertical split!
+	if err := c.openSplit(path2); err != nil {
+		t.Fatal(err)
+	}
+	keys(c, "<Space>m")
+	g = renderCoreGrid(c)
+	if got := testing.AllocsPerRun(20, func() { c.Render(g) }); got != 0 {
+		t.Fatalf("split Markdown preview with tables/links allocated %v times per frame", got)
+	}
+}
+
+func TestMarkdownPreviewArchitectureDocNoPanicNoAlloc(t *testing.T) {
+	archPath := filepath.Join("..", "..", "docs", "ARCHITECTURE.md")
+	if _, err := os.Stat(archPath); err != nil {
+		t.Skip("docs/ARCHITECTURE.md not found")
+	}
+	cfg := config.Default().Editor
+	cfg.ToolStrip = false
+	c, err := New(cfg, archPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys(c, "<Space>m")
+	for _, w := range []int{100, 60, 30} {
+		c.Resize(w, 24)
+		g := renderCoreGrid(c)
+		if !strings.Contains(gridText(g), "┌") || !strings.Contains(gridText(g), "│") {
+			t.Fatalf("ARCHITECTURE.md at width %d did not render table borders:\n%s", w, gridText(g))
+		}
+		if got := testing.AllocsPerRun(10, func() { c.Render(g) }); got != 0 {
+			t.Fatalf("ARCHITECTURE.md preview at width %d allocated %v times per frame", w, got)
+		}
+	}
+}

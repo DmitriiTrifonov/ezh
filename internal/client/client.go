@@ -110,6 +110,9 @@ func run(scr tcell.Screen, c *core.Core, opt Options) error {
 		if text, ok := c.TakeClipboard(); ok {
 			copyToClipboard(scr, text)
 		}
+		if rawURL, ok := c.TakeOpenURL(); ok {
+			openExternalURL(scr, rawURL)
+		}
 		_ = c.TakeSavedPaths()
 		w.setAll(c.WatchPaths())
 	}

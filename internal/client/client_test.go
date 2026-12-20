@@ -1033,3 +1033,122 @@ func TestShellScriptPlayButtonOverSocket(t *testing.T) {
 	waitScreen(t, scr, "adhoc-one")
 	waitScreen(t, scr, "adhoc-two")
 }
+
+func TestMarkdownPreviewTableAndLinksOverSocket(t *testing.T) {
+	t.Setenv(config.EnvHome, t.TempDir())
+	paths, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(project, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(project, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	targetPath := filepath.Join(project, "pkg", "target.go")
+	if err := os.WriteFile(targetPath, []byte("package pkg\n\nconst Marker = \"OPENED_FROM_MD\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	readmePath := filepath.Join(project, "README.md")
+	readme := strings.Join([]string{
+		"# Project",
+		"",
+		"| Kind | Link |",
+		"| --- | --- |",
+		"| Repo | [TargetFile](pkg/target.go) |",
+		"| Web | [ExternalDocs](https://example.com/docs) |",
+	}, "\n") + "\n"
+	if err := os.WriteFile(readmePath, []byte(readme), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	gotURL := make(chan string, 1)
+	prevHook := openURLHook
+	openURLHook = func(u string) { gotURL <- u }
+	defer func() { openURLHook = prevHook }()
+
+	edCfg := config.Default().Editor
+	edCfg.ToolStrip = false
+	sess, err := server.New(server.Options{
+		Paths:  paths,
+		Name:   "mdlinks",
+		Path:   readmePath,
+		Dir:    project,
+		Editor: edCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneSession := make(chan struct{})
+	go func() { _ = sess.Serve(context.Background()); close(doneSession) }()
+	defer func() {
+		sess.Stop()
+		select {
+		case <-doneSession:
+		case <-time.After(5 * time.Second):
+			t.Error("session did not stop")
+		}
+	}()
+
+	nc, err := server.WaitDial(paths, "mdlinks", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scr := tcell.NewSimulationScreen("UTF-8")
+	done := make(chan struct{})
+	attached := make(chan error, 1)
+	go func() { attached <- attach(scr, nc, Options{Mouse: true, Done: done}) }()
+	defer func() {
+		close(done)
+		select {
+		case <-attached:
+		case <-time.After(3 * time.Second):
+		}
+	}()
+
+	waitScreen(t, scr, "# Project")
+	injectKeys(scr, " m")
+	waitScreen(t, scr, "┌")
+	waitScreen(t, scr, "TargetFile")
+	waitScreen(t, scr, "ExternalDocs")
+
+	findOnScreen := func(needle string) (int, int) {
+		cells, w, h := scr.GetContents()
+		for y := 0; y < h; y++ {
+			var row strings.Builder
+			for x := 0; x < w; x++ {
+				if len(cells[y*w+x].Runes) > 0 {
+					row.WriteRune(cells[y*w+x].Runes[0])
+				} else {
+					row.WriteByte(' ')
+				}
+			}
+			if idx := strings.Index(row.String(), needle); idx >= 0 {
+				return idx, y
+			}
+		}
+		t.Fatalf("%q not found on screen:\n%s", needle, screenText(scr))
+		return -1, -1
+	}
+
+	// Click external URL in table -> client receives ui.open_url notification.
+	wx, wy := findOnScreen("ExternalDocs")
+	scr.InjectMouse(wx, wy, tcell.ButtonPrimary, 0)
+	scr.InjectMouse(wx, wy, tcell.ButtonNone, 0)
+	select {
+	case u := <-gotURL:
+		if u != "https://example.com/docs" {
+			t.Fatalf("opened URL = %q, want %q", u, "https://example.com/docs")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for external URL open:\n%s", screenText(scr))
+	}
+
+	// Click repo file link in table -> opens pkg/target.go in editor.
+	fx, fy := findOnScreen("TargetFile")
+	scr.InjectMouse(fx, fy, tcell.ButtonPrimary, 0)
+	scr.InjectMouse(fx, fy, tcell.ButtonNone, 0)
+	waitScreen(t, scr, "OPENED_FROM_MD")
+}

@@ -46,6 +46,7 @@ const (
 	MethodUIResize    = "ui.resize"
 	MethodUIFrame     = "ui.frame"     // server -> client notification
 	MethodUIClipboard = "ui.clipboard" // server -> client notification
+	MethodUIOpenURL   = "ui.open_url"  // server -> client notification
 
 	MethodInputKey       = "input.key"
 	MethodInputMouse     = "input.mouse"
@@ -220,6 +221,11 @@ type Frame struct {
 // Clipboard asks a TUI client to place text onto the user's system clipboard.
 type Clipboard struct {
 	Text string `json:"text"`
+}
+
+// OpenURL asks a TUI client to open an external URL in the user's browser.
+type OpenURL struct {
+	URL string `json:"url"`
 }
 
 // BufferInfo describes the session buffer for buffer.list and events.

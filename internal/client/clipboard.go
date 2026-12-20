@@ -98,3 +98,51 @@ func osClipboardCommand() (string, []string) {
 	}
 	return "", nil
 }
+
+// openURLHook is used only by tests to observe external URL launches without
+// starting a real browser.
+var openURLHook func(string)
+
+func openExternalURL(scr tcell.Screen, rawURL string) {
+	u := strings.TrimSpace(rawURL)
+	lower := strings.ToLower(u)
+	if !strings.HasPrefix(lower, "http://") &&
+		!strings.HasPrefix(lower, "https://") &&
+		!strings.HasPrefix(lower, "mailto:") {
+		return
+	}
+	if openURLHook != nil {
+		openURLHook(u)
+		return
+	}
+	if scr != nil {
+		if _, sim := scr.(tcell.SimulationScreen); sim {
+			return
+		}
+	}
+	go launchOSOpenURL(u)
+}
+
+func launchOSOpenURL(rawURL string) {
+	name, args := osOpenURLCommand(rawURL)
+	if name == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, name, args...).Run()
+}
+
+func osOpenURLCommand(rawURL string) (string, []string) {
+	switch runtime.GOOS {
+	case "darwin":
+		if p, err := exec.LookPath("open"); err == nil {
+			return p, []string{rawURL}
+		}
+	case "linux":
+		if p, err := exec.LookPath("xdg-open"); err == nil {
+			return p, []string{rawURL}
+		}
+	}
+	return "", nil
+}

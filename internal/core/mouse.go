@@ -110,6 +110,10 @@ func (c *Core) Mouse(m Mouse) {
 	if m.Action == Context {
 		c.FocusEditor()
 		c.focusSplitAt(local.X)
+		if c.markdownPreview {
+			c.openContext(m.X, m.Y)
+			return
+		}
 		if tc, ok := c.testCaseAt(local.X-c.editorX(), local.Y); ok {
 			c.openTestContext(tc, c.doc.Path, m.X, m.Y)
 			return
@@ -163,10 +167,17 @@ func (c *Core) editorMouse(m Mouse) {
 			c.switchTab(index)
 			return
 		}
+		if c.markdownPreview {
+			c.markdownPreviewClick(m.X-c.editorX(), m.Y)
+			return
+		}
 		if tc, ok := c.testCaseAt(m.X-c.editorX(), m.Y); ok {
 			c.runTestCase(tc)
 			return
 		}
+	}
+	if c.markdownPreview {
+		return
 	}
 	pos, ok := c.hit(m.X-c.editorX(), m.Y)
 	if !ok {
