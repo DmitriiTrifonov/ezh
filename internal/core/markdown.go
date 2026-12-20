@@ -1194,8 +1194,8 @@ func (c *Core) parseMarkdownInline(text string, base ui.Style, refDefs map[strin
 			}
 		}
 
-		// Bare URLs (http://... or https://...).
-		if linkIdx < 0 && (strings.HasPrefix(text[i:], "https://") || strings.HasPrefix(text[i:], "http://")) && !prevIsIdent(text, i) {
+		// Bare URLs (http://..., https://..., file://...).
+		if linkIdx < 0 && hasBareURLPrefix(text[i:]) && !prevIsIdent(text, i) {
 			if dest, nextPos, ok := parseMarkdownBareURL(text, i); ok {
 				newIdx := int32(len(cache.links))
 				cache.links = append(cache.links, markdownLink{target: dest, row: -1})
@@ -1517,12 +1517,16 @@ func parseMarkdownAutolink(text string, start int) (dest, display string, nextPo
 	}
 	lower := strings.ToLower(inner)
 	switch {
-	case strings.HasPrefix(lower, "http://"), strings.HasPrefix(lower, "https://"):
+	case strings.HasPrefix(lower, "http://"), strings.HasPrefix(lower, "https://"), strings.HasPrefix(lower, "file://"):
 		return inner, inner, start + end + 2, true
 	case strings.HasPrefix(lower, "mailto:"):
 		return inner, strings.TrimPrefix(inner, inner[:7]), start + end + 2, true
 	}
 	return "", "", 0, false
+}
+
+func hasBareURLPrefix(s string) bool {
+	return strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "file://")
 }
 
 func parseMarkdownBareURL(text string, start int) (dest string, nextPos int, ok bool) {
@@ -1634,7 +1638,7 @@ func (c *Core) activateMarkdownLink(rawTarget string) {
 		c.jumpMarkdownHeading(target[1:])
 		return
 	}
-	c.openMarkdownRepoLink(target)
+	c.openMarkdownRepoLink(target, true)
 }
 
 func (c *Core) jumpMarkdownHeading(rawSlug string) bool {
@@ -1678,7 +1682,7 @@ func (c *Core) markdownRepoRoot() string {
 	return ""
 }
 
-func (c *Core) openMarkdownRepoLink(rawTarget string) {
+func (c *Core) openMarkdownRepoLink(rawTarget string, preferPreview bool) bool {
 	pathPart, fragment, line, col := splitMarkdownLinkTarget(rawTarget)
 	isFileURL := false
 	if strings.HasPrefix(strings.ToLower(pathPart), "file://") {
@@ -1693,10 +1697,10 @@ func (c *Core) openMarkdownRepoLink(rawTarget string) {
 		pathPart = unescaped
 	}
 	if pathPart == "" {
-		if fragment != "" {
+		if fragment != "" && preferPreview {
 			c.jumpMarkdownHeading(fragment)
 		}
-		return
+		return false
 	}
 
 	root := c.markdownRepoRoot()
@@ -1707,17 +1711,17 @@ func (c *Core) openMarkdownRepoLink(rawTarget string) {
 		} else {
 			c.fail("link target not found: " + rawTarget)
 		}
-		return
+		return false
 	}
 
 	fi, err := os.Stat(resolved)
 	if err != nil {
 		c.fail("link target not found: " + rawTarget)
-		return
+		return false
 	}
 	if fi.IsDir() {
 		c.openMarkdownDir(resolved)
-		return
+		return false
 	}
 
 	wasOpen := false
@@ -1729,31 +1733,32 @@ func (c *Core) openMarkdownRepoLink(rawTarget string) {
 	}
 	if err := c.openTab(resolved); err != nil {
 		c.fail("open link: " + err.Error())
-		return
+		return false
 	}
 	if line > 0 {
 		c.markdownPreview = false
 		c.markdownFocusLink = 0
 		if err := c.Reveal(line, max(col, 1)); err != nil {
 			c.fail(err.Error())
-			return
+			return true
 		}
 		c.info("opened " + c.doc.short())
-		return
+		return true
 	}
 	if c.isMarkdown() {
-		if !wasOpen {
+		if preferPreview && !wasOpen {
 			c.markdownPreview = true
 			c.markdownTop = 0
 			c.markdownFocusLink = 0
 		}
 		if fragment != "" {
 			if c.jumpMarkdownHeading(fragment) {
-				return
+				return true
 			}
 		}
 	}
 	c.info("opened " + c.doc.short())
+	return true
 }
 
 func (c *Core) openMarkdownDir(dir string) {

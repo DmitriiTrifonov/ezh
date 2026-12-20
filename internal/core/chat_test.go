@@ -1,9 +1,12 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
 )
 
@@ -130,11 +133,11 @@ func TestChatFormatsMarkdownAndNewlines(t *testing.T) {
 		}
 		return strings.TrimSpace(text.String())
 	}
-	if got := row(0); got != "agent: # Commands" {
+	if got := row(0); got != "agent: Commands" {
 		t.Fatalf("heading row = %q", got)
 	}
-	if got := row(1); got != "- /help — show" {
-		t.Fatalf("command row 1 = %q, want %q", got, "- /help — show")
+	if got := row(1); got != "• /help — show" {
+		t.Fatalf("command row 1 = %q, want %q", got, "• /help — show")
 	}
 	if got := row(2); got != "help" {
 		t.Fatalf("command row 2 = %q, want %q", got, "help")
@@ -149,6 +152,10 @@ func TestChatFormatsMarkdownAndNewlines(t *testing.T) {
 	bold.Attr |= ui.Bold
 	if got := g.At(x+13, y+1).Style; got != bold {
 		t.Fatalf("bold style = %+v, want %+v", got, bold)
+	}
+	// Hanging indent aligns wrapped list continuation under "/help".
+	if got := g.At(x+5, y+2).Ch; got != 'h' {
+		t.Fatalf("wrapped list continuation not aligned at x+5: ch=%q", got)
 	}
 }
 
@@ -417,5 +424,315 @@ func TestChatWordWrapSelectionAndInputCursor(t *testing.T) {
 	wantY := y + h - 2
 	if cur.X != wantX || cur.Y != wantY || inputRows < 2 {
 		t.Fatalf("word-wrapped input cursor = %+v (rows=%d), want (%d, %d)", cur, inputRows, wantX, wantY)
+	}
+}
+
+func findInRect(t *testing.T, g *ui.Grid, rx, ry, rw, rh int, needle string) (int, int) {
+	t.Helper()
+	want := []rune(needle)
+	for y := ry; y < ry+rh; y++ {
+		for x := rx; x < rx+rw; x++ {
+			cx := x
+			matched := true
+			for _, wr := range want {
+				if cx >= rx+rw || g.At(cx, y).Ch != wr {
+					matched = false
+					break
+				}
+				cx += max(ui.RuneWidth(wr), 1)
+			}
+			if matched {
+				return x, y
+			}
+		}
+	}
+	t.Fatalf("text %q not found in rect (%d,%d,%d,%d):\n%s", needle, rx, ry, rw, rh, gridText(g))
+	return -1, -1
+}
+
+func TestChatClickableMarkdownAndPlainLinks(t *testing.T) {
+	parent := t.TempDir()
+	repo := filepath.Join(parent, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parent, "outside.txt"), []byte("secret\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	readmePath := filepath.Join(repo, "README.md")
+	if err := os.WriteFile(readmePath, []byte("# Repo\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	helloPath := filepath.Join(repo, "pkg", "hello.go")
+	if err := os.WriteFile(helloPath, []byte("package pkg\n\nfunc Hello() {}\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	guidePath := filepath.Join(repo, "docs", "guide.md")
+	if err := os.WriteFile(guidePath, []byte("# Guide\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default().Editor
+	cfg.ToolStrip = false
+	c, err := New(cfg, readmePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Resize(90, 24)
+
+	fileURL := "file://" + filepath.ToSlash(helloPath) + "#L2"
+	c.ShowChat("acp-1", "agent", []string{
+		"agent: See [Release](https://example.com/a_(b)) and <https://go.dev>.",
+		"agent: Plain https://example.org/very/long/path/docs. end",
+		"agent: Repo [`hello.go`](pkg/hello.go#L3) and [Guide](docs/guide.md)",
+		"agent: File " + fileURL,
+		"agent: Bad [Outside](../../outside.txt)",
+	}, false, "ready")
+
+	var g ui.Grid
+	c.Render(&g)
+	index := c.terminalIndex("acp-1")
+	tx, ty, tw, th := c.terminalRect(index)
+
+	// Verify Markdown link syntax is hidden and link text is underlined.
+	rx, ry := findInRect(t, &g, tx, ty, tw, th, "Release")
+	if g.At(rx, ry).Style.Attr&ui.Underline == 0 {
+		t.Fatalf("markdown link in chat is not underlined at (%d,%d)", rx, ry)
+	}
+	if strings.Contains(gridText(&g), "(https://example.com/a_(b))") {
+		t.Fatalf("raw markdown link destination leaked into chat:\n%s", gridText(&g))
+	}
+
+	click := func(x, y int) {
+		c.Mouse(Mouse{X: x, Y: y, Action: Press})
+		c.Mouse(Mouse{X: x, Y: y, Action: Release})
+	}
+
+	// 1. Click Markdown external link [Release](https://example.com/a_(b)).
+	click(rx, ry)
+	if u, ok := c.TakeOpenURL(); !ok || u != "https://example.com/a_(b)" {
+		t.Fatalf("markdown URL = (%q, %v)", u, ok)
+	}
+
+	// 2. Click wrapped plain URL tail ("path/docs") -> opens full URL without trailing '.'.
+	px, py := findInRect(t, &g, tx, ty, tw, th, "path/docs")
+	if g.At(px, py).Style.Attr&ui.Underline == 0 {
+		t.Fatalf("plain wrapped URL is not underlined at (%d,%d)", px, py)
+	}
+	click(px, py)
+	if u, ok := c.TakeOpenURL(); !ok || u != "https://example.org/very/long/path/docs" {
+		t.Fatalf("plain wrapped URL = (%q, %v)", u, ok)
+	}
+
+	// 3. Drag-selecting across <https://go.dev> selects text without opening the URL.
+	gx, gy := findInRect(t, &g, tx, ty, tw, th, "https://go.dev")
+	c.Mouse(Mouse{X: gx, Y: gy, Action: Press})
+	c.Mouse(Mouse{X: gx + 8, Y: gy, Action: Drag})
+	c.Mouse(Mouse{X: gx + 8, Y: gy, Action: Release})
+	if u, ok := c.TakeOpenURL(); ok {
+		t.Fatalf("drag-selecting a link unexpectedly opened %q", u)
+	}
+	if sel := c.selectedChatText(); sel != "https://" {
+		t.Fatalf("drag selection on link = %q, want %q", sel, "https://")
+	}
+
+	// Clicking <https://go.dev> cleanly opens it.
+	click(gx, gy)
+	if u, ok := c.TakeOpenURL(); !ok || u != "https://go.dev" {
+		t.Fatalf("autolink URL = (%q, %v)", u, ok)
+	}
+
+	// 4. Click Markdown repo file link [`hello.go`](pkg/hello.go#L3) -> opens file at line 3 and focuses editor.
+	hx, hy := findInRect(t, &g, tx, ty, tw, th, "hello.go")
+	if g.At(hx, hy).Style.Attr&ui.Underline == 0 {
+		t.Fatalf("code-styled repo link is not underlined at (%d,%d)", hx, hy)
+	}
+	click(hx, hy)
+	if c.doc.Path != helloPath {
+		t.Fatalf("repo link opened %q, want %q", c.doc.Path, helloPath)
+	}
+	if c.chatFocused() {
+		t.Fatal("opening a repo file from ACP chat should focus the editor")
+	}
+	if prefix := c.doc.ed.Text().String()[:c.primary().Head]; strings.Count(prefix, "\n") != 2 {
+		t.Fatalf("cursor not on 1-based line 3 after #L3 link, prefix=%q", prefix)
+	}
+
+	// 5. Click [Guide](docs/guide.md) while editor is focused -> opens docs/guide.md in editor.
+	c.Render(&g)
+	index = c.terminalIndex("acp-1")
+	tx, ty, tw, th = c.terminalRect(index)
+	dx, dy := findInRect(t, &g, tx, ty, tw, th, "Guide")
+	click(dx, dy)
+	if c.doc.Path != guidePath {
+		t.Fatalf("Guide link opened %q, want %q", c.doc.Path, guidePath)
+	}
+
+	// 6. Click plain file:// URL -> jumps back to pkg/hello.go line 2.
+	c.Render(&g)
+	index = c.terminalIndex("acp-1")
+	tx, ty, tw, th = c.terminalRect(index)
+	fx, fy := findInRect(t, &g, tx, ty, tw, th, "hello.go#L2")
+	click(fx, fy)
+	if c.doc.Path != helloPath {
+		t.Fatalf("file:// link opened %q, want %q", c.doc.Path, helloPath)
+	}
+	if prefix := c.doc.ed.Text().String()[:c.primary().Head]; strings.Count(prefix, "\n") != 1 {
+		t.Fatalf("cursor not on 1-based line 2 after file://#L2 link, prefix=%q", prefix)
+	}
+
+	// 7. Outside-repo link is rejected.
+	c.Render(&g)
+	index = c.terminalIndex("acp-1")
+	tx, ty, tw, th = c.terminalRect(index)
+	ox, oy := findInRect(t, &g, tx, ty, tw, th, "Outside")
+	click(ox, oy)
+	if msg, isErr := c.Message(); !isErr || !strings.Contains(msg, "outside") {
+		t.Fatalf("outside link message = (%q, err=%v), want outside error", msg, isErr)
+	}
+}
+
+func TestChatLinksRenderDoesNotAllocate(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", []string{
+		"agent: See [Docs](https://example.com/docs) and https://example.org/path",
+		"agent: Open [`chat.go`](internal/core/chat.go#L10) or <https://go.dev>",
+	}, false, "ready")
+	var g ui.Grid
+	c.Render(&g)
+	if n := testing.AllocsPerRun(20, func() { c.Render(&g) }); n != 0 {
+		t.Fatalf("chat with links allocated %v times per frame", n)
+	}
+	// Active selection must also stay zero-alloc.
+	c.chat.selection = chatSelection{
+		start:  chatPosition{line: 0, off: 7},
+		end:    chatPosition{line: 1, off: 20},
+		active: true,
+	}
+	if n := testing.AllocsPerRun(20, func() { c.Render(&g) }); n != 0 {
+		t.Fatalf("chat with links and active selection allocated %v times per frame", n)
+	}
+}
+
+func TestChatRichMarkdownFormattingAndTables(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	readmePath := filepath.Join(repo, "README.md")
+	if err := os.WriteFile(readmePath, []byte("# Repo\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	targetPath := filepath.Join(repo, "main.go")
+	if err := os.WriteFile(targetPath, []byte("package main\n\nfunc main() {}\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default().Editor
+	cfg.ToolStrip = false
+	c, err := New(cfg, readmePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Resize(100, 34)
+
+	msg := strings.Join([]string{
+		"agent: ## Overview",
+		"Intro with *italic* and _under_ and snake_case_var.",
+		"- [x] Finished task",
+		"- [ ] Pending task",
+		"1. First ordered item",
+		"> Quoted line that wraps cleanly across narrow columns",
+		"---",
+		"| File | Kind |",
+		"| :--- | ---: |",
+		"| [`main.go`](main.go#L3) | [Docs][d] |",
+		"```go",
+		"func f() { _ = 2 * 3 }",
+		"```",
+		"[d]: https://example.com/docs",
+	}, "\n")
+	c.ShowChat("acp-1", "agent", []string{msg}, false, "ready")
+
+	var g ui.Grid
+	c.Render(&g)
+	index := c.terminalIndex("acp-1")
+	tx, ty, tw, th := c.terminalRect(index)
+
+	var tileBuf strings.Builder
+	for y := ty; y < ty+th-1; y++ {
+		for x := tx; x < tx+tw; x++ {
+			if ch := g.At(x, y).Ch; ch != 0 {
+				tileBuf.WriteRune(ch)
+			}
+		}
+		tileBuf.WriteByte('\n')
+	}
+	got := tileBuf.String()
+
+	for _, want := range []string{
+		"agent: Overview",
+		"italic", "under", "snake_case_var",
+		"☑ Finished task",
+		"☐ Pending task",
+		"1. First ordered item",
+		"│ Quoted",
+		"┌", "┬", "┐", "├", "┼", "┤", "└", "┴", "┘",
+		"main.go", "Docs",
+		"func f() { _ = 2 * 3 }",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("formatted chat missing %q:\n%s", want, got)
+		}
+	}
+	for _, unwanted := range []string{"## Overview", "- [x]", "- [ ]", "*italic*", "_under_", "```go", "[d]:"} {
+		if strings.Contains(got, unwanted) {
+			t.Fatalf("formatted chat leaked raw markdown %q:\n%s", unwanted, got)
+		}
+	}
+
+	// Verify italic style on "italic" and "under", and code style on code block line.
+	ix, iy := findInRect(t, &g, tx, ty, tw, th, "italic")
+	if g.At(ix, iy).Style.Attr&ui.Italic == 0 {
+		t.Fatalf("italic text missing Italic attr at (%d,%d)", ix, iy)
+	}
+	ux, uy := findInRect(t, &g, tx, ty, tw, th, "under")
+	if g.At(ux, uy).Style.Attr&ui.Italic == 0 {
+		t.Fatalf("_under_ text missing Italic attr at (%d,%d)", ux, uy)
+	}
+	cx, cy := findInRect(t, &g, tx, ty, tw, th, "func f()")
+	if g.At(cx, cy).Style != c.theme.ChatCode {
+		t.Fatalf("code fence style = %+v, want ChatCode %+v", g.At(cx, cy).Style, c.theme.ChatCode)
+	}
+
+	// Verify reference link inside table cell is clickable -> opens external URL.
+	dx, dy := findInRect(t, &g, tx, ty, tw, th, "Docs")
+	c.Mouse(Mouse{X: dx, Y: dy, Action: Press})
+	c.Mouse(Mouse{X: dx, Y: dy, Action: Release})
+	if u, ok := c.TakeOpenURL(); !ok || u != "https://example.com/docs" {
+		t.Fatalf("table ref link URL = (%q, %v)", u, ok)
+	}
+
+	// Verify repo file link inside table cell is clickable -> opens main.go at line 3.
+	mx, my := findInRect(t, &g, tx, ty, tw, th, "main.go")
+	c.Mouse(Mouse{X: mx, Y: my, Action: Press})
+	c.Mouse(Mouse{X: mx, Y: my, Action: Release})
+	if c.doc.Path != targetPath {
+		t.Fatalf("table repo link opened %q, want %q", c.doc.Path, targetPath)
+	}
+	if prefix := c.doc.ed.Text().String()[:c.primary().Head]; strings.Count(prefix, "\n") != 2 {
+		t.Fatalf("cursor not on 1-based line 3 after table #L3 link, prefix=%q", prefix)
+	}
+
+	// Zero allocations per frame with rich Markdown tables, code blocks, lists and links.
+	c.Render(&g)
+	if n := testing.AllocsPerRun(20, func() { c.Render(&g) }); n != 0 {
+		t.Fatalf("rich markdown chat allocated %v times per frame", n)
 	}
 }

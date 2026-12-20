@@ -2,6 +2,7 @@ package core
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
@@ -35,19 +36,76 @@ type chatSelection struct {
 	dragging   bool
 }
 
+type chatCell struct {
+	x    int32
+	ch   rune
+	st   ui.Style
+	line int32
+	off  int32
+	link int32 // -1 if not a link, else index into chatLayoutCache.links
+}
+
+type chatRow struct {
+	start    int
+	end      int
+	line     int32
+	startOff int32
+	endOff   int32
+}
+
+type chatLayoutCache struct {
+	valid       bool
+	version     uint64
+	width       int
+	tabWidth    int
+	wordWrap    bool
+	breakIndent bool
+
+	rows  []chatRow
+	cells []chatCell
+	links []string
+}
+
+type chatGlyph struct {
+	r    rune
+	st   ui.Style
+	off  int32
+	end  int32 // byte offset immediately after this rune in the source line
+	link int32
+}
+
+type chatSegment struct {
+	rawStart  int
+	bodyStart int
+	end       int
+}
+
+type chatTable struct {
+	header    []string
+	headerSeg int
+	aligns    []markdownAlign
+	body      [][]string
+	bodySegs  []int
+	endSeg    int
+}
+
 type chatState struct {
-	id        string
-	title     string
-	lines     []string
-	top       int
-	follow    bool
-	input     string
-	busy      bool
-	closed    bool
-	status    string
-	active    bool
-	selection chatSelection
-	clipboard string
+	id              string
+	title           string
+	lines           []string
+	version         uint64
+	top             int
+	follow          bool
+	input           string
+	busy            bool
+	closed          bool
+	status          string
+	active          bool
+	selection       chatSelection
+	clipboard       string
+	cache           chatLayoutCache
+	pressLinkTarget string
+	pressDragged    bool
 }
 
 // ShowChat opens (or refreshes) the conversation of one ACP agent as a tile.
@@ -63,11 +121,14 @@ func (c *Core) ShowChat(id, title string, lines []string, busy bool, status stri
 	c.chat.id = id
 	c.chat.title = title
 	c.chat.lines = append(c.chat.lines[:0], lines...)
+	c.chat.version++
 	c.chat.busy = busy
 	c.chat.closed = false
 	c.chat.status = status
 	c.chat.active = true
 	c.chat.selection = chatSelection{}
+	c.chat.pressLinkTarget = ""
+	c.chat.pressDragged = false
 	c.chat.follow = true
 	c.chat.top = max(len(c.chat.lines)-1, 0)
 	c.showPanel(terminalState{id: id, title: title, kind: panelChat, status: c.chatStatusLine()})
@@ -80,6 +141,7 @@ func (c *Core) ChatLine(id, text string) {
 		return
 	}
 	c.chat.lines = append(c.chat.lines, text)
+	c.chat.version++
 	if c.chat.follow {
 		c.chat.top = max(len(c.chat.lines)-1, 0)
 	}
@@ -91,6 +153,7 @@ func (c *Core) ChatAppend(id, text string) {
 	if !c.chat.active || c.chat.id != id || text == "" {
 		return
 	}
+	c.chat.version++
 	if len(c.chat.lines) == 0 {
 		c.chat.lines = append(c.chat.lines, text)
 		return
@@ -104,7 +167,10 @@ func (c *Core) ClearChat(id string) {
 		return
 	}
 	c.chat.lines = c.chat.lines[:0]
+	c.chat.version++
 	c.chat.selection = chatSelection{}
+	c.chat.pressLinkTarget = ""
+	c.chat.pressDragged = false
 	c.chat.top = 0
 	c.chat.follow = true
 }
@@ -129,6 +195,7 @@ func (c *Core) CloseChat(id, status string) {
 	c.chat.status = status
 	if status != "" {
 		c.chat.lines = append(c.chat.lines, status)
+		c.chat.version++
 	}
 }
 
@@ -186,6 +253,7 @@ func (c *Core) chatKey(k string) {
 		if strings.HasPrefix(c.chat.input, "/") {
 			c.chat.lines = append(c.chat.lines, "")
 		}
+		c.chat.version++
 		c.chatReq = &ChatRequest{Kind: ChatPrompt, ID: c.chat.id, Text: c.chat.input}
 		c.chat.input = ""
 		c.chat.follow = true
@@ -314,12 +382,13 @@ func (c *Core) renderChatTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Curso
 	wordWrap := c.cfg.WordWrap()
 	inputRows := chatInputRowsMode(c.chat.input, w, wordWrap)
 	transcript := max(h-inputRows, 0)
-	maxTop := max(c.chatDisplayRows(w)-transcript, 0)
+	cache := c.ensureChatCache(w)
+	maxTop := max(len(cache.rows)-transcript, 0)
 	if c.chat.follow {
 		c.chat.top = maxTop
 	}
 	c.chat.top = min(max(c.chat.top, 0), maxTop)
-	c.renderChatLines(g, x, y, w, transcript)
+	c.renderChatLines(g, cache, x, y, w, transcript)
 
 	iy := y + transcript
 	g.Fill(x, iy, w, min(inputRows, h), ' ', c.theme.ChatInput)
@@ -363,145 +432,6 @@ func chatRowWidth(w, row int) int {
 	return max(w-2-min(row, 1)*2, 1)
 }
 
-func chatInlineMarkerLen(line string, i, prefixLen int) int {
-	if i < prefixLen {
-		return 0
-	}
-	if line[i] == '`' {
-		return 1
-	}
-	if strings.HasPrefix(line[i:], "**") {
-		return 2
-	}
-	return 0
-}
-
-func chatTokenExceeds(line string, i, prefixLen, rem int, prev rune, hasPrev bool) bool {
-	width := 0
-	for j := i; j < len(line); {
-		if skip := chatInlineMarkerLen(line, j, prefixLen); skip > 0 {
-			j += skip
-			continue
-		}
-		r, n := utf8.DecodeRuneInString(line[j:])
-		if r == '\n' || isWrapSpace(r) {
-			return false
-		}
-		width += ui.RuneWidth(r)
-		if width > rem {
-			return true
-		}
-		nextPos := j + n
-		for nextPos < len(line) {
-			if skip := chatInlineMarkerLen(line, nextPos, prefixLen); skip > 0 {
-				nextPos += skip
-				continue
-			}
-			break
-		}
-		if nextPos >= len(line) {
-			return false
-		}
-		next, _ := utf8.DecodeRuneInString(line[nextPos:])
-		if next == '\n' || shouldStartNewTokenAfter(prev, r, next, hasPrev, true) {
-			return false
-		}
-		prev = r
-		hasPrev = true
-		j = nextPos
-	}
-	return false
-}
-
-func nextChatWrapRow(line string, start, prefixLen, tw int, wordWrap, trimAfterWrap bool) (end, next int, more bool) {
-	if tw <= 0 {
-		tw = 1
-	}
-	col := 0
-	rowHasContent := false
-	atTokenStart := true
-	var prev rune
-	hasPrev := false
-	for i := start; i < len(line); {
-		if skip := chatInlineMarkerLen(line, i, prefixLen); skip > 0 {
-			i += skip
-			continue
-		}
-		r, n := utf8.DecodeRuneInString(line[i:])
-		if r == '\n' {
-			return i, i + 1, true
-		}
-		if wordWrap && atTokenStart && rowHasContent && col > 0 && !isWrapSpace(r) {
-			if chatTokenExceeds(line, i, prefixLen, tw-col, prev, hasPrev) {
-				return i, i, true
-			}
-		}
-		rw := ui.RuneWidth(r)
-		if col > 0 && col+rw > tw {
-			if trimAfterWrap && r == ' ' {
-				next := i + n
-				for next < len(line) && line[next] == ' ' {
-					next++
-				}
-				if next < len(line) && line[next] == '\n' {
-					return i, next + 1, true
-				}
-				return i, next, next < len(line)
-			}
-			return i, i, true
-		}
-		col += rw
-		if !isWrapSpace(r) {
-			rowHasContent = true
-		}
-		nextPos := i + n
-		peek := nextPos
-		for peek < len(line) {
-			if skip := chatInlineMarkerLen(line, peek, prefixLen); skip > 0 {
-				peek += skip
-				continue
-			}
-			break
-		}
-		var nextRune rune
-		hasNext := false
-		if peek < len(line) {
-			nr, _ := utf8.DecodeRuneInString(line[peek:])
-			if nr != '\n' {
-				nextRune = nr
-				hasNext = true
-			}
-		}
-		atTokenStart = shouldStartNewTokenAfter(prev, r, nextRune, hasPrev, hasNext)
-		prev = r
-		hasPrev = true
-		i = nextPos
-	}
-	return len(line), len(line), false
-}
-
-func (c *Core) chatLineRowsMode(s string, w int, wordWrap bool) int {
-	_, _, prefixLen := c.chatLineStyles(s)
-	rows, start := 0, 0
-	for {
-		_, next, more := nextChatWrapRow(s, start, prefixLen, chatRowWidth(w, rows), wordWrap, wordWrap)
-		rows++
-		if !more {
-			return rows
-		}
-		start = next
-	}
-}
-
-func (c *Core) chatDisplayRows(w int) int {
-	wordWrap := c.cfg.WordWrap()
-	rows := 0
-	for _, line := range c.chat.lines {
-		rows += c.chatLineRowsMode(line, w, wordWrap)
-	}
-	return rows
-}
-
 func (c *Core) chatLineStyles(line string) (ui.Style, ui.Style, int) {
 	prefix, body := c.theme.Text, c.theme.Text
 	prefixLen := 0
@@ -510,9 +440,6 @@ func (c *Core) chatLineStyles(line string) (ui.Style, ui.Style, int) {
 		prefix, prefixLen = c.theme.ChatUser, len("you: ")
 	case strings.HasPrefix(line, "agent: "):
 		prefix, body, prefixLen = c.theme.ChatAgent, c.theme.ChatAgent, len("agent: ")
-		if strings.HasPrefix(line[prefixLen:], "#") {
-			body = c.theme.ChatHeading
-		}
 	case strings.HasPrefix(line, "thinking: "):
 		prefix, body, prefixLen = c.theme.ChatThought, c.theme.ChatThought, len("thinking: ")
 	case strings.HasPrefix(line, "tool: "):
@@ -536,6 +463,1229 @@ func (c *Core) chatLineStyles(line string) (ui.Style, ui.Style, int) {
 	return prefix, body, prefixLen
 }
 
+func (c *Core) ensureChatCache(w int) *chatLayoutCache {
+	cache := &c.chat.cache
+	tab := max(c.cfg.TabWidth, 1)
+	wordWrap := c.cfg.WordWrap()
+	breakIndent := c.cfg.SoftBreakIndent()
+	if w <= 0 {
+		cache.rows = cache.rows[:0]
+		cache.cells = cache.cells[:0]
+		cache.links = cache.links[:0]
+		cache.valid = true
+		cache.version = c.chat.version
+		cache.width = w
+		cache.tabWidth = tab
+		cache.wordWrap = wordWrap
+		cache.breakIndent = breakIndent
+		return cache
+	}
+	if cache.valid &&
+		cache.version == c.chat.version &&
+		cache.width == w &&
+		cache.tabWidth == tab &&
+		cache.wordWrap == wordWrap &&
+		cache.breakIndent == breakIndent {
+		return cache
+	}
+	c.buildChatCache(cache, w, tab, wordWrap, breakIndent)
+	cache.valid = true
+	cache.version = c.chat.version
+	cache.width = w
+	cache.tabWidth = tab
+	cache.wordWrap = wordWrap
+	cache.breakIndent = breakIndent
+	return cache
+}
+
+func splitChatSegments(line string, prefixLen int) []chatSegment {
+	var segs []chatSegment
+	pos := 0
+	for {
+		end := len(line)
+		hasNL := false
+		if nl := strings.IndexByte(line[pos:], '\n'); nl >= 0 {
+			end = pos + nl
+			hasNL = true
+		}
+		bodyStart := pos
+		if pos == 0 {
+			bodyStart = min(prefixLen, end)
+		}
+		segs = append(segs, chatSegment{
+			rawStart:  pos,
+			bodyStart: bodyStart,
+			end:       end,
+		})
+		if !hasNL {
+			break
+		}
+		pos = end + 1
+	}
+	return segs
+}
+
+func chatPrefixGlyphs(line string, from, to int, st ui.Style) []chatGlyph {
+	out := make([]chatGlyph, 0, to-from)
+	for i := from; i < to; {
+		r, size := utf8.DecodeRuneInString(line[i:to])
+		out = append(out, chatGlyph{
+			r:    r,
+			st:   st,
+			off:  int32(i),
+			end:  int32(i + size),
+			link: -1,
+		})
+		i += size
+	}
+	return out
+}
+
+func chatLiteralGlyphs(s string, off int, st ui.Style) []chatGlyph {
+	out := make([]chatGlyph, 0, len(s))
+	for _, r := range s {
+		out = append(out, chatGlyph{
+			r:    r,
+			st:   st,
+			off:  int32(off),
+			end:  int32(off),
+			link: -1,
+		})
+	}
+	return out
+}
+
+func (c *Core) buildChatCache(cache *chatLayoutCache, w, tab int, wordWrap, breakIndent bool) {
+	cache.rows = cache.rows[:0]
+	cache.cells = cache.cells[:0]
+	cache.links = cache.links[:0]
+
+	for lineIndex, line := range c.chat.lines {
+		prefix, body, prefixLen := c.chatLineStyles(line)
+		segs := splitChatSegments(line, prefixLen)
+		isMarkdownMsg := strings.HasPrefix(line, "agent: ")
+		if !isMarkdownMsg {
+			rowInLine := 0
+			for si, seg := range segs {
+				var lead []chatGlyph
+				if si == 0 && seg.bodyStart > seg.rawStart {
+					lead = chatPrefixGlyphs(line, seg.rawStart, seg.bodyStart, prefix)
+				}
+				var glyphs []chatGlyph
+				if seg.bodyStart < seg.end {
+					glyphs = c.appendChatInline(nil, line, seg.bodyStart, seg.end, body, nil, cache, -1, false, false)
+				}
+				firstX := 1 + min(rowInLine, 1)*2
+				contX := 3
+				rowInLine = emitChatWrappedBlock(cache, glyphs, lineIndex, seg.rawStart, seg.end, firstX, contX, w, tab, wordWrap, true, lead, nil, rowInLine)
+			}
+			continue
+		}
+
+		c.buildChatMarkdownMessage(cache, lineIndex, line, segs, prefix, body, w, tab, wordWrap, breakIndent)
+	}
+}
+
+func (c *Core) buildChatMarkdownMessage(cache *chatLayoutCache, lineIndex int, line string, segs []chatSegment, prefix, body ui.Style, w, tab int, wordWrap, breakIndent bool) {
+	// Pass 1: collect reference link definitions outside code fences.
+	var refDefs map[string]string
+	inCode := false
+	for _, seg := range segs {
+		trimmed := strings.TrimSpace(line[seg.bodyStart:seg.end])
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			inCode = !inCode
+			continue
+		}
+		if inCode {
+			continue
+		}
+		if key, dest, ok := parseMarkdownRefDef(trimmed); ok {
+			if refDefs == nil {
+				refDefs = make(map[string]string)
+			}
+			if _, exists := refDefs[key]; !exists {
+				refDefs[key] = dest
+			}
+		}
+	}
+
+	prefixGlyphs := chatPrefixGlyphs(line, segs[0].rawStart, segs[0].bodyStart, prefix)
+	emitPrefixOnly := func(seg chatSegment) {
+		emitChatWrappedBlock(cache, nil, lineIndex, seg.rawStart, seg.bodyStart, 1, 3, w, tab, wordWrap, true, prefixGlyphs, nil, 0)
+	}
+
+	dimStyle := ui.Style{Fg: c.theme.StatusDim.Fg}
+	inCode = false
+	rowInLine := 0
+
+	for si := 0; si < len(segs); {
+		seg := segs[si]
+		bodyText := line[seg.bodyStart:seg.end]
+		trimmed := strings.TrimSpace(bodyText)
+
+		// Code fence open/close.
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			if !inCode {
+				inCode = true
+				lang := strings.TrimSpace(strings.TrimLeft(trimmed, "`~"))
+				if si == 0 {
+					var langGlyphs []chatGlyph
+					if lang != "" {
+						langGlyphs = chatLiteralGlyphs(lang, seg.bodyStart, dimStyle)
+					}
+					rowInLine = emitChatWrappedBlock(cache, langGlyphs, lineIndex, seg.rawStart, seg.end, 1, 3, w, tab, wordWrap, true, prefixGlyphs, nil, rowInLine)
+				} else if lang != "" {
+					langGlyphs := chatLiteralGlyphs(lang, seg.bodyStart, dimStyle)
+					rowInLine = emitChatWrappedBlock(cache, langGlyphs, lineIndex, seg.rawStart, seg.end, 3, 3, w, tab, wordWrap, true, nil, nil, rowInLine)
+				}
+			} else {
+				inCode = false
+			}
+			si++
+			continue
+		}
+
+		// Inside fenced code block: preserve raw text, indentation and breakindent.
+		if inCode {
+			codeGlyphs := make([]chatGlyph, 0, len(bodyText))
+			for i := seg.bodyStart; i < seg.end; {
+				r, size := utf8.DecodeRuneInString(line[i:seg.end])
+				codeGlyphs = append(codeGlyphs, chatGlyph{
+					r:    r,
+					st:   c.theme.ChatCode,
+					off:  int32(i),
+					end:  int32(i + size),
+					link: -1,
+				})
+				i += size
+			}
+			firstX := 3
+			if w <= 4 {
+				firstX = 1
+			}
+			avail := max(w-firstX-1, 1)
+			contIndent := 0
+			if breakIndent {
+				contIndent = lineBreakIndentString(bodyText, tab, avail)
+			}
+			rowInLine = emitChatWrappedBlock(cache, codeGlyphs, lineIndex, seg.rawStart, seg.end, firstX, firstX+contIndent, w, tab, wordWrap, false, nil, nil, rowInLine)
+			si++
+			continue
+		}
+
+		// Hidden reference link definitions.
+		if _, _, ok := parseMarkdownRefDef(trimmed); ok {
+			if si == 0 {
+				emitPrefixOnly(seg)
+				rowInLine++
+			}
+			si++
+			continue
+		}
+
+		// GFM table.
+		if tbl, ok := parseChatTable(line, segs, si); ok {
+			if si == 0 {
+				emitPrefixOnly(seg)
+				rowInLine++
+			}
+			c.layoutChatTable(cache, tbl, line, segs, refDefs, lineIndex, body, w, tab, wordWrap)
+			rowInLine++
+			si = tbl.endSeg + 1
+			continue
+		}
+
+		// Blank line.
+		if trimmed == "" {
+			if si == 0 {
+				emitPrefixOnly(seg)
+				rowInLine++
+			} else {
+				pos := len(cache.cells)
+				cache.rows = append(cache.rows, chatRow{
+					start:    pos,
+					end:      pos,
+					line:     int32(lineIndex),
+					startOff: int32(seg.rawStart),
+					endOff:   int32(seg.end),
+				})
+				rowInLine++
+			}
+			si++
+			continue
+		}
+
+		// Horizontal rule.
+		if markdownHorizontalRule(trimmed) {
+			if si == 0 {
+				emitPrefixOnly(seg)
+				rowInLine++
+			}
+			startX := 3
+			if w <= 5 {
+				startX = 1
+			}
+			cellStart := len(cache.cells)
+			for x := startX; x < w-1; x++ {
+				cache.cells = append(cache.cells, chatCell{
+					x:    int32(x),
+					ch:   '─',
+					st:   dimStyle,
+					line: int32(lineIndex),
+					off:  int32(seg.rawStart),
+					link: -1,
+				})
+			}
+			cache.rows = append(cache.rows, chatRow{
+				start:    cellStart,
+				end:      len(cache.cells),
+				line:     int32(lineIndex),
+				startOff: int32(seg.rawStart),
+				endOff:   int32(seg.end),
+			})
+			rowInLine++
+			si++
+			continue
+		}
+
+		// Heading (# .. ######).
+		if level := markdownHeadingLevel(trimmed); level > 0 {
+			trimOffset := len(bodyText) - len(strings.TrimLeft(bodyText, " \t"))
+			contentStart := seg.bodyStart + trimOffset + level
+			for contentStart < seg.end && (line[contentStart] == ' ' || line[contentStart] == '\t') {
+				contentStart++
+			}
+			hStyle := c.theme.ChatHeading
+			hStyle.Attr |= ui.Bold
+			glyphs := c.appendChatInline(nil, line, contentStart, seg.end, hStyle, refDefs, cache, -1, false, false)
+			var lead []chatGlyph
+			firstX := 3
+			if si == 0 {
+				lead = prefixGlyphs
+				firstX = 1
+			}
+			rowInLine = emitChatWrappedBlock(cache, glyphs, lineIndex, seg.rawStart, seg.end, firstX, 3, w, tab, wordWrap, true, lead, nil, rowInLine)
+			si++
+			continue
+		}
+
+		// Blockquote (> ...).
+		if strings.HasPrefix(trimmed, ">") {
+			if si == 0 {
+				emitPrefixOnly(seg)
+				rowInLine++
+			}
+			gtIdx := strings.IndexByte(bodyText, '>')
+			contentStart := seg.bodyStart + gtIdx + 1
+			if contentStart < seg.end && line[contentStart] == ' ' {
+				contentStart++
+			}
+			qStyle := ui.Style{Fg: c.theme.StatusDim.Fg}
+			glyphs := c.appendChatInline(nil, line, contentStart, seg.end, qStyle, refDefs, cache, -1, false, false)
+			bar := chatLiteralGlyphs("│ ", seg.bodyStart+gtIdx, dimStyle)
+			startX := 3
+			if w <= 6 {
+				startX = 1
+			}
+			rowInLine = emitChatWrappedBlock(cache, glyphs, lineIndex, seg.rawStart, seg.end, startX, startX, w, tab, wordWrap, true, bar, bar, rowInLine)
+			si++
+			continue
+		}
+
+		// Lists: checklist, unordered bullet, or ordered (1. ...).
+		if marker, markerStyle, indentSpaces, skipBytes, ok := c.parseChatListMarker(bodyText); ok {
+			contentStart := seg.bodyStart + skipBytes
+			glyphs := c.appendChatInline(nil, line, contentStart, seg.end, body, refDefs, cache, -1, false, false)
+			baseIndent := 3
+			if si == 0 {
+				baseIndent = 1
+			}
+			cappedIndent := min(indentSpaces, max(w/4, 0))
+			var lead []chatGlyph
+			if si == 0 {
+				lead = append(lead, prefixGlyphs...)
+			}
+			if cappedIndent > 0 {
+				lead = append(lead, chatLiteralGlyphs(strings.Repeat(" ", cappedIndent), seg.bodyStart, body)...)
+			}
+			lead = append(lead, chatLiteralGlyphs(marker, seg.bodyStart+indentSpaces, markerStyle)...)
+			markerW := ui.TextWidth(marker)
+			contX := min(3+cappedIndent+markerW, max(w-4, 1))
+			if si == 0 {
+				contX = min(1+cappedIndent+markerW, max(w-4, 1))
+			}
+			rowInLine = emitChatWrappedBlock(cache, glyphs, lineIndex, seg.rawStart, seg.end, baseIndent, contX, w, tab, wordWrap, true, lead, nil, rowInLine)
+			si++
+			continue
+		}
+
+		// Plain paragraph line with full inline Markdown.
+		glyphs := c.appendChatInline(nil, line, seg.bodyStart, seg.end, body, refDefs, cache, -1, false, false)
+		var lead []chatGlyph
+		firstX := 3
+		if si == 0 {
+			lead = prefixGlyphs
+			firstX = 1
+		}
+		rowInLine = emitChatWrappedBlock(cache, glyphs, lineIndex, seg.rawStart, seg.end, firstX, 3, w, tab, wordWrap, true, lead, nil, rowInLine)
+		si++
+	}
+}
+
+func (c *Core) parseChatListMarker(bodyText string) (marker string, style ui.Style, indentSpaces, skipBytes int, ok bool) {
+	indent := 0
+	for indent < len(bodyText) && bodyText[indent] == ' ' {
+		indent++
+	}
+	rest := bodyText[indent:]
+	switch {
+	case strings.HasPrefix(rest, "- [ ] ") || strings.HasPrefix(rest, "* [ ] "):
+		return "☐ ", c.theme.ChatPlan, indent, indent + 6, true
+	case strings.HasPrefix(rest, "- [x] ") || strings.HasPrefix(rest, "- [X] ") ||
+		strings.HasPrefix(rest, "* [x] ") || strings.HasPrefix(rest, "* [X] "):
+		return "☑ ", c.theme.ChatPlan, indent, indent + 6, true
+	case strings.HasPrefix(rest, "- ") || strings.HasPrefix(rest, "* ") || strings.HasPrefix(rest, "+ "):
+		return "• ", c.theme.ChatHeading, indent, indent + 2, true
+	}
+	// Ordered list: 1. item, 12) item
+	digits := 0
+	for digits < len(rest) && digits < 6 && rest[digits] >= '0' && rest[digits] <= '9' {
+		digits++
+	}
+	if digits > 0 && digits+1 < len(rest) && (rest[digits] == '.' || rest[digits] == ')') && rest[digits+1] == ' ' {
+		return rest[:digits+2], c.theme.ChatHeading, indent, indent + digits + 2, true
+	}
+	return "", ui.Style{}, 0, 0, false
+}
+
+func parseChatTable(line string, segs []chatSegment, startSeg int) (chatTable, bool) {
+	if startSeg+1 >= len(segs) {
+		return chatTable{}, false
+	}
+	headerRaw := line[segs[startSeg].bodyStart:segs[startSeg].end]
+	headerTrim := strings.TrimSpace(headerRaw)
+	if headerTrim == "" || markdownHeadingLevel(headerTrim) > 0 || strings.HasPrefix(headerTrim, ">") || markdownHorizontalRule(headerTrim) {
+		return chatTable{}, false
+	}
+	delimRaw := line[segs[startSeg+1].bodyStart:segs[startSeg+1].end]
+	aligns, ok := parseTableDelimiter(delimRaw)
+	if !ok {
+		return chatTable{}, false
+	}
+	headerCells, hasPipe := splitTableCells(headerRaw)
+	if !hasPipe && len(aligns) == 1 {
+		return chatTable{}, false
+	}
+	if len(headerCells) != len(aligns) {
+		return chatTable{}, false
+	}
+	tbl := chatTable{
+		header:    headerCells,
+		headerSeg: startSeg,
+		aligns:    aligns,
+		endSeg:    startSeg + 1,
+	}
+	numCols := len(aligns)
+	for si := startSeg + 2; si < len(segs); si++ {
+		raw := line[segs[si].bodyStart:segs[si].end]
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" ||
+			strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") ||
+			markdownHeadingLevel(trimmed) > 0 ||
+			strings.HasPrefix(trimmed, ">") ||
+			markdownHorizontalRule(trimmed) {
+			break
+		}
+		if _, _, isRef := parseMarkdownRefDef(trimmed); isRef {
+			break
+		}
+		cells, rowHasPipe := splitTableCells(raw)
+		if !rowHasPipe {
+			break
+		}
+		for len(cells) < numCols {
+			cells = append(cells, "")
+		}
+		if len(cells) > numCols {
+			cells = cells[:numCols]
+		}
+		tbl.body = append(tbl.body, cells)
+		tbl.bodySegs = append(tbl.bodySegs, si)
+		tbl.endSeg = si
+	}
+	return tbl, true
+}
+
+func (c *Core) layoutChatTable(cache *chatLayoutCache, tbl chatTable, line string, segs []chatSegment, refDefs map[string]string, lineIndex int, bodyStyle ui.Style, w, tab int, wordWrap bool) {
+	numCols := len(tbl.aligns)
+	if numCols == 0 || w <= 0 {
+		return
+	}
+	headerBase := c.theme.ChatHeading
+	headerBase.Attr |= ui.Bold
+	borderStyle := ui.Style{Fg: c.theme.StatusDim.Fg}
+
+	parseCell := func(cellText string, segIdx int, base ui.Style) []chatGlyph {
+		seg := segs[segIdx]
+		raw := line[seg.bodyStart:seg.end]
+		// Map offsets into the source line when cellText appears verbatim; fallback to seg.bodyStart.
+		baseOff := seg.bodyStart
+		if cellText != "" {
+			if idx := strings.Index(raw, cellText); idx >= 0 {
+				return c.appendChatInline(nil, line, seg.bodyStart+idx, seg.bodyStart+idx+len(cellText), base, refDefs, cache, -1, false, false)
+			}
+		}
+		glyphs := c.appendChatInline(nil, cellText, 0, len(cellText), base, refDefs, cache, -1, false, false)
+		for i := range glyphs {
+			glyphs[i].off = int32(baseOff)
+			glyphs[i].end = int32(seg.end)
+		}
+		return glyphs
+	}
+
+	headerGlyphs := make([][]chatGlyph, numCols)
+	natW := make([]int, numCols)
+	for j := 0; j < numCols; j++ {
+		headerGlyphs[j] = parseCell(tbl.header[j], tbl.headerSeg, headerBase)
+		natW[j] = max(chatGlyphsDisplayWidth(headerGlyphs[j], tab), 1)
+	}
+
+	bodyGlyphs := make([][][]chatGlyph, len(tbl.body))
+	for ri, row := range tbl.body {
+		bodyGlyphs[ri] = make([][]chatGlyph, numCols)
+		for j := 0; j < numCols; j++ {
+			bodyGlyphs[ri][j] = parseCell(row[j], tbl.bodySegs[ri], bodyStyle)
+			if cw := chatGlyphsDisplayWidth(bodyGlyphs[ri][j], tab); cw > natW[j] {
+				natW[j] = cw
+			}
+		}
+	}
+
+	startX := 3
+	maxW := w - 4
+	if maxW < 4*numCols+1 {
+		startX = 1
+		maxW = w - 2
+	}
+	if w <= 2 {
+		startX = 0
+		maxW = w
+	}
+	pad := 1
+	if maxW < 4*numCols+1 {
+		pad = 0
+	}
+	overhead := (2*pad+1)*numCols + 1
+	avail := max(maxW-overhead, numCols)
+
+	colW := make([]int, numCols)
+	total := 0
+	for j := 0; j < numCols; j++ {
+		colW[j] = natW[j]
+		total += colW[j]
+	}
+	for total > avail {
+		maxIdx := -1
+		for j := 0; j < numCols; j++ {
+			if colW[j] > 1 && (maxIdx < 0 || colW[j] > colW[maxIdx]) {
+				maxIdx = j
+			}
+		}
+		if maxIdx < 0 {
+			break
+		}
+		colW[maxIdx]--
+		total--
+	}
+
+	headerWrapped := make([][]mdWrappedLine, numCols)
+	headerHeight := 1
+	for j := 0; j < numCols; j++ {
+		headerWrapped[j] = wrapChatCellGlyphs(headerGlyphs[j], colW[j], tab, wordWrap)
+		if len(headerWrapped[j]) > headerHeight {
+			headerHeight = len(headerWrapped[j])
+		}
+	}
+
+	bodyWrapped := make([][][]mdWrappedLine, len(bodyGlyphs))
+	bodyHeights := make([]int, len(bodyGlyphs))
+	hasWrappedBody := false
+	for ri, row := range bodyGlyphs {
+		bodyWrapped[ri] = make([][]mdWrappedLine, numCols)
+		h := 1
+		for j := 0; j < numCols; j++ {
+			bodyWrapped[ri][j] = wrapChatCellGlyphs(row[j], colW[j], tab, wordWrap)
+			if len(bodyWrapped[ri][j]) > h {
+				h = len(bodyWrapped[ri][j])
+			}
+		}
+		bodyHeights[ri] = h
+		if h > 1 {
+			hasWrappedBody = true
+		}
+	}
+
+	emitCell := func(x, limit int, ch rune, st ui.Style, off int32, link int32) {
+		if x < 0 || x >= limit {
+			return
+		}
+		cache.cells = append(cache.cells, chatCell{
+			x:    int32(x),
+			ch:   ch,
+			st:   st,
+			line: int32(lineIndex),
+			off:  off,
+			link: link,
+		})
+	}
+
+	emitRule := func(left, mid, right rune, segIdx int) {
+		seg := segs[segIdx]
+		cellStart := len(cache.cells)
+		x := startX
+		emitCell(x, w, left, borderStyle, int32(seg.rawStart), -1)
+		x++
+		for j := 0; j < numCols; j++ {
+			span := colW[j] + 2*pad
+			for k := 0; k < span; k++ {
+				emitCell(x, w, '─', borderStyle, int32(seg.rawStart), -1)
+				x++
+			}
+			sep := mid
+			if j == numCols-1 {
+				sep = right
+			}
+			emitCell(x, w, sep, borderStyle, int32(seg.rawStart), -1)
+			x++
+		}
+		cache.rows = append(cache.rows, chatRow{
+			start:    cellStart,
+			end:      len(cache.cells),
+			line:     int32(lineIndex),
+			startOff: int32(seg.rawStart),
+			endOff:   int32(seg.end),
+		})
+	}
+
+	emitDataRow := func(rowGlyphs [][]chatGlyph, wrapped [][]mdWrappedLine, height, segIdx int) {
+		seg := segs[segIdx]
+		for sr := 0; sr < height; sr++ {
+			cellStart := len(cache.cells)
+			x := startX
+			emitCell(x, w, '│', borderStyle, int32(seg.rawStart), -1)
+			x++
+			for j := 0; j < numCols; j++ {
+				cellLeft := x + pad
+				cellLimit := min(cellLeft+colW[j], w)
+				if sr < len(wrapped[j]) {
+					wl := wrapped[j][sr]
+					leftPad := 0
+					if rem := colW[j] - wl.width; rem > 0 {
+						switch tbl.aligns[j] {
+						case mdAlignRight:
+							leftPad = rem
+						case mdAlignCenter:
+							leftPad = rem / 2
+						}
+					}
+					cx := cellLeft + leftPad
+					vcol := 0
+					for _, gl := range rowGlyphs[j][wl.start:wl.end] {
+						show, gw := ui.Glyph(gl.r, vcol, tab)
+						if cx >= cellLimit {
+							break
+						}
+						if cx+gw > cellLimit {
+							for k := cx; k < cellLimit; k++ {
+								emitCell(k, cellLimit, ' ', gl.st, gl.off, gl.link)
+							}
+							break
+						}
+						emitCell(cx, cellLimit, show[0], gl.st, gl.off, gl.link)
+						for k := 1; k < gw; k++ {
+							ch := rune(0)
+							if show[1] != 0 && k == 1 {
+								ch = show[1]
+							} else if show[0] == ' ' {
+								ch = ' '
+							}
+							emitCell(cx+k, cellLimit, ch, gl.st, gl.off, gl.link)
+						}
+						cx += gw
+						vcol += gw
+					}
+				}
+				x += colW[j] + 2*pad
+				emitCell(x, w, '│', borderStyle, int32(seg.end), -1)
+				x++
+			}
+			cache.rows = append(cache.rows, chatRow{
+				start:    cellStart,
+				end:      len(cache.cells),
+				line:     int32(lineIndex),
+				startOff: int32(seg.rawStart),
+				endOff:   int32(seg.end),
+			})
+		}
+	}
+
+	emitRule('┌', '┬', '┐', tbl.headerSeg)
+	emitDataRow(headerGlyphs, headerWrapped, headerHeight, tbl.headerSeg)
+	if len(bodyGlyphs) > 0 {
+		emitRule('├', '┼', '┤', tbl.headerSeg+1)
+		for ri := range bodyGlyphs {
+			if ri > 0 && hasWrappedBody {
+				emitRule('├', '┼', '┤', tbl.bodySegs[ri])
+			}
+			emitDataRow(bodyGlyphs[ri], bodyWrapped[ri], bodyHeights[ri], tbl.bodySegs[ri])
+		}
+	}
+	emitRule('└', '┴', '┘', tbl.endSeg)
+}
+
+func chatGlyphsDisplayWidth(glyphs []chatGlyph, tab int) int {
+	col := 0
+	for _, gl := range glyphs {
+		_, w := ui.Glyph(gl.r, col, tab)
+		col += w
+	}
+	return col
+}
+
+func wrapChatCellGlyphs(glyphs []chatGlyph, colW, tab int, wordWrap bool) []mdWrappedLine {
+	if colW < 1 {
+		colW = 1
+	}
+	if len(glyphs) == 0 {
+		return []mdWrappedLine{{start: 0, end: 0, width: 0}}
+	}
+	var out []mdWrappedLine
+	lineStart := 0
+	vcol := 0
+	rowHasContent := false
+	atTokenStart := true
+	var prevRune rune
+	hasPrev := false
+
+	trimLineEnd := func(start, end int) (int, int) {
+		for end > start && glyphs[end-1].r == ' ' {
+			end--
+		}
+		return end, chatGlyphsDisplayWidth(glyphs[start:end], tab)
+	}
+
+	for i := 0; i < len(glyphs); i++ {
+		r := glyphs[i].r
+		if wordWrap && r == ' ' && vcol >= colW {
+			end, lw := trimLineEnd(lineStart, i)
+			out = append(out, mdWrappedLine{start: lineStart, end: end, width: lw})
+			lineStart = i + 1
+			vcol = 0
+			rowHasContent = false
+			atTokenStart = true
+			prevRune = r
+			hasPrev = true
+			continue
+		}
+		if wordWrap && atTokenStart && rowHasContent && vcol > 0 && !isWrapSpace(r) {
+			if chatGlyphTokenExceedsTab(glyphs, i, colW-vcol, tab, prevRune, hasPrev) {
+				end, lw := trimLineEnd(lineStart, i)
+				out = append(out, mdWrappedLine{start: lineStart, end: end, width: lw})
+				lineStart = i
+				vcol = 0
+				rowHasContent = false
+			}
+		}
+		_, gw, wrapped := glyphWrapAt(r, vcol, 0, 0, tab, colW)
+		if wrapped {
+			end, lw := trimLineEnd(lineStart, i)
+			out = append(out, mdWrappedLine{start: lineStart, end: end, width: lw})
+			if wordWrap && r == ' ' {
+				lineStart = i + 1
+				vcol = 0
+				rowHasContent = false
+				atTokenStart = true
+				prevRune = r
+				hasPrev = true
+				continue
+			}
+			lineStart = i
+			vcol = 0
+			rowHasContent = false
+			_, gw = ui.Glyph(r, 0, tab)
+		}
+		vcol += gw
+		if !isWrapSpace(r) {
+			rowHasContent = true
+		}
+		var nextRune rune
+		hasNext := false
+		if i+1 < len(glyphs) {
+			nextRune = glyphs[i+1].r
+			hasNext = true
+		}
+		atTokenStart = shouldStartNewTokenAfter(prevRune, r, nextRune, hasPrev, hasNext)
+		prevRune = r
+		hasPrev = true
+	}
+	if lineStart < len(glyphs) || len(out) == 0 {
+		end, lw := trimLineEnd(lineStart, len(glyphs))
+		out = append(out, mdWrappedLine{start: lineStart, end: end, width: lw})
+	}
+	return out
+}
+
+func (c *Core) chatInlineStyle(base ui.Style, bold, italic, code bool, linkIdx int32) ui.Style {
+	st := base
+	if code {
+		st = c.theme.ChatCode
+	}
+	if linkIdx >= 0 {
+		st.Fg = c.theme.DiagnosticInfo.Fg
+		st.Attr |= ui.Underline
+	}
+	if bold {
+		st.Attr |= ui.Bold
+	}
+	if italic {
+		st.Attr |= ui.Italic
+	}
+	return st
+}
+
+func (c *Core) appendChatInline(out []chatGlyph, line string, from, to int, base ui.Style, refDefs map[string]string, cache *chatLayoutCache, linkIdx int32, bold, italic bool) []chatGlyph {
+	sub := line[from:to]
+	for i := 0; i < len(sub); {
+		// Backslash escapes for ASCII punctuation.
+		if sub[i] == '\\' && i+1 < len(sub) && isMarkdownEscapable(sub[i+1]) {
+			out = append(out, chatGlyph{
+				r:    rune(sub[i+1]),
+				st:   c.chatInlineStyle(base, bold, italic, false, linkIdx),
+				off:  int32(from + i + 1),
+				end:  int32(from + i + 2),
+				link: linkIdx,
+			})
+			i += 2
+			continue
+		}
+
+		// Inline code span (`...` or ``...``).
+		if sub[i] == '`' {
+			ticks := 0
+			for i+ticks < len(sub) && sub[i+ticks] == '`' {
+				ticks++
+			}
+			if closePos := findClosingBackticks(sub, i+ticks, ticks); closePos >= 0 {
+				innerStart := i + ticks
+				innerEnd := closePos
+				if innerEnd-innerStart >= 2 && sub[innerStart] == ' ' && sub[innerEnd-1] == ' ' && strings.TrimSpace(sub[innerStart:innerEnd]) != "" {
+					innerStart++
+					innerEnd--
+				}
+				st := c.chatInlineStyle(base, bold, italic, true, linkIdx)
+				for j := innerStart; j < innerEnd; {
+					r, size := utf8.DecodeRuneInString(sub[j:innerEnd])
+					out = append(out, chatGlyph{
+						r:    r,
+						st:   st,
+						off:  int32(from + j),
+						end:  int32(from + j + size),
+						link: linkIdx,
+					})
+					j += size
+				}
+				i = closePos + ticks
+				continue
+			}
+			st := c.chatInlineStyle(base, bold, italic, false, linkIdx)
+			for k := 0; k < ticks; k++ {
+				out = append(out, chatGlyph{
+					r:    '`',
+					st:   st,
+					off:  int32(from + i + k),
+					end:  int32(from + i + k + 1),
+					link: linkIdx,
+				})
+			}
+			i += ticks
+			continue
+		}
+
+		// Image ![alt](src) or ![alt][ref].
+		if sub[i] == '!' && i+1 < len(sub) && sub[i+1] == '[' {
+			if label, dest, nextPos, ok := parseMarkdownBracketLink(sub, i+1, refDefs); ok {
+				imgBase := base
+				if linkIdx < 0 {
+					imgBase = ui.Style{Fg: c.theme.StatusDim.Fg, Attr: ui.Italic}
+				}
+				labelStart := from + i + 2
+				labelEnd := labelStart + len(label)
+				if labelEnd > labelStart {
+					out = c.appendChatInline(out, line, labelStart, labelEnd, imgBase, refDefs, cache, linkIdx, bold, italic)
+				} else {
+					st := c.chatInlineStyle(imgBase, bold, italic, false, linkIdx)
+					for _, r := range dest {
+						out = append(out, chatGlyph{
+							r:    r,
+							st:   st,
+							off:  int32(from + i),
+							end:  int32(from + nextPos),
+							link: linkIdx,
+						})
+					}
+				}
+				i = nextPos
+				continue
+			}
+		}
+
+		// Markdown links [label](dest), [label][ref], [label][], [ref].
+		if linkIdx < 0 && sub[i] == '[' {
+			if label, dest, nextPos, ok := parseMarkdownBracketLink(sub, i, refDefs); ok {
+				newIdx := int32(len(cache.links))
+				cache.links = append(cache.links, dest)
+				labelStart := from + i + 1
+				labelEnd := labelStart + len(label)
+				if labelEnd > labelStart {
+					out = c.appendChatInline(out, line, labelStart, labelEnd, base, refDefs, cache, newIdx, bold, italic)
+				} else {
+					st := c.chatInlineStyle(base, bold, italic, false, newIdx)
+					for _, r := range dest {
+						out = append(out, chatGlyph{
+							r:    r,
+							st:   st,
+							off:  int32(from + i),
+							end:  int32(from + nextPos),
+							link: newIdx,
+						})
+					}
+				}
+				i = nextPos
+				continue
+			}
+		}
+
+		// Autolink <https://...>, <http://...>, <mailto:...>, <file://...>.
+		if linkIdx < 0 && sub[i] == '<' {
+			if dest, display, nextPos, ok := parseMarkdownAutolink(sub, i); ok {
+				newIdx := int32(len(cache.links))
+				cache.links = append(cache.links, dest)
+				st := c.chatInlineStyle(base, bold, italic, false, newIdx)
+				dispStart := i + 1
+				if strings.HasPrefix(strings.ToLower(sub[dispStart:]), "mailto:") {
+					dispStart += len("mailto:")
+				}
+				for j := 0; j < len(display); {
+					r, size := utf8.DecodeRuneInString(display[j:])
+					out = append(out, chatGlyph{
+						r:    r,
+						st:   st,
+						off:  int32(from + dispStart + j),
+						end:  int32(from + dispStart + j + size),
+						link: newIdx,
+					})
+					j += size
+				}
+				i = nextPos
+				continue
+			}
+		}
+
+		// Bare URL (https://..., http://..., file://...).
+		if linkIdx < 0 && hasBareURLPrefix(sub[i:]) && !prevIsIdent(sub, i) {
+			if dest, nextPos, ok := parseMarkdownBareURL(sub, i); ok {
+				newIdx := int32(len(cache.links))
+				cache.links = append(cache.links, dest)
+				st := c.chatInlineStyle(base, bold, italic, false, newIdx)
+				for j := i; j < nextPos; {
+					r, size := utf8.DecodeRuneInString(sub[j:nextPos])
+					out = append(out, chatGlyph{
+						r:    r,
+						st:   st,
+						off:  int32(from + j),
+						end:  int32(from + j + size),
+						link: newIdx,
+					})
+					j += size
+				}
+				i = nextPos
+				continue
+			}
+		}
+
+		// Bold (** or __).
+		if strings.HasPrefix(sub[i:], "**") {
+			if bold || hasClosingMarkdownDelim(sub, i+2, "**", false) {
+				bold = !bold
+				i += 2
+				continue
+			}
+		}
+		if strings.HasPrefix(sub[i:], "__") {
+			if bold && !nextIsIdent(sub, i+2) {
+				bold = false
+				i += 2
+				continue
+			}
+			if !bold && !prevIsIdent(sub, i) && hasClosingMarkdownDelim(sub, i+2, "__", true) {
+				bold = true
+				i += 2
+				continue
+			}
+		}
+
+		// Italic (* or _).
+		if sub[i] == '*' && !strings.HasPrefix(sub[i:], "**") {
+			if italic || hasClosingMarkdownDelim(sub, i+1, "*", false) {
+				italic = !italic
+				i++
+				continue
+			}
+		}
+		if sub[i] == '_' && !strings.HasPrefix(sub[i:], "__") {
+			if italic && !nextIsIdent(sub, i+1) {
+				italic = false
+				i++
+				continue
+			}
+			if !italic && !prevIsIdent(sub, i) && hasClosingMarkdownDelim(sub, i+1, "_", true) {
+				italic = true
+				i++
+				continue
+			}
+		}
+
+		r, size := utf8.DecodeRuneInString(sub[i:])
+		out = append(out, chatGlyph{
+			r:    r,
+			st:   c.chatInlineStyle(base, bold, italic, false, linkIdx),
+			off:  int32(from + i),
+			end:  int32(from + i + size),
+			link: linkIdx,
+		})
+		i += size
+	}
+	return out
+}
+
+func chatGlyphTokenExceedsTab(glyphs []chatGlyph, i, rem, tab int, prev rune, hasPrev bool) bool {
+	width := 0
+	for j := i; j < len(glyphs); j++ {
+		r := glyphs[j].r
+		if isWrapSpace(r) {
+			return false
+		}
+		_, rw := ui.Glyph(r, 0, tab)
+		width += rw
+		if width > rem {
+			return true
+		}
+		if j+1 >= len(glyphs) {
+			return false
+		}
+		next := glyphs[j+1].r
+		if shouldStartNewTokenAfter(prev, r, next, hasPrev, true) {
+			return false
+		}
+		prev = r
+		hasPrev = true
+	}
+	return false
+}
+
+func emitChatWrappedBlock(
+	cache *chatLayoutCache,
+	glyphs []chatGlyph,
+	lineIndex, segStart, segEnd int,
+	firstX, contX, w, tab int,
+	wordWrap, trimSpaceOnWrap bool,
+	leadPrefix, repeatPrefix []chatGlyph,
+	rowInLine int,
+) int {
+	limit := max(w-1, 1)
+	if w <= 1 {
+		limit = w
+	}
+
+	emitPref := func(pref []chatGlyph, x int) int {
+		for _, gl := range pref {
+			show, gw := ui.Glyph(gl.r, 0, tab)
+			if gw <= 0 || x+gw > w {
+				continue
+			}
+			cache.cells = append(cache.cells, chatCell{
+				x:    int32(x),
+				ch:   show[0],
+				st:   gl.st,
+				line: int32(lineIndex),
+				off:  gl.off,
+				link: gl.link,
+			})
+			for k := 1; k < gw; k++ {
+				ch := rune(0)
+				if show[1] != 0 && k == 1 {
+					ch = show[1]
+				} else if show[0] == ' ' {
+					ch = ' '
+				}
+				cache.cells = append(cache.cells, chatCell{
+					x:    int32(x + k),
+					ch:   ch,
+					st:   gl.st,
+					line: int32(lineIndex),
+					off:  gl.off,
+					link: gl.link,
+				})
+			}
+			x += gw
+		}
+		return x
+	}
+
+	if len(glyphs) == 0 {
+		cellStart := len(cache.cells)
+		emitPref(leadPrefix, firstX)
+		cache.rows = append(cache.rows, chatRow{
+			start:    cellStart,
+			end:      len(cache.cells),
+			line:     int32(lineIndex),
+			startOff: int32(segStart),
+			endOff:   int32(segEnd),
+		})
+		return rowInLine + 1
+	}
+
+	i := 0
+	subRow := 0
+	for i < len(glyphs) {
+		cellStart := len(cache.cells)
+		rowStartOff := glyphs[i].off
+		if subRow == 0 && len(leadPrefix) > 0 {
+			rowStartOff = leadPrefix[0].off
+		}
+		rowEndOff := glyphs[i].off
+
+		baseX := firstX
+		if subRow > 0 {
+			baseX = contX
+		}
+		cx := baseX
+		if subRow == 0 && len(leadPrefix) > 0 {
+			cx = emitPref(leadPrefix, baseX)
+		} else if subRow > 0 && len(repeatPrefix) > 0 {
+			cx = emitPref(repeatPrefix, baseX)
+		}
+		textStartX := cx
+		tw := max(limit-textStartX, 1)
+		col := 0
+		rowHasContent := subRow == 0 && len(leadPrefix) > 0 && leadPrefixHasWord(leadPrefix)
+		atTokenStart := true
+		var prevRune rune
+		hasPrev := false
+		if subRow == 0 && len(leadPrefix) > 0 {
+			prevRune = leadPrefix[len(leadPrefix)-1].r
+			hasPrev = true
+		}
+		nextIdx := len(glyphs)
+
+		for j := i; j < len(glyphs); j++ {
+			gl := glyphs[j]
+			r := gl.r
+			if wordWrap && atTokenStart && rowHasContent && col > 0 && !isWrapSpace(r) {
+				if chatGlyphTokenExceedsTab(glyphs, j, tw-col, tab, prevRune, hasPrev) {
+					nextIdx = j
+					break
+				}
+			}
+			show, rw := ui.Glyph(r, col, tab)
+			if r == '\t' && col+rw > tw {
+				rw = max(tw-col, 1)
+			}
+			if col > 0 && col+rw > tw {
+				if trimSpaceOnWrap && wordWrap && r == ' ' {
+					k := j + 1
+					for k < len(glyphs) && glyphs[k].r == ' ' {
+						k++
+					}
+					nextIdx = k
+					break
+				}
+				nextIdx = j
+				break
+			}
+			px := textStartX + col
+			if rw > 0 && px+rw <= w {
+				cache.cells = append(cache.cells, chatCell{
+					x:    int32(px),
+					ch:   show[0],
+					st:   gl.st,
+					line: int32(lineIndex),
+					off:  gl.off,
+					link: gl.link,
+				})
+				for pad := 1; pad < rw; pad++ {
+					ch := rune(0)
+					if show[1] != 0 && pad == 1 {
+						ch = show[1]
+					} else if show[0] == ' ' {
+						ch = ' '
+					}
+					cache.cells = append(cache.cells, chatCell{
+						x:    int32(px + pad),
+						ch:   ch,
+						st:   gl.st,
+						line: int32(lineIndex),
+						off:  gl.off,
+						link: gl.link,
+					})
+				}
+			}
+			col += rw
+			rowEndOff = gl.end
+			if !isWrapSpace(r) {
+				rowHasContent = true
+			}
+			var nextRune rune
+			hasNext := false
+			if j+1 < len(glyphs) {
+				nextRune = glyphs[j+1].r
+				hasNext = true
+			}
+			atTokenStart = shouldStartNewTokenAfter(prevRune, r, nextRune, hasPrev, hasNext)
+			prevRune = r
+			hasPrev = true
+		}
+
+		if nextIdx >= len(glyphs) {
+			rowEndOff = int32(segEnd)
+		}
+		cache.rows = append(cache.rows, chatRow{
+			start:    cellStart,
+			end:      len(cache.cells),
+			line:     int32(lineIndex),
+			startOff: rowStartOff,
+			endOff:   rowEndOff,
+		})
+		rowInLine++
+		subRow++
+		if nextIdx == i {
+			i++
+		} else {
+			i = nextIdx
+		}
+	}
+	return rowInLine
+}
+
+func leadPrefixHasWord(pref []chatGlyph) bool {
+	for _, gl := range pref {
+		if unicode.IsLetter(gl.r) || unicode.IsDigit(gl.r) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Core) chatCellSelected(line, off int) bool {
 	if !c.chat.selection.active {
 		return false
@@ -548,114 +1698,32 @@ func (c *Core) chatCellSelected(line, off int) bool {
 	return !chatPositionLess(pos, start) && chatPositionLess(pos, end)
 }
 
-func (c *Core) drawChatLineRow(g *ui.Grid, x, y, w int, lineIndex int, line string, start, end, row int) {
-	prefix, body, prefixLen := c.chatLineStyles(line)
-	if row > 0 && body == c.theme.ChatHeading {
-		body = c.theme.ChatAgent
-	}
-	limit := x + w
-	x += 1 + min(row, 1)*2
-	for start < min(end, prefixLen) {
-		style := prefix
-		if c.chatCellSelected(lineIndex, start) {
-			style.Bg = c.theme.Selection.Bg
-		}
-		_, size := utf8.DecodeRuneInString(line[start:prefixLen])
-		g.Text(x, y, limit, line[start:start+size], style)
-		x += ui.TextWidth(line[start : start+size])
-		start += size
-	}
-	if end > prefixLen {
-		start = max(start, prefixLen)
-		code, bold := false, false
-		for i := prefixLen; i < start; {
-			switch {
-			case line[i] == '`':
-				code = !code
-				i++
-			case strings.HasPrefix(line[i:start], "**"):
-				bold = !bold
-				i += 2
-			default:
-				_, size := utf8.DecodeRuneInString(line[i:start])
-				i += size
-			}
-		}
-		for start < end {
-			size := 1
-			switch {
-			case line[start] == '`':
-				code = !code
-			case strings.HasPrefix(line[start:end], "**"):
-				bold = !bold
-				size = 2
-			default:
-				style := body
-				if code {
-					style = c.theme.ChatCode
-				}
-				if bold {
-					style.Attr |= ui.Bold
-				}
-				if c.chatCellSelected(lineIndex, start) {
-					style.Bg = c.theme.Selection.Bg
-				}
-				_, size = utf8.DecodeRuneInString(line[start:end])
-				g.Text(x, y, limit, line[start:start+size], style)
-				x += ui.TextWidth(line[start : start+size])
-			}
-			start += size
-		}
-	}
-}
-
-func (c *Core) renderChatLines(g *ui.Grid, x, y, w, h int) {
+func (c *Core) renderChatLines(g *ui.Grid, cache *chatLayoutCache, x, y, w, h int) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	wordWrap := c.cfg.WordWrap()
-	skip, drawn := c.chat.top, 0
-	for lineIndex, line := range c.chat.lines {
-		_, _, prefixLen := c.chatLineStyles(line)
-		start, row := 0, 0
-		for {
-			end, next, more := nextChatWrapRow(line, start, prefixLen, chatRowWidth(w, row), wordWrap, wordWrap)
-			if skip > 0 {
-				skip--
-			} else {
-				c.drawChatLineRow(g, x, y+drawn, w, lineIndex, line, start, end, row)
-				drawn++
-				if drawn >= h {
-					return
-				}
+	for sy := 0; sy < h; sy++ {
+		rowIdx := c.chat.top + sy
+		if rowIdx >= len(cache.rows) {
+			break
+		}
+		row := cache.rows[rowIdx]
+		for _, cell := range cache.cells[row.start:row.end] {
+			st := cell.st
+			if c.chatCellSelected(int(cell.line), int(cell.off)) {
+				st.Bg = c.theme.Selection.Bg
 			}
-			if !more {
-				break
-			}
-			row++
-			start = next
+			g.Set(x+int(cell.x), y+sy, cell.ch, st)
 		}
 	}
 }
 
-func chatRowPosition(lineIndex int, line string, start, end, prefixLen, row, px, x int) chatPosition {
-	local := px - x - 1 - min(row, 1)*2
-	if local <= 0 {
-		return chatPosition{line: lineIndex, off: start}
+func (c *Core) chatResolvedTop(cache *chatLayoutCache, transcript int) int {
+	maxTop := max(len(cache.rows)-transcript, 0)
+	if c.chat.follow {
+		return maxTop
 	}
-	for i := start; i < end; {
-		if skip := chatInlineMarkerLen(line, i, prefixLen); skip > 0 {
-			i += skip
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(line[i:end])
-		local -= ui.RuneWidth(r)
-		if local < 0 {
-			return chatPosition{line: lineIndex, off: i}
-		}
-		i += size
-	}
-	return chatPosition{line: lineIndex, off: end}
+	return min(max(c.chat.top, 0), maxTop)
 }
 
 func (c *Core) chatPositionAt(px, py, x, y, w, h int) (chatPosition, bool) {
@@ -664,42 +1732,82 @@ func (c *Core) chatPositionAt(px, py, x, y, w, h int) (chatPosition, bool) {
 	if w <= 0 || py < y || py >= y+transcript {
 		return chatPosition{}, false
 	}
-	target := py - y
-	skip, drawn := c.chat.top, 0
-	for lineIndex, line := range c.chat.lines {
-		_, _, prefixLen := c.chatLineStyles(line)
-		start, row := 0, 0
-		for {
-			end, next, more := nextChatWrapRow(line, start, prefixLen, chatRowWidth(w, row), wordWrap, wordWrap)
-			if skip > 0 {
-				skip--
-			} else if drawn == target {
-				return chatRowPosition(lineIndex, line, start, end, prefixLen, row, px, x), true
-			} else {
-				drawn++
-			}
-			if !more {
-				break
-			}
-			row++
-			start = next
+	cache := c.ensureChatCache(w)
+	rowIdx := c.chatResolvedTop(cache, transcript) + (py - y)
+	if rowIdx < 0 || rowIdx >= len(cache.rows) {
+		return chatPosition{}, false
+	}
+	row := cache.rows[rowIdx]
+	cells := cache.cells[row.start:row.end]
+	localX := px - x
+	if len(cells) == 0 || localX <= int(cells[0].x) {
+		return chatPosition{line: int(row.line), off: int(row.startOff)}, true
+	}
+	for _, cell := range cells {
+		if int(cell.x) == localX {
+			return chatPosition{line: int(cell.line), off: int(cell.off)}, true
 		}
 	}
-	return chatPosition{}, false
+	return chatPosition{line: int(row.line), off: int(row.endOff)}, true
 }
 
-// chatTileMouse handles clicks, selection and the wheel inside the chat tile.
+func (c *Core) chatLinkAt(px, py, x, y, w, h int) (string, bool) {
+	wordWrap := c.cfg.WordWrap()
+	transcript := max(h-chatInputRowsMode(c.chat.input, w, wordWrap), 0)
+	if w <= 0 || py < y || py >= y+transcript {
+		return "", false
+	}
+	cache := c.ensureChatCache(w)
+	rowIdx := c.chatResolvedTop(cache, transcript) + (py - y)
+	if rowIdx < 0 || rowIdx >= len(cache.rows) {
+		return "", false
+	}
+	row := cache.rows[rowIdx]
+	localX := px - x
+	for _, cell := range cache.cells[row.start:row.end] {
+		if int(cell.x) == localX && cell.link >= 0 && int(cell.link) < len(cache.links) {
+			return cache.links[cell.link], true
+		}
+	}
+	return "", false
+}
+
+func (c *Core) activateChatLink(rawTarget string) {
+	target := strings.TrimSpace(rawTarget)
+	if target == "" {
+		return
+	}
+	if isExternalURL(target) {
+		c.openURL(target)
+		c.info("opening " + target)
+		return
+	}
+	if strings.HasPrefix(target, "#") {
+		return
+	}
+	if c.openMarkdownRepoLink(target, false) {
+		c.FocusEditor()
+	}
+}
+
+// chatTileMouse handles clicks, links, selection and the wheel inside the chat tile.
 func (c *Core) chatTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 	switch m.Action {
 	case Press:
 		c.FocusTerminal(panel.id)
 		c.chat.selection = chatSelection{}
+		c.chat.pressLinkTarget = ""
+		c.chat.pressDragged = false
+		if target, ok := c.chatLinkAt(m.X, m.Y, x, y, w, h); ok {
+			c.chat.pressLinkTarget = target
+		}
 		if pos, ok := c.chatPositionAt(m.X, m.Y, x, y, w, h); ok {
 			c.chat.selection.start = pos
 			c.chat.selection.end = pos
 			c.chat.selection.dragging = true
 		}
-	case Drag, Release:
+	case Drag:
+		c.chat.pressDragged = true
 		if !c.chat.selection.dragging {
 			return
 		}
@@ -707,8 +1815,22 @@ func (c *Core) chatTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 			c.chat.selection.end = pos
 			c.chat.selection.active = c.chat.selection.start != pos
 		}
-		if m.Action == Release {
+	case Release:
+		target := c.chat.pressLinkTarget
+		dragged := c.chat.pressDragged
+		c.chat.pressLinkTarget = ""
+		c.chat.pressDragged = false
+		if c.chat.selection.dragging {
+			if pos, ok := c.chatPositionAt(m.X, m.Y, x, y, w, h); ok {
+				c.chat.selection.end = pos
+				c.chat.selection.active = c.chat.selection.start != pos
+			}
 			c.chat.selection.dragging = false
+		}
+		if !dragged && !c.chat.selection.active && target != "" {
+			if cur, ok := c.chatLinkAt(m.X, m.Y, x, y, w, h); ok && cur == target {
+				c.activateChatLink(target)
+			}
 		}
 	case Context:
 		c.FocusTerminal(panel.id)
