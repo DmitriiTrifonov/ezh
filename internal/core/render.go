@@ -145,12 +145,11 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 			}
 			start := c.loadLine(s, line)
 			hints := c.lineHints(start, len(c.line))
-			hi := 0
 			semStart, semEnd, semKind := c.lineSemantic(line, len(c.line))
 			sem := 0
 			spans := c.doc.lang.Line(line, c.line)
 			sp := 0
-			sub, vcol := 0, 0
+			ws := c.newEditorWrapState(c.line, start, hints, tw)
 			paintWrapped := func(off int, show [2]rune, w int, base ui.Style, drawSub, drawCol int) {
 				abs := start + off
 				for si < len(c.sels) && c.sels[si].Hi() < abs {
@@ -197,33 +196,18 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 				}
 			}
 			for i := 0; i < len(c.line); {
+				ws.wrapBeforeOffset(i)
 				// The cursor sits before the hint attached to this offset.
 				if start+i == prim.Head {
-					nextW := 0
-					if hi < len(hints) && hints[hi].Offset == start+i {
-						nextW = firstHintPieceWidth(hints[hi])
-					} else {
-						r, _ := utf8.DecodeRune(c.line[i:])
-						if r == '\t' {
-							nextW = 1
-						} else {
-							_, nextW = ui.Glyph(r, vcol, tab)
-						}
-					}
-					cSub, cCol := sub, vcol
-					if cCol >= tw || (cCol > 0 && cCol+nextW > tw) {
-						cSub++
-						cCol = 0
-					}
+					cSub, cCol := ws.cursorPosAt(i)
 					if sy := y + (cSub - skipSub); cSub >= skipSub && sy < rows {
 						cur = c.cursorAtWidth(gw+cCol, y0+sy, gw, g.W, mode)
 					}
 				}
-				for hi < len(hints) && hints[hi].Offset == start+i {
-					sub, vcol = c.paintInlayHintWrapped(g, hints[hi], gw, tw, y0, y, rows, skipSub, sub, vcol)
-					hi++
+				for ws.hi < len(ws.hints) && ws.hints[ws.hi].Offset == start+i {
+					c.paintInlayHintWrapped(g, ws.hints[ws.hi], gw, y0, y, rows, skipSub, &ws)
+					ws.hi++
 				}
-				r, n := utf8.DecodeRune(c.line[i:])
 				for sp < len(spans) && spans[sp].End <= i {
 					sp++
 				}
@@ -237,45 +221,39 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 				if sem < len(semStart) && semStart[sem] <= i {
 					base = th.Syntax[semKind[sem]]
 				}
-				show, w, wrapped := glyphWrap(r, vcol, tab, tw)
-				if wrapped {
-					sub++
-					vcol = 0
-				}
-				paintWrapped(i, show, w, base, sub, vcol)
-				vcol += w
+				show, w, n, drawSub, drawCol := ws.stepGlyph(i)
+				paintWrapped(i, show, w, base, drawSub, drawCol)
 				i += n
-				if y+(sub-skipSub) >= rows {
+				if y+(ws.sub-skipSub) >= rows {
 					break
 				}
 			}
-			if y+(sub-skipSub) < rows {
+			if y+(ws.sub-skipSub) < rows {
 				if start+len(c.line) == prim.Head {
-					if vcol >= tw {
-						sub++
-						vcol = 0
+					if ws.vcol >= tw {
+						ws.newline()
 					}
-					if sy := y + (sub - skipSub); sub >= skipSub && sy < rows {
-						cur = c.cursorAtWidth(gw+vcol, y0+sy, gw, g.W, mode)
+					if sy := y + (ws.sub - skipSub); ws.sub >= skipSub && sy < rows {
+						cur = c.cursorAtWidth(gw+ws.vcol, y0+sy, gw, g.W, mode)
 					}
 				}
-				if vcol < tw {
-					paintWrapped(len(c.line), [2]rune{' ', 0}, 1, th.Text, sub, vcol)
+				if ws.vcol < tw {
+					paintWrapped(len(c.line), [2]rune{' ', 0}, 1, th.Text, ws.sub, ws.vcol)
 				}
-				for hi < len(hints) && hints[hi].Offset == start+len(c.line) {
-					sub, vcol = c.paintInlayHintWrapped(g, hints[hi], gw, tw, y0, y, rows, skipSub, sub, vcol)
-					hi++
+				for ws.hi < len(ws.hints) && ws.hints[ws.hi].Offset == start+len(c.line) {
+					c.paintInlayHintWrapped(g, ws.hints[ws.hi], gw, y0, y, rows, skipSub, &ws)
+					ws.hi++
 				}
 				if blame := c.gitBlameAt(line); blame != "" {
-					if sy := y + (sub - skipSub); sub >= skipSub && sy < rows {
-						bx := gw + vcol + 2
+					if sy := y + (ws.sub - skipSub); ws.sub >= skipSub && sy < rows {
+						bx := gw + ws.vcol + 2
 						if bx > gw && bx < g.W-1 {
 							g.Text(bx, y0+sy, g.W-1, blame, th.StatusDim)
 						}
 					}
 				}
 			}
-			drawn := (sub + 1) - skipSub
+			drawn := (ws.sub + 1) - skipSub
 			if drawn < 1 {
 				drawn = 1
 			}

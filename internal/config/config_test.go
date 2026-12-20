@@ -342,3 +342,40 @@ func TestSaveEditorMouseScroll(t *testing.T) {
 		t.Fatalf("mouse scroll mode was not replaced:\n%s", data)
 	}
 }
+
+func TestWrapModeAndBreakIndentConfig(t *testing.T) {
+	def := Default().Editor
+	if !def.WordWrap() || !def.SoftBreakIndent() {
+		t.Fatalf("default wrap mode/break_indent = (%v, %v), want (true, true)", def.WordWrap(), def.SoftBreakIndent())
+	}
+
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[editor]\nwrap = true\nwrap_mode = \"char\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Editor.WordWrap() || cfg.Editor.SoftBreakIndent() {
+		t.Fatalf("char wrap_mode: wordWrap=%v breakIndent=%v, want (false, false)", cfg.Editor.WordWrap(), cfg.Editor.SoftBreakIndent())
+	}
+
+	if err := os.WriteFile(path, []byte("[editor]\nwrap_mode = \"word\"\nbreak_indent = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Editor.WordWrap() || cfg.Editor.SoftBreakIndent() {
+		t.Fatalf("explicit break_indent=false: wordWrap=%v breakIndent=%v, want (true, false)", cfg.Editor.WordWrap(), cfg.Editor.SoftBreakIndent())
+	}
+
+	if err := os.WriteFile(path, []byte("[editor]\nwrap_mode = \"bogus\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("expected error for invalid editor.wrap_mode")
+	}
+}

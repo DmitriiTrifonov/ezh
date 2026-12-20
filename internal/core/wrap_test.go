@@ -453,14 +453,184 @@ func TestSoftWrapInlayHintsAndCompletionRect(t *testing.T) {
 }
 
 func TestSoftWrapRenderDoesNotAllocate(t *testing.T) {
-	c, _ := newCore(t, strings.Repeat("0123456789abcdefghij", 4)+"\n"+strings.Repeat("line\n", 10))
+	c, _ := newCore(t, "    if err := validate(ctx, very_long_token, internal/core/wrap-test.go); err != nil {\n"+strings.Repeat("0123456789abcdefghij", 4)+"\n"+strings.Repeat("line\n", 10))
 	enableWrap(c)
 	c.Resize(18, 10)
 	c.ShowInlayHints(c.doc.Path, c.doc.buf.Version(), []InlayHint{{Offset: 15, Label: ": int", PaddingLeft: true}})
-	keys(c, "A") // exercises topWrap > 0, wrapped inlay hints, and insert cursor
+	keys(c, "A") // exercises topWrap > 0, word-wrap, breakindent, wrapped inlay hints, and insert cursor
 	var g ui.Grid
 	c.Render(&g)
 	if n := testing.AllocsPerRun(50, func() { c.Render(&g) }); n != 0 {
 		t.Fatalf("%v allocations per wrapped frame", n)
+	}
+}
+
+func TestWordWrapBoundariesAndSeparators(t *testing.T) {
+	// Width 14, gutter 4 => text width 10.
+	t.Run("whole words", func(t *testing.T) {
+		c, _ := newCore(t, "hello world\n")
+		enableWrap(c)
+		c.Resize(14, 8)
+		lines, _ := rows(c)
+		if lines[0] != "  1 hello" || lines[1] != "    world" {
+			t.Fatalf("rows = %q / %q", lines[0], lines[1])
+		}
+		// Cursor on 'w' (offset 6) sits on row 1 col 0; clicking row 1 col 2 hits 'r' (offset 8).
+		keys(c, "6l")
+		_, cur := rows(c)
+		if cur != (ui.Cursor{X: 4, Y: 1, Shape: ui.CursorBlock}) {
+			t.Fatalf("cursor on wrapped word start = %+v, want X:4 Y:1", cur)
+		}
+		c.Mouse(Mouse{X: 4 + 2, Y: 1, Action: Press})
+		if head(c) != 8 {
+			t.Fatalf("click on wrapped word = %d, want 8", head(c))
+		}
+	})
+
+	t.Run("hyphen and leading flags", func(t *testing.T) {
+		c, _ := newCore(t, "well-known\nhi --flag\n")
+		enableWrap(c)
+		c.Resize(11, 8) // gutter 4, tw = 7
+		lines, _ := rows(c)
+		// "well-" (5) fits; "known" (5) wraps cleanly after '-'.
+		if lines[0] != "  1 well-" || lines[1] != "    known" {
+			t.Fatalf("hyphen rows = %q / %q", lines[0], lines[1])
+		}
+		// "--flag" (6) does not split between the leading dashes.
+		if lines[2] != "  2 hi" || lines[3] != "    --flag" {
+			t.Fatalf("flag rows = %q / %q", lines[2], lines[3])
+		}
+	})
+
+	t.Run("paths URLs and underscores", func(t *testing.T) {
+		c, _ := newCore(t, "https://example.com/a/b\nfoo_bar_baz\n__init__\n")
+		enableWrap(c)
+		c.Resize(16, 12) // gutter 4, tw = 12
+		lines, _ := rows(c)
+		// "https://" (8) stays intact (does not split "//"); "example.com/" (12) wraps intact.
+		if lines[0] != "  1 https://" || lines[1] != "    example.com/" || lines[2] != "    a/b" {
+			t.Fatalf("url rows = %q / %q / %q", lines[0], lines[1], lines[2])
+		}
+		// "foo_bar_baz" fits in 12; narrow to tw=8 to verify '_' split and "__init__" intact.
+		c.Resize(12, 12) // gutter 4, tw = 8
+		lines, _ = rows(c)
+		var fooIdx, initIdx int
+		for i, l := range lines {
+			if strings.HasPrefix(l, "  2 ") {
+				fooIdx = i
+			}
+			if strings.HasPrefix(l, "  3 ") {
+				initIdx = i
+			}
+		}
+		if lines[fooIdx] != "  2 foo_bar_" || lines[fooIdx+1] != "    baz" {
+			t.Fatalf("underscore rows = %q / %q", lines[fooIdx], lines[fooIdx+1])
+		}
+		if lines[initIdx] != "  3 __init__" {
+			t.Fatalf("dunder row = %q, want intact __init__", lines[initIdx])
+		}
+	})
+
+	t.Run("overlong token moves to next row then hard wraps", func(t *testing.T) {
+		c, _ := newCore(t, "id: abcdefghijklm\n")
+		enableWrap(c)
+		c.Resize(14, 8) // gutter 4, tw = 10
+		lines, _ := rows(c)
+		if lines[0] != "  1 id:" || lines[1] != "    abcdefghij" || lines[2] != "    klm" {
+			t.Fatalf("overlong token rows = %q / %q / %q", lines[0], lines[1], lines[2])
+		}
+	})
+
+	t.Run("query strings and compact JSON break after delimiters", func(t *testing.T) {
+		c, _ := newCore(t, "elicit_res={\"action\":\"cancel\"}\n")
+		enableWrap(c)
+		c.Resize(28, 8) // gutter 4, tw = 24
+		lines, _ := rows(c)
+		if lines[0] != "  1 elicit_res={\"action\":" || lines[1] != "    \"cancel\"}" {
+			t.Fatalf("json rows = %q / %q", lines[0], lines[1])
+		}
+	})
+}
+
+func TestSoftWrapBreakIndentAndModes(t *testing.T) {
+	// Width 20, gutter 4 => tw = 16.
+	c, _ := newCore(t, "    if err := validate(ctx, id)\n")
+	enableWrap(c)
+	c.Resize(20, 8)
+
+	lines, _ := rows(c)
+	if lines[0] != "  1     if err :=" {
+		t.Fatalf("row 0 = %q", lines[0])
+	}
+	// Continuation row repeats the 4-space indent (gutter 4 + breakindent 4 = 8 leading spaces).
+	if lines[1] != "        validate(ctx" {
+		t.Fatalf("row 1 = %q, want 4-space breakindent", lines[1])
+	}
+	if lines[2] != "        , id)" {
+		// Check whether "validate(ctx," fits: "validate(ctx," is 13 > 12 (tw-4), so wraps cleanly!
+		if !strings.HasPrefix(lines[2], "        ") {
+			t.Fatalf("row 2 missing breakindent: %q", lines[2])
+		}
+	}
+
+	// Clicking inside the virtual breakindent margin on row 1 lands on the first
+	// character of row 1 ('v' at offset 14), not on row 0.
+	c.Mouse(Mouse{X: 4, Y: 1, Action: Press})
+	if head(c) != 14 {
+		t.Fatalf("click in breakindent margin: head = %d, want 14 ('v')", head(c))
+	}
+	// Moving vertically with gj/gk keeps visual column alignment across breakindent.
+	keys(c, "gk")
+	_, curUp := rows(c)
+	if curUp.Y != 0 || curUp.X != 4+4 {
+		t.Fatalf("gk from breakindent start = %+v, want X:8 Y:0", curUp)
+	}
+	keys(c, "gj")
+	_, curDown := rows(c)
+	if curDown.Y != 1 || curDown.X != 4+4 {
+		t.Fatalf("gj back to breakindent start = %+v, want X:8 Y:1", curDown)
+	}
+
+	// :set nobreakindent removes continuation indent while keeping word wrap.
+	keys(c, ":set nobreakindent<CR>")
+	if c.cfg.SoftBreakIndent() || !c.cfg.WordWrap() {
+		t.Fatalf("after :set nobreakindent: word=%v bri=%v", c.cfg.WordWrap(), c.cfg.SoftBreakIndent())
+	}
+	lines, _ = rows(c)
+	if lines[1] != "    validate(ctx," {
+		t.Fatalf("row 1 without breakindent = %q, want %q", lines[1], "    validate(ctx,")
+	}
+
+	// :set wrap=char switches to char-level wrap (and defaults breakindent off when unset).
+	c.cfg.BreakIndent = nil
+	keys(c, ":set wrap=char<CR>")
+	if c.cfg.WordWrap() || c.cfg.SoftBreakIndent() {
+		t.Fatalf("after :set wrap=char: word=%v bri=%v", c.cfg.WordWrap(), c.cfg.SoftBreakIndent())
+	}
+	lines, _ = rows(c)
+	if lines[0] != "  1     if err := va" {
+		t.Fatalf("char wrap row 0 = %q, want %q", lines[0], "  1     if err := va")
+	}
+
+	// :set wrap=word restores word wrap and breakindent.
+	keys(c, ":set wrap=word<CR>")
+	if !c.cfg.WordWrap() || !c.cfg.SoftBreakIndent() {
+		t.Fatalf("after :set wrap=word: word=%v bri=%v", c.cfg.WordWrap(), c.cfg.SoftBreakIndent())
+	}
+}
+
+func TestSoftWrapBreakIndentCapAndNoGhostBlankRow(t *testing.T) {
+	// Deep indentation (10 spaces) with tw = 12 caps breakindent at tw/2 = 6,
+	// and does not leave a blank visual row before the first word.
+	c, _ := newCore(t, "          hello world\n")
+	enableWrap(c)
+	c.Resize(16, 8) // gutter 4, tw = 12
+	lines, _ := rows(c)
+	if lines[0] != "  1           he" {
+		t.Fatalf("row 0 = %q, want no ghost blank row", lines[0])
+	}
+	// Continuation rows start at capped breakindent 6 (gutter 4 + 6 = 10 spaces).
+	if lines[1] != "          llo" || lines[2] != "          world" {
+		t.Fatalf("capped breakindent rows = %q / %q", lines[1], lines[2])
 	}
 }

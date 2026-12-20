@@ -454,16 +454,15 @@ func (c *Core) paintInlayHint(g *ui.Grid, h InlayHint, gw, col, y int) int {
 }
 
 // paintInlayHintWrapped draws one inlay hint in soft-wrapped mode, updating
-// (sub, vcol) and clipping to the visible viewport. It never allocates.
-func (c *Core) paintInlayHintWrapped(g *ui.Grid, h InlayHint, gw, tw, y0, y, rows, skipSub, sub, vcol int) (int, int) {
+// wrap state w and clipping to the visible viewport. It never allocates.
+func (c *Core) paintInlayHintWrapped(g *ui.Grid, h InlayHint, gw, y0, y, rows, skipSub int, w *editorWrapState) {
 	st := c.theme.Gutter
-	paintCell := func(ch rune, rw int) {
-		if hintRuneWrap(rw, vcol, tw) {
-			sub++
-			vcol = 0
+	paintCell := func(ch rune, rw int, isSpace bool) {
+		if hintRuneWrapAt(rw, w.vcol, w.rowStart, w.tw) {
+			w.newline()
 		}
-		if sy := y + (sub - skipSub); sub >= skipSub && sy < rows {
-			if x := gw + vcol; x >= 0 && x < g.W {
+		if sy := y + (w.sub - skipSub); w.sub >= skipSub && sy < rows {
+			if x := gw + w.vcol; x >= 0 && x < g.W {
 				if x+rw > g.W {
 					g.Set(x, y0+sy, ' ', st)
 				} else {
@@ -474,18 +473,20 @@ func (c *Core) paintInlayHintWrapped(g *ui.Grid, h InlayHint, gw, tw, y0, y, row
 				}
 			}
 		}
-		vcol += rw
+		w.vcol += rw
+		if !isSpace {
+			w.rowHasContent = true
+		}
 	}
 	if h.PaddingLeft {
-		paintCell(' ', 1)
+		paintCell(' ', 1, true)
 	}
 	for _, r := range h.Label {
-		paintCell(r, ui.RuneWidth(r))
+		paintCell(r, ui.RuneWidth(r), isWrapSpace(r))
 	}
 	if h.PaddingRight {
-		paintCell(' ', 1)
+		paintCell(' ', 1, true)
 	}
-	return sub, vcol
 }
 
 // requestSemanticTokens asks for the whole file's semantic tokens. It stays

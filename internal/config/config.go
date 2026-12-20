@@ -181,6 +181,8 @@ type Editor struct {
 	Mouse       bool   `toml:"mouse"`        // capture the mouse
 	LineNumbers bool   `toml:"line_numbers"` // show the gutter
 	Wrap        *bool  `toml:"wrap"`         // nil = unset (prompts on overflow), true/false = explicit
+	WrapMode    string `toml:"wrap_mode"`    // "word" (default) or "char"
+	BreakIndent *bool  `toml:"break_indent"` // nil = default (true for word wrap, false for char wrap)
 	MouseScroll string `toml:"mouse_scroll"` // "cursor" or "free"; empty prompts on first wheel event
 	ScrollOff   int    `toml:"scroll_off"`   // lines kept visible around the cursor
 	InlayHints  bool   `toml:"inlay_hints"`  // render language-server inlay hints
@@ -197,6 +199,20 @@ func (e Editor) SoftWrap() bool { return e.Wrap != nil && *e.Wrap }
 
 // WrapConfigured reports whether [editor] wrap has been explicitly chosen.
 func (e Editor) WrapConfigured() bool { return e.Wrap != nil }
+
+// WordWrap reports whether soft wrapping breaks at word/separator boundaries.
+// Unset WrapMode defaults to "word".
+func (e Editor) WordWrap() bool { return e.WrapMode != "char" }
+
+// SoftBreakIndent reports whether wrapped continuation rows repeat the logical
+// line's leading indentation. Unset BreakIndent defaults to true in word-wrap
+// mode and false in char-wrap mode.
+func (e Editor) SoftBreakIndent() bool {
+	if e.BreakIndent != nil {
+		return *e.BreakIndent
+	}
+	return e.WordWrap()
+}
 
 // Tiles configures the default dock side ("left", "right", "top", "bottom")
 // for each tool window kind. Unset fields fall back to IDEA-style defaults.
@@ -433,6 +449,8 @@ func (c Config) validate(path string) error {
 		return fmt.Errorf("%s: editor.tab_width = %d, want 1..16", path, e.TabWidth)
 	case e.ScrollOff < 0:
 		return fmt.Errorf("%s: editor.scroll_off = %d, want >= 0", path, e.ScrollOff)
+	case e.WrapMode != "" && e.WrapMode != "word" && e.WrapMode != "char":
+		return fmt.Errorf("%s: editor.wrap_mode = %q, want \"word\" or \"char\"", path, e.WrapMode)
 	case e.MouseScroll != "" && e.MouseScroll != "cursor" && e.MouseScroll != "free":
 		return fmt.Errorf("%s: editor.mouse_scroll = %q, want \"cursor\" or \"free\"", path, e.MouseScroll)
 	}

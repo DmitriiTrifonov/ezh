@@ -1014,10 +1014,34 @@ func (c *Core) exec(line string) {
 			c.left = 0
 			c.topWrap = 0
 			c.follow()
+		case "wrap=word":
+			c.cfg.Wrap = config.BoolPtr(true)
+			c.cfg.WrapMode = "word"
+			c.wrapPrompt.active = false
+			c.wrapPrompt.dismissed = true
+			c.left = 0
+			c.topWrap = 0
+			c.follow()
+		case "wrap=char":
+			c.cfg.Wrap = config.BoolPtr(true)
+			c.cfg.WrapMode = "char"
+			c.wrapPrompt.active = false
+			c.wrapPrompt.dismissed = true
+			c.left = 0
+			c.topWrap = 0
+			c.follow()
 		case "nowrap":
 			c.cfg.Wrap = config.BoolPtr(false)
 			c.wrapPrompt.active = false
 			c.wrapPrompt.dismissed = true
+			c.topWrap = 0
+			c.follow()
+		case "breakindent", "bri":
+			c.cfg.BreakIndent = config.BoolPtr(true)
+			c.topWrap = 0
+			c.follow()
+		case "nobreakindent", "nobri":
+			c.cfg.BreakIndent = config.BoolPtr(false)
 			c.topWrap = 0
 			c.follow()
 		case "inlayhints", "inlay":
@@ -1042,7 +1066,7 @@ func (c *Core) exec(line string) {
 		case "scroll=cursor", "mousescroll=cursor":
 			c.setMouseScroll("cursor")
 		default:
-			c.fail("usage: :set number|nonumber|wrap|nowrap|inlayhints|noinlayhints|toolstrip|notoolstrip|mouse=on|mouse=off|scroll=free|scroll=cursor")
+			c.fail("usage: :set number|nonumber|wrap|wrap=word|wrap=char|nowrap|breakindent|nobreakindent|inlayhints|noinlayhints|toolstrip|notoolstrip|mouse=on|mouse=off|scroll=free|scroll=cursor")
 		}
 	case "buffer", "b":
 		t, err := c.buffer(arg)

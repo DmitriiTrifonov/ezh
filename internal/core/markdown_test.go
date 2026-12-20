@@ -236,6 +236,56 @@ func TestMarkdownPreviewRejectsOtherFiles(t *testing.T) {
 	}
 }
 
+func TestMarkdownPreviewWordWrapBoundaries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "WORDS.md")
+	content := strings.Join([]string{
+		"Привет мир-труд internal/core/wrap.go",
+		"A **very bold** phrase",
+		"```go",
+		"    if err := check(a, b, c)",
+		"```",
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default().Editor
+	cfg.ToolStrip = false
+	c, err := New(cfg, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Width 18 => limit 17, x=1 => tw=16.
+	c.Resize(18, 12)
+	keys(c, "<Space>m")
+
+	g := renderCoreGrid(c)
+	rows := strings.Split(gridText(g), "\n")
+	// Line 0 wraps by words and '/' without leading spaces on continuation rows.
+	if got := strings.TrimRight(rows[0], " "); got != " Привет мир-труд" {
+		t.Fatalf("row 0 = %q", got)
+	}
+	if got := strings.TrimRight(rows[1], " "); got != " internal/core/" {
+		t.Fatalf("row 1 = %q", got)
+	}
+	if got := strings.TrimRight(rows[2], " "); got != " wrap.go" {
+		t.Fatalf("row 2 = %q", got)
+	}
+	// Line 1: "A very bold" (11 visible chars; ** markers must not inflate width) fits on one row.
+	if got := strings.TrimRight(rows[3], " "); got != " A very bold" {
+		t.Fatalf("row 3 = %q, want %q", got, " A very bold")
+	}
+	if got := strings.TrimRight(rows[4], " "); got != " phrase" {
+		t.Fatalf("row 4 = %q, want %q", got, " phrase")
+	}
+	// Code fence preserves indentation and applies breakindent on wrapped continuation rows.
+	if got := strings.TrimRight(rows[6], " "); got != "     if err :=" {
+		t.Fatalf("code row 0 = %q", got)
+	}
+	if got := strings.TrimRight(rows[7], " "); got != "     check(a, b," {
+		t.Fatalf("code row 1 = %q", got)
+	}
+}
+
 func renderCoreGrid(c *Core) *ui.Grid {
 	g := &ui.Grid{}
 	c.Render(g)

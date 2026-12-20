@@ -190,6 +190,60 @@ func markdownHorizontalRule(s string) bool {
 	return true
 }
 
+func markdownInlineMarkerLen(s string, i int) int {
+	switch {
+	case s[i] == '`':
+		return 1
+	case strings.HasPrefix(s[i:], "**") || strings.HasPrefix(s[i:], "__"):
+		return 2
+	case s[i] == '*' || s[i] == '_':
+		return 1
+	}
+	return 0
+}
+
+func markdownTokenExceeds(text string, i, rem, tab int, inline bool, prev rune, hasPrev bool) bool {
+	width := 0
+	for j := i; j < len(text); {
+		if inline {
+			if skip := markdownInlineMarkerLen(text, j); skip > 0 {
+				j += skip
+				continue
+			}
+		}
+		r, n := utf8.DecodeRuneInString(text[j:])
+		if isWrapSpace(r) {
+			return false
+		}
+		_, rw := ui.Glyph(r, 0, tab)
+		width += rw
+		if width > rem {
+			return true
+		}
+		nextPos := j + n
+		if inline {
+			for nextPos < len(text) {
+				if skip := markdownInlineMarkerLen(text, nextPos); skip > 0 {
+					nextPos += skip
+					continue
+				}
+				break
+			}
+		}
+		if nextPos >= len(text) {
+			return false
+		}
+		next, _ := utf8.DecodeRuneInString(text[nextPos:])
+		if shouldStartNewTokenAfter(prev, r, next, hasPrev, true) {
+			return false
+		}
+		prev = r
+		hasPrev = true
+		j = nextPos
+	}
+	return false
+}
+
 func (c *Core) drawMarkdownLine(g *ui.Grid, spec markdownLineSpec, y0, rows, baseY, skip int) int {
 	if spec.blank {
 		return 1
@@ -212,8 +266,29 @@ func (c *Core) drawMarkdownLine(g *ui.Grid, spec markdownLineSpec, y0, rows, bas
 		}
 	}
 	tab := max(c.cfg.TabWidth, 1)
+	wordWrap := c.cfg.WordWrap()
+	contIndent := 0
+	if !spec.inline && c.cfg.SoftBreakIndent() {
+		contIndent = lineBreakIndentString(spec.text, tab, spec.tw)
+	}
 	code, bold, italic := false, false, false
-	sub, vcol := 0, 0
+	sub, vcol, rowStart := 0, 0, 0
+	rowHasContent := false
+	atTokenStart := true
+	var prevRune rune
+	hasPrev := false
+	newRow := func() {
+		sub++
+		vcol = contIndent
+		rowStart = contIndent
+		rowHasContent = false
+		if g != nil && spec.prefix != "" && spec.repeatP {
+			sy := baseY + sub - skip
+			if sy >= 0 && sy < rows {
+				g.Text(max(spec.x-2, 0), y0+sy, g.W, spec.prefix, spec.prefixS)
+			}
+		}
+	}
 	for i := 0; i < len(spec.text); {
 		if spec.inline {
 			switch {
@@ -232,15 +307,27 @@ func (c *Core) drawMarkdownLine(g *ui.Grid, spec markdownLineSpec, y0, rows, bas
 			}
 		}
 		r, size := utf8.DecodeRuneInString(spec.text[i:])
-		show, w, wrapped := glyphWrap(r, vcol, tab, spec.tw)
+		if spec.inline && wordWrap && r == ' ' && vcol >= spec.tw {
+			atTokenStart = true
+			prevRune = r
+			hasPrev = true
+			i += size
+			continue
+		}
+		if wordWrap && atTokenStart && rowHasContent && vcol > rowStart && !isWrapSpace(r) {
+			if markdownTokenExceeds(spec.text, i, spec.tw-vcol, tab, spec.inline, prevRune, hasPrev) {
+				newRow()
+			}
+		}
+		show, w, wrapped := glyphWrapAt(r, vcol, rowStart, contIndent, tab, spec.tw)
 		if wrapped {
-			sub++
-			vcol = 0
-			if g != nil && spec.prefix != "" && spec.repeatP {
-				sy := baseY + sub - skip
-				if sy >= 0 && sy < rows {
-					g.Text(max(spec.x-2, 0), y0+sy, g.W, spec.prefix, spec.prefixS)
-				}
+			newRow()
+			if spec.inline && wordWrap && r == ' ' {
+				atTokenStart = true
+				prevRune = r
+				hasPrev = true
+				i += size
+				continue
 			}
 		}
 		if g != nil {
@@ -262,6 +349,28 @@ func (c *Core) drawMarkdownLine(g *ui.Grid, spec markdownLineSpec, y0, rows, bas
 			}
 		}
 		vcol += w
+		if !isWrapSpace(r) {
+			rowHasContent = true
+		}
+		nextPos := i + size
+		if spec.inline {
+			for nextPos < len(spec.text) {
+				if skipLen := markdownInlineMarkerLen(spec.text, nextPos); skipLen > 0 {
+					nextPos += skipLen
+					continue
+				}
+				break
+			}
+		}
+		var nextRune rune
+		hasNext := false
+		if nextPos < len(spec.text) {
+			nextRune, _ = utf8.DecodeRuneInString(spec.text[nextPos:])
+			hasNext = true
+		}
+		atTokenStart = shouldStartNewTokenAfter(prevRune, r, nextRune, hasPrev, hasNext)
+		prevRune = r
+		hasPrev = true
 		i += size
 	}
 	return sub + 1

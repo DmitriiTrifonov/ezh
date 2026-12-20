@@ -133,8 +133,11 @@ func TestChatFormatsMarkdownAndNewlines(t *testing.T) {
 	if got := row(0); got != "agent: # Commands" {
 		t.Fatalf("heading row = %q", got)
 	}
-	if got := row(1) + row(2); got != "- /help — show help" {
-		t.Fatalf("command rows = %q", got)
+	if got := row(1); got != "- /help — show" {
+		t.Fatalf("command row 1 = %q, want %q", got, "- /help — show")
+	}
+	if got := row(2); got != "help" {
+		t.Fatalf("command row 2 = %q, want %q", got, "help")
 	}
 	if got := g.At(x+8, y).Style; got != c.theme.ChatHeading {
 		t.Fatalf("heading style = %+v", got)
@@ -204,7 +207,7 @@ func TestChatInputWrapsAndShowsEveryLine(t *testing.T) {
 		}
 		input.WriteByte('\n')
 	}
-	for _, want := range []string{"a very long", "ng and end must", "stay visible", "вторая строка"} {
+	for _, want := range []string{"a very long", "prompt whose", "beginning and", "end must stay", "visible", "вторая строка"} {
 		if !strings.Contains(input.String(), want) {
 			t.Errorf("input rows do not contain %q:\n%s", want, input.String())
 		}
@@ -376,5 +379,43 @@ func TestChatExitRemovesCollapsedChip(t *testing.T) {
 	c.CloseChat("acp-1", "agent exited")
 	if len(c.collapsed) != 0 {
 		t.Fatalf("collapsed after chat exit = %#v", c.collapsed)
+	}
+}
+
+func TestChatWordWrapSelectionAndInputCursor(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", []string{"agent: hello world-wide internal/core/wrap.go"}, false, "ready")
+	var g ui.Grid
+	c.Render(&g)
+	index := c.terminalIndex("acp-1")
+	x, y, w, h := c.terminalRect(index)
+
+	// Select across wrapped transcript rows: original text including spaces is copied intact.
+	c.Mouse(Mouse{X: x + 1, Y: y, Action: Press})
+	c.Mouse(Mouse{X: x + w - 1, Y: y + 1, Action: Drag})
+	c.Mouse(Mouse{X: x + w - 1, Y: y + 1, Action: Release})
+	gotSel := c.selectedChatText()
+	if !strings.HasPrefix(gotSel, "agent: hello ") || !strings.Contains(gotSel, "world-wide") {
+		t.Fatalf("word-wrapped chat selection = %q", gotSel)
+	}
+
+	// Typing a multi-word input that wraps places the bar cursor at the end of the last word-wrapped row.
+	c.chat.input = ""
+	keys(c, "one two three four five")
+	cur := c.Render(&g)
+	inputRows := chatInputRows(c.chat.input, w)
+	lastRowStart := 0
+	visible := max(w-4, 1)
+	for {
+		_, next, more := nextTextWrapRow(c.chat.input, lastRowStart, visible, true, false)
+		if !more {
+			break
+		}
+		lastRowStart = next
+	}
+	wantX := x + min(3+ui.TextWidth(c.chat.input[lastRowStart:]), max(w-1, 0))
+	wantY := y + h - 2
+	if cur.X != wantX || cur.Y != wantY || inputRows < 2 {
+		t.Fatalf("word-wrapped input cursor = %+v (rows=%d), want (%d, %d)", cur, inputRows, wantX, wantY)
 	}
 }

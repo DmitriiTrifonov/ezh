@@ -290,30 +290,29 @@ func (c *Core) chatStatusLine() string {
 	return "ready"
 }
 
-// chatInputRows is the number of rows needed to show the whole input.
+// chatInputRows is the number of rows needed to show the whole input in word-wrap mode.
 func chatInputRows(s string, w int) int {
-	rows, col := 1, 0
+	return chatInputRowsMode(s, w, true)
+}
+
+func chatInputRowsMode(s string, w int, wordWrap bool) int {
 	visible := max(w-4, 1)
-	for _, r := range s {
-		if r == '\n' {
-			rows++
-			col = 0
-			continue
+	rows, start := 0, 0
+	for {
+		_, next, more := nextTextWrapRow(s, start, visible, wordWrap, false)
+		rows++
+		if !more {
+			return rows
 		}
-		rw := ui.RuneWidth(r)
-		if col > 0 && col+rw > visible {
-			rows++
-			col = 0
-		}
-		col += rw
+		start = next
 	}
-	return rows
 }
 
 // renderChatTile draws the conversation, wrapped input and cursor inside the
 // chat tile's content rect. It runs on the render path, so it must not allocate.
 func (c *Core) renderChatTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Cursor {
-	inputRows := chatInputRows(c.chat.input, w)
+	wordWrap := c.cfg.WordWrap()
+	inputRows := chatInputRowsMode(c.chat.input, w, wordWrap)
 	transcript := max(h-inputRows, 0)
 	maxTop := max(c.chatDisplayRows(w)-transcript, 0)
 	if c.chat.follow {
@@ -327,6 +326,7 @@ func (c *Core) renderChatTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Curso
 	promptStyle := c.theme.ChatUser
 	promptStyle.Bg = c.theme.ChatInput.Bg
 	g.Text(x+1, iy, x+w, "›", promptStyle)
+	lastWidth := 0
 	if c.chat.input == "" {
 		hintStyle := c.theme.ChatInput
 		hintStyle.Fg = ui.Palette(244)
@@ -339,32 +339,21 @@ func (c *Core) renderChatTile(g *ui.Grid, x, y, w, h int, focused bool) ui.Curso
 		}
 		g.Text(x+3, iy, x+w-1, hint, hintStyle)
 	} else {
-		start, col, row := 0, 0, 0
 		visible := max(w-4, 1)
-		for i, r := range c.chat.input {
-			rw := ui.RuneWidth(r)
-			if r == '\n' || col > 0 && col+rw > visible {
-				g.Text(x+3, iy+row, x+w, c.chat.input[start:i], c.theme.ChatInput)
-				row++
-				start, col = i, 0
-				if r == '\n' {
-					start = i + 1
-					continue
-				}
+		start, row := 0, 0
+		for {
+			end, next, more := nextTextWrapRow(c.chat.input, start, visible, wordWrap, false)
+			g.Text(x+3, iy+row, x+w, c.chat.input[start:end], c.theme.ChatInput)
+			if !more {
+				lastWidth = ui.TextWidth(c.chat.input[start:end])
+				break
 			}
-			col += rw
+			row++
+			start = next
 		}
-		g.Text(x+3, iy+row, x+w, c.chat.input[start:], c.theme.ChatInput)
 	}
 	if !focused {
 		return ui.Cursor{Shape: ui.CursorHidden}
-	}
-	lastBreak := strings.LastIndexByte(c.chat.input, '\n')
-	lastLine := c.chat.input[lastBreak+1:]
-	lastRows := chatInputRows(lastLine, w)
-	lastWidth := ui.TextWidth(lastLine)
-	if lastRows > 1 {
-		lastWidth -= (lastRows - 1) * max(w-4, 1)
 	}
 	cx := min(3+lastWidth, max(w-1, 0))
 	return ui.Cursor{X: x + cx, Y: iy + inputRows - 1, Shape: ui.CursorBar}
@@ -374,28 +363,141 @@ func chatRowWidth(w, row int) int {
 	return max(w-2-min(row, 1)*2, 1)
 }
 
-func chatLineRows(s string, w int) int {
-	rows, col := 1, 0
-	for _, r := range s {
-		if r == '\n' {
-			rows++
-			col = 0
+func chatInlineMarkerLen(line string, i, prefixLen int) int {
+	if i < prefixLen {
+		return 0
+	}
+	if line[i] == '`' {
+		return 1
+	}
+	if strings.HasPrefix(line[i:], "**") {
+		return 2
+	}
+	return 0
+}
+
+func chatTokenExceeds(line string, i, prefixLen, rem int, prev rune, hasPrev bool) bool {
+	width := 0
+	for j := i; j < len(line); {
+		if skip := chatInlineMarkerLen(line, j, prefixLen); skip > 0 {
+			j += skip
 			continue
 		}
+		r, n := utf8.DecodeRuneInString(line[j:])
+		if r == '\n' || isWrapSpace(r) {
+			return false
+		}
+		width += ui.RuneWidth(r)
+		if width > rem {
+			return true
+		}
+		nextPos := j + n
+		for nextPos < len(line) {
+			if skip := chatInlineMarkerLen(line, nextPos, prefixLen); skip > 0 {
+				nextPos += skip
+				continue
+			}
+			break
+		}
+		if nextPos >= len(line) {
+			return false
+		}
+		next, _ := utf8.DecodeRuneInString(line[nextPos:])
+		if next == '\n' || shouldStartNewTokenAfter(prev, r, next, hasPrev, true) {
+			return false
+		}
+		prev = r
+		hasPrev = true
+		j = nextPos
+	}
+	return false
+}
+
+func nextChatWrapRow(line string, start, prefixLen, tw int, wordWrap, trimAfterWrap bool) (end, next int, more bool) {
+	if tw <= 0 {
+		tw = 1
+	}
+	col := 0
+	rowHasContent := false
+	atTokenStart := true
+	var prev rune
+	hasPrev := false
+	for i := start; i < len(line); {
+		if skip := chatInlineMarkerLen(line, i, prefixLen); skip > 0 {
+			i += skip
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(line[i:])
+		if r == '\n' {
+			return i, i + 1, true
+		}
+		if wordWrap && atTokenStart && rowHasContent && col > 0 && !isWrapSpace(r) {
+			if chatTokenExceeds(line, i, prefixLen, tw-col, prev, hasPrev) {
+				return i, i, true
+			}
+		}
 		rw := ui.RuneWidth(r)
-		if col > 0 && col+rw > chatRowWidth(w, rows-1) {
-			rows++
-			col = 0
+		if col > 0 && col+rw > tw {
+			if trimAfterWrap && r == ' ' {
+				next := i + n
+				for next < len(line) && line[next] == ' ' {
+					next++
+				}
+				if next < len(line) && line[next] == '\n' {
+					return i, next + 1, true
+				}
+				return i, next, next < len(line)
+			}
+			return i, i, true
 		}
 		col += rw
+		if !isWrapSpace(r) {
+			rowHasContent = true
+		}
+		nextPos := i + n
+		peek := nextPos
+		for peek < len(line) {
+			if skip := chatInlineMarkerLen(line, peek, prefixLen); skip > 0 {
+				peek += skip
+				continue
+			}
+			break
+		}
+		var nextRune rune
+		hasNext := false
+		if peek < len(line) {
+			nr, _ := utf8.DecodeRuneInString(line[peek:])
+			if nr != '\n' {
+				nextRune = nr
+				hasNext = true
+			}
+		}
+		atTokenStart = shouldStartNewTokenAfter(prev, r, nextRune, hasPrev, hasNext)
+		prev = r
+		hasPrev = true
+		i = nextPos
 	}
-	return rows
+	return len(line), len(line), false
+}
+
+func (c *Core) chatLineRowsMode(s string, w int, wordWrap bool) int {
+	_, _, prefixLen := c.chatLineStyles(s)
+	rows, start := 0, 0
+	for {
+		_, next, more := nextChatWrapRow(s, start, prefixLen, chatRowWidth(w, rows), wordWrap, wordWrap)
+		rows++
+		if !more {
+			return rows
+		}
+		start = next
+	}
 }
 
 func (c *Core) chatDisplayRows(w int) int {
+	wordWrap := c.cfg.WordWrap()
 	rows := 0
 	for _, line := range c.chat.lines {
-		rows += chatLineRows(line, w)
+		rows += c.chatLineRowsMode(line, w, wordWrap)
 	}
 	return rows
 }
@@ -511,45 +613,41 @@ func (c *Core) renderChatLines(g *ui.Grid, x, y, w, h int) {
 	if w <= 0 || h <= 0 {
 		return
 	}
+	wordWrap := c.cfg.WordWrap()
 	skip, drawn := c.chat.top, 0
 	for lineIndex, line := range c.chat.lines {
-		start, col, row := 0, 0, 0
-		for i, r := range line {
-			rw := ui.RuneWidth(r)
-			if r == '\n' || col > 0 && col+rw > chatRowWidth(w, row) {
-				if skip > 0 {
-					skip--
-				} else {
-					c.drawChatLineRow(g, x, y+drawn, w, lineIndex, line, start, i, row)
-					drawn++
-				}
-				row++
-				start, col = i, 0
-				if r == '\n' {
-					start = i + 1
-					continue
+		_, _, prefixLen := c.chatLineStyles(line)
+		start, row := 0, 0
+		for {
+			end, next, more := nextChatWrapRow(line, start, prefixLen, chatRowWidth(w, row), wordWrap, wordWrap)
+			if skip > 0 {
+				skip--
+			} else {
+				c.drawChatLineRow(g, x, y+drawn, w, lineIndex, line, start, end, row)
+				drawn++
+				if drawn >= h {
+					return
 				}
 			}
-			col += rw
-		}
-		if drawn >= h {
-			return
-		}
-		if skip > 0 {
-			skip--
-		} else {
-			c.drawChatLineRow(g, x, y+drawn, w, lineIndex, line, start, len(line), row)
-			drawn++
+			if !more {
+				break
+			}
+			row++
+			start = next
 		}
 	}
 }
 
-func chatRowPosition(lineIndex int, line string, start, end, row, px, x int) chatPosition {
+func chatRowPosition(lineIndex int, line string, start, end, prefixLen, row, px, x int) chatPosition {
 	local := px - x - 1 - min(row, 1)*2
 	if local <= 0 {
 		return chatPosition{line: lineIndex, off: start}
 	}
 	for i := start; i < end; {
+		if skip := chatInlineMarkerLen(line, i, prefixLen); skip > 0 {
+			i += skip
+			continue
+		}
 		r, size := utf8.DecodeRuneInString(line[i:end])
 		local -= ui.RuneWidth(r)
 		if local < 0 {
@@ -561,39 +659,30 @@ func chatRowPosition(lineIndex int, line string, start, end, row, px, x int) cha
 }
 
 func (c *Core) chatPositionAt(px, py, x, y, w, h int) (chatPosition, bool) {
-	transcript := max(h-chatInputRows(c.chat.input, w), 0)
+	wordWrap := c.cfg.WordWrap()
+	transcript := max(h-chatInputRowsMode(c.chat.input, w, wordWrap), 0)
 	if w <= 0 || py < y || py >= y+transcript {
 		return chatPosition{}, false
 	}
 	target := py - y
 	skip, drawn := c.chat.top, 0
 	for lineIndex, line := range c.chat.lines {
-		start, col, row := 0, 0, 0
-		for i, r := range line {
-			rw := ui.RuneWidth(r)
-			if r == '\n' || col > 0 && col+rw > chatRowWidth(w, row) {
-				if skip > 0 {
-					skip--
-				} else if drawn == target {
-					return chatRowPosition(lineIndex, line, start, i, row, px, x), true
-				} else {
-					drawn++
-				}
-				row++
-				start, col = i, 0
-				if r == '\n' {
-					start = i + 1
-					continue
-				}
+		_, _, prefixLen := c.chatLineStyles(line)
+		start, row := 0, 0
+		for {
+			end, next, more := nextChatWrapRow(line, start, prefixLen, chatRowWidth(w, row), wordWrap, wordWrap)
+			if skip > 0 {
+				skip--
+			} else if drawn == target {
+				return chatRowPosition(lineIndex, line, start, end, prefixLen, row, px, x), true
+			} else {
+				drawn++
 			}
-			col += rw
-		}
-		if skip > 0 {
-			skip--
-		} else if drawn == target {
-			return chatRowPosition(lineIndex, line, start, len(line), row, px, x), true
-		} else {
-			drawn++
+			if !more {
+				break
+			}
+			row++
+			start = next
 		}
 	}
 	return chatPosition{}, false

@@ -9,7 +9,8 @@ The command line accepts one initial file; open more inside the session:
 :test [run|copy|rerun|stop|list|panel]
 :shell <command>     # run a shell command in the project root (quotes optional)
 :set number          :set nonumber
-:set wrap            :set nowrap
+:set wrap            :set wrap=word  :set wrap=char  :set nowrap
+:set breakindent     :set nobreakindent
 :help [topic]        # full manual; F1 / Space ? open a quick reference
 ```
 

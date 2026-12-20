@@ -1,6 +1,7 @@
 package core
 
 import (
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/DmitriiTrifonov/ezh/internal/config"
@@ -201,8 +202,15 @@ func (c *Core) wrapWidth(s edit.Text, paneW int) int {
 // glyphWrap returns the rendered glyph, its cell width and whether it wraps
 // onto the next visual row of width tw starting from visual column vcol.
 func glyphWrap(r rune, vcol, tab, tw int) (show [2]rune, w int, wrapped bool) {
+	return glyphWrapAt(r, vcol, 0, 0, tab, tw)
+}
+
+// glyphWrapAt returns the rendered glyph, its cell width and whether it wraps
+// onto the next visual row of width tw, given the current row's starting
+// column rowStart and the continuation row's starting column nextStart.
+func glyphWrapAt(r rune, vcol, rowStart, nextStart, tab, tw int) (show [2]rune, w int, wrapped bool) {
 	if vcol >= tw {
-		vcol = 0
+		vcol = nextStart
 		wrapped = true
 	}
 	show, w = ui.Glyph(r, vcol, tab)
@@ -212,18 +220,238 @@ func glyphWrap(r rune, vcol, tab, tw int) (show [2]rune, w int, wrapped bool) {
 		}
 		return show, w, wrapped
 	}
-	if vcol > 0 && vcol+w > tw {
+	if vcol > rowStart && vcol+w > tw {
 		return show, w, true
 	}
 	return show, w, wrapped
 }
 
-// hintRuneWrap reports whether a hint cell of width rw wraps to the next visual row.
-func hintRuneWrap(rw, vcol, tw int) bool {
+func isWrapSpace(r rune) bool { return r == ' ' || r == '\t' }
+
+func isIdentRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+
+func isWordBreakLeft(r rune) bool {
+	return isIdentRune(r) || r == ')' || r == ']' || r == '}'
+}
+
+func isCJKBreakRune(r rune) bool {
+	return (r >= 0x2E80 && r <= 0x2FFF) ||
+		(r >= 0x3040 && r <= 0x30FF) ||
+		(r >= 0x3400 && r <= 0x4DBF) ||
+		(r >= 0x4E00 && r <= 0x9FFF) ||
+		(r >= 0xAC00 && r <= 0xD7AF) ||
+		(r >= 0xF900 && r <= 0xFAFF) ||
+		(r >= 0x20000 && r <= 0x2FA1F)
+}
+
+func isNoLineStartRune(r rune) bool {
+	switch r {
+	case '。', '、', '，', '．', '！', '？', '；', '：',
+		'）', '」', '』', '】', '》', '〉',
+		'.', ',', '!', '?', ';', ':', ')', ']', '}':
+		return true
+	}
+	return false
+}
+
+// isWrapAfter reports whether word wrapping may break immediately after rune r
+// inside a non-whitespace run, keeping r on the current row.
+func isWrapAfter(prev, r, next rune, hasPrev, hasNext bool) bool {
+	if !hasNext {
+		return false
+	}
+	switch r {
+	case '-', '–', '—', '‐':
+		return hasPrev && !isWrapSpace(next) && next != r && isWordBreakLeft(prev)
+	case '/', '\\':
+		return hasPrev && !isWrapSpace(prev) && !isWrapSpace(next) && next != r
+	case '_':
+		return hasPrev && isIdentRune(prev) && isIdentRune(next)
+	case '=', '&', '?', ',', ';':
+		return hasPrev && !isWrapSpace(prev) && !isWrapSpace(next) && next != r
+	case ':':
+		return hasPrev && !isWrapSpace(prev) && !isWrapSpace(next) && next != ':' && next != '/' && next != '='
+	case '\u200B', '\u00AD':
+		return true
+	}
+	return false
+}
+
+// shouldStartNewTokenAfter reports whether the rune following r starts a new
+// word-wrap token.
+func shouldStartNewTokenAfter(prev, r, next rune, hasPrev, hasNext bool) bool {
+	if !hasNext {
+		return false
+	}
+	if isWrapSpace(r) || isWrapSpace(next) {
+		return true
+	}
+	if isWrapAfter(prev, r, next, hasPrev, true) {
+		return true
+	}
+	if isCJKBreakRune(r) && !isNoLineStartRune(next) {
+		return true
+	}
+	if isCJKBreakRune(next) && !isNoLineStartRune(next) {
+		return true
+	}
+	return false
+}
+
+// lineBreakIndent returns the visual column where wrapped continuation rows
+// begin for line. Whitespace-only lines and very narrow panes (tw < 4) return
+// 0; otherwise the leading whitespace width is capped at tw/2.
+func lineBreakIndent(line []byte, tab, tw int) int {
+	if tw < 4 {
+		return 0
+	}
+	tab = max(tab, 1)
+	col, i := 0, 0
+	for i < len(line) {
+		r, n := utf8.DecodeRune(line[i:])
+		if !isWrapSpace(r) {
+			break
+		}
+		_, w := ui.Glyph(r, col, tab)
+		col += w
+		i += n
+	}
+	if i >= len(line) {
+		return 0
+	}
+	return min(col, tw/2)
+}
+
+func lineBreakIndentString(line string, tab, tw int) int {
+	if tw < 4 {
+		return 0
+	}
+	tab = max(tab, 1)
+	col, i := 0, 0
+	for i < len(line) {
+		r, n := utf8.DecodeRuneInString(line[i:])
+		if !isWrapSpace(r) {
+			break
+		}
+		_, w := ui.Glyph(r, col, tab)
+		col += w
+		i += n
+	}
+	if i >= len(line) {
+		return 0
+	}
+	return min(col, tw/2)
+}
+
+// plainTokenExceeds reports whether the unbreakable token starting at byte
+// offset i in s (stopping at newline or any break point) is wider than rem
+// cells. It scans at most rem cells and never allocates.
+func plainTokenExceeds(s string, i, rem int, prev rune, hasPrev bool) bool {
+	width := 0
+	for j := i; j < len(s); {
+		r, n := utf8.DecodeRuneInString(s[j:])
+		if r == '\n' || isWrapSpace(r) {
+			return false
+		}
+		width += ui.RuneWidth(r)
+		if width > rem {
+			return true
+		}
+		nextPos := j + n
+		if nextPos >= len(s) {
+			return false
+		}
+		next, _ := utf8.DecodeRuneInString(s[nextPos:])
+		if next == '\n' || shouldStartNewTokenAfter(prev, r, next, hasPrev, true) {
+			return false
+		}
+		prev = r
+		hasPrev = true
+		j = nextPos
+	}
+	return false
+}
+
+// nextTextWrapRow returns the byte range [start:end] for one wrapped visual
+// row of width tw starting at byte offset start in s, the byte offset next at
+// which the following visual row resumes, and whether another visual row
+// follows. It never allocates.
+func nextTextWrapRow(s string, start, tw int, wordWrap, trimAfterWrap bool) (end, next int, more bool) {
+	if tw <= 0 {
+		tw = 1
+	}
+	col := 0
+	rowHasContent := false
+	atTokenStart := true
+	var prev rune
+	hasPrev := false
+	for i := start; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if r == '\n' {
+			return i, i + 1, true
+		}
+		if wordWrap && atTokenStart && rowHasContent && col > 0 && !isWrapSpace(r) {
+			if plainTokenExceeds(s, i, tw-col, prev, hasPrev) {
+				return i, i, true
+			}
+		}
+		rw := ui.RuneWidth(r)
+		if col > 0 && col+rw > tw {
+			if trimAfterWrap && r == ' ' {
+				next := i + n
+				for next < len(s) && s[next] == ' ' {
+					next++
+				}
+				if next < len(s) && s[next] == '\n' {
+					return i, next + 1, true
+				}
+				return i, next, next < len(s)
+			}
+			return i, i, true
+		}
+		col += rw
+		if !isWrapSpace(r) {
+			rowHasContent = true
+		}
+		nextPos := i + n
+		var nextRune rune
+		hasNext := false
+		if nextPos < len(s) {
+			nr, _ := utf8.DecodeRuneInString(s[nextPos:])
+			if nr != '\n' {
+				nextRune = nr
+				hasNext = true
+			}
+		}
+		atTokenStart = shouldStartNewTokenAfter(prev, r, nextRune, hasPrev, hasNext)
+		prev = r
+		hasPrev = true
+		i = nextPos
+	}
+	return len(s), len(s), false
+}
+
+// hintRuneWrapAt reports whether a hint cell of width rw wraps to the next
+// visual row starting from vcol on a row whose first cell is rowStart.
+func hintRuneWrapAt(rw, vcol, rowStart, tw int) bool {
 	if rw <= 0 {
 		return false
 	}
-	return vcol >= tw || (vcol > 0 && vcol+rw > tw)
+	return vcol >= tw || (vcol > rowStart && vcol+rw > tw)
+}
+
+func inlayHintWidth(h InlayHint) int {
+	w := 0
+	if h.PaddingLeft {
+		w++
+	}
+	for _, r := range h.Label {
+		w += ui.RuneWidth(r)
+	}
+	if h.PaddingRight {
+		w++
+	}
+	return w
 }
 
 func firstHintPieceWidth(h InlayHint) int {
@@ -241,30 +469,180 @@ func firstHintPieceWidth(h InlayHint) int {
 	return 0
 }
 
-func advanceHintWrap(h InlayHint, sub, vcol, tw int) (int, int) {
-	if h.PaddingLeft {
-		if hintRuneWrap(1, vcol, tw) {
-			sub++
-			vcol = 0
+// editorWrapState tracks visual row/column placement across a single logical
+// editor line so layout, cursor positioning, hit testing and rendering always
+// make identical wrap and break-indent decisions without allocating.
+type editorWrapState struct {
+	line          []byte
+	start         int
+	hints         []InlayHint
+	hi            int
+	tab           int
+	tw            int
+	contIndent    int
+	wordWrap      bool
+	sub           int
+	vcol          int
+	rowStart      int
+	rowHasContent bool
+	atTokenStart  bool
+	prevRune      rune
+	hasPrev       bool
+}
+
+func (c *Core) newEditorWrapState(line []byte, start int, hints []InlayHint, tw int) editorWrapState {
+	tab := max(c.cfg.TabWidth, 1)
+	contIndent := 0
+	if c.cfg.SoftBreakIndent() {
+		contIndent = lineBreakIndent(line, tab, tw)
+	}
+	return editorWrapState{
+		line:         line,
+		start:        start,
+		hints:        hints,
+		tab:          tab,
+		tw:           tw,
+		contIndent:   contIndent,
+		wordWrap:     c.cfg.WordWrap(),
+		atTokenStart: true,
+	}
+}
+
+func (w *editorWrapState) newline() {
+	w.sub++
+	w.vcol = w.contIndent
+	w.rowStart = w.contIndent
+	w.rowHasContent = false
+}
+
+// tokenExceeds reports whether the unbreakable token (plus any inlay hints
+// attached within it) starting at byte offset i is wider than rem cells.
+func (w *editorWrapState) tokenExceeds(i, rem int) bool {
+	width := 0
+	hi := w.hi
+	for hi < len(w.hints) && w.hints[hi].Offset < w.start+i {
+		hi++
+	}
+	prev := w.prevRune
+	hasPrev := w.hasPrev
+	for j := i; j < len(w.line); {
+		for hi < len(w.hints) && w.hints[hi].Offset == w.start+j {
+			width += inlayHintWidth(w.hints[hi])
+			if width > rem {
+				return true
+			}
+			hi++
 		}
-		vcol++
+		r, n := utf8.DecodeRune(w.line[j:])
+		if isWrapSpace(r) {
+			return false
+		}
+		_, rw := ui.Glyph(r, 0, w.tab)
+		width += rw
+		if width > rem {
+			return true
+		}
+		nextPos := j + n
+		if nextPos >= len(w.line) {
+			return false
+		}
+		next, _ := utf8.DecodeRune(w.line[nextPos:])
+		if shouldStartNewTokenAfter(prev, r, next, hasPrev, true) {
+			return false
+		}
+		prev = r
+		hasPrev = true
+		j = nextPos
+	}
+	return false
+}
+
+// wrapBeforeOffset applies word wrapping before byte offset i when i starts a
+// token that does not fit in the remaining width of the current visual row.
+func (w *editorWrapState) wrapBeforeOffset(i int) {
+	if !w.wordWrap || !w.atTokenStart || !w.rowHasContent || w.vcol <= w.rowStart || i >= len(w.line) {
+		return
+	}
+	r, _ := utf8.DecodeRune(w.line[i:])
+	if isWrapSpace(r) {
+		return
+	}
+	if w.tokenExceeds(i, w.tw-w.vcol) {
+		w.newline()
+	}
+}
+
+// cursorPosAt returns the visual (sub, vcol) where a cursor at byte offset i
+// sits (after wrapBeforeOffset(i) and before hints/glyphs at i).
+func (w *editorWrapState) cursorPosAt(i int) (sub, vcol int) {
+	sub, vcol = w.sub, w.vcol
+	nextW := 0
+	if w.hi < len(w.hints) && w.hints[w.hi].Offset == w.start+i {
+		nextW = firstHintPieceWidth(w.hints[w.hi])
+	} else {
+		r, _ := utf8.DecodeRune(w.line[i:])
+		if r == '\t' {
+			nextW = 1
+		} else {
+			_, nextW = ui.Glyph(r, vcol, w.tab)
+		}
+	}
+	if vcol >= w.tw || (vcol > w.rowStart && vcol+nextW > w.tw) {
+		sub++
+		vcol = w.contIndent
+	}
+	return sub, vcol
+}
+
+func (w *editorWrapState) advanceHint(h InlayHint) {
+	if h.PaddingLeft {
+		if hintRuneWrapAt(1, w.vcol, w.rowStart, w.tw) {
+			w.newline()
+		}
+		w.vcol++
 	}
 	for _, r := range h.Label {
 		rw := ui.RuneWidth(r)
-		if hintRuneWrap(rw, vcol, tw) {
-			sub++
-			vcol = 0
+		if hintRuneWrapAt(rw, w.vcol, w.rowStart, w.tw) {
+			w.newline()
 		}
-		vcol += rw
+		w.vcol += rw
+		if !isWrapSpace(r) {
+			w.rowHasContent = true
+		}
 	}
 	if h.PaddingRight {
-		if hintRuneWrap(1, vcol, tw) {
-			sub++
-			vcol = 0
+		if hintRuneWrapAt(1, w.vcol, w.rowStart, w.tw) {
+			w.newline()
 		}
-		vcol++
+		w.vcol++
 	}
-	return sub, vcol
+}
+
+// stepGlyph wraps and places the rune at byte offset i, returning its rendered
+// glyph, cell width, byte size, and the (sub, vcol) at which it was placed.
+func (w *editorWrapState) stepGlyph(i int) (show [2]rune, gw, size, sub, vcol int) {
+	r, n := utf8.DecodeRune(w.line[i:])
+	show, gw, wrapped := glyphWrapAt(r, w.vcol, w.rowStart, w.contIndent, w.tab, w.tw)
+	if wrapped {
+		w.newline()
+	}
+	sub, vcol = w.sub, w.vcol
+	w.vcol += gw
+	if !isWrapSpace(r) {
+		w.rowHasContent = true
+	}
+	nextPos := i + n
+	var nextRune rune
+	hasNext := false
+	if nextPos < len(w.line) {
+		nextRune, _ = utf8.DecodeRune(w.line[nextPos:])
+		hasNext = true
+	}
+	w.atTokenStart = shouldStartNewTokenAfter(w.prevRune, r, nextRune, w.hasPrev, hasNext)
+	w.prevRune = r
+	w.hasPrev = true
+	return show, gw, n, sub, vcol
 }
 
 // lineVisualRows reports how many visual rows logical line occupies at wrap
@@ -282,32 +660,24 @@ func (c *Core) lineVisualRowsWithHead(s edit.Text, line, tw, primHead int) int {
 	}
 	start := c.loadLine(s, line)
 	hints := c.lineHints(start, len(c.line))
-	hi := 0
-	tab := c.cfg.TabWidth
-	sub, vcol := 0, 0
+	w := c.newEditorWrapState(c.line, start, hints, tw)
 	for i := 0; i < len(c.line); {
-		for hi < len(hints) && hints[hi].Offset == start+i {
-			sub, vcol = advanceHintWrap(hints[hi], sub, vcol, tw)
-			hi++
+		w.wrapBeforeOffset(i)
+		for w.hi < len(w.hints) && w.hints[w.hi].Offset == start+i {
+			w.advanceHint(w.hints[w.hi])
+			w.hi++
 		}
-		r, n := utf8.DecodeRune(c.line[i:])
-		_, w, wrapped := glyphWrap(r, vcol, tab, tw)
-		if wrapped {
-			sub++
-			vcol = 0
-		}
-		vcol += w
+		_, _, n, _, _ := w.stepGlyph(i)
 		i += n
 	}
-	if start+len(c.line) == primHead && vcol >= tw {
-		sub++
-		vcol = 0
+	if start+len(c.line) == primHead && w.vcol >= tw {
+		w.newline()
 	}
-	for hi < len(hints) && hints[hi].Offset == start+len(c.line) {
-		sub, vcol = advanceHintWrap(hints[hi], sub, vcol, tw)
-		hi++
+	for w.hi < len(w.hints) && w.hints[w.hi].Offset == start+len(c.line) {
+		w.advanceHint(w.hints[w.hi])
+		w.hi++
 	}
-	return sub + 1
+	return w.sub + 1
 }
 
 // offsetVisualPos maps buffer offset off to its logical line, 0-based wrapped
@@ -319,45 +689,24 @@ func (c *Core) offsetVisualPos(s edit.Text, off, tw int) (line, sub, vcol int) {
 	}
 	start := c.loadLine(s, line)
 	hints := c.lineHints(start, len(c.line))
-	hi := 0
-	tab := c.cfg.TabWidth
+	w := c.newEditorWrapState(c.line, start, hints, tw)
 	for i := 0; i < len(c.line); {
+		w.wrapBeforeOffset(i)
 		if start+i >= off {
-			nextW := 0
-			if hi < len(hints) && hints[hi].Offset == start+i {
-				nextW = firstHintPieceWidth(hints[hi])
-			} else {
-				r, _ := utf8.DecodeRune(c.line[i:])
-				if r == '\t' {
-					nextW = 1
-				} else {
-					_, nextW = ui.Glyph(r, vcol, tab)
-				}
-			}
-			if vcol >= tw || (vcol > 0 && vcol+nextW > tw) {
-				sub++
-				vcol = 0
-			}
+			sub, vcol = w.cursorPosAt(i)
 			return line, sub, vcol
 		}
-		for hi < len(hints) && hints[hi].Offset == start+i {
-			sub, vcol = advanceHintWrap(hints[hi], sub, vcol, tw)
-			hi++
+		for w.hi < len(w.hints) && w.hints[w.hi].Offset == start+i {
+			w.advanceHint(w.hints[w.hi])
+			w.hi++
 		}
-		r, n := utf8.DecodeRune(c.line[i:])
-		_, w, wrapped := glyphWrap(r, vcol, tab, tw)
-		if wrapped {
-			sub++
-			vcol = 0
-		}
-		vcol += w
+		_, _, n, _, _ := w.stepGlyph(i)
 		i += n
 	}
-	if vcol >= tw {
-		sub++
-		vcol = 0
+	if w.vcol >= tw {
+		w.newline()
 	}
-	return line, sub, vcol
+	return line, w.sub, w.vcol
 }
 
 // stepVisual advances (line, sub) by delta visual rows (positive downward,
@@ -459,80 +808,59 @@ func (c *Core) visualRowToLine(s edit.Text, targetRow, paneW int) (line, sub int
 func (c *Core) offsetAtVisualCol(s edit.Text, line, targetSub, targetCol, tw int) int {
 	start := c.loadLine(s, line)
 	hints := c.lineHints(start, len(c.line))
-	hi := 0
-	tab := c.cfg.TabWidth
-	sub, vcol := 0, 0
+	w := c.newEditorWrapState(c.line, start, hints, tw)
 	lastOnRow := start
 	hasOnRow := false
+	hitHintCell := func(rw, off int, isSpace bool) (int, bool) {
+		if hintRuneWrapAt(rw, w.vcol, w.rowStart, tw) {
+			w.newline()
+		}
+		if w.sub > targetSub {
+			if hasOnRow {
+				return lastOnRow, true
+			}
+			return off, true
+		}
+		if w.sub == targetSub {
+			if targetCol < w.vcol+rw {
+				return off, true
+			}
+			lastOnRow, hasOnRow = off, true
+		}
+		w.vcol += rw
+		if !isSpace {
+			w.rowHasContent = true
+		}
+		return 0, false
+	}
 	for i := 0; i < len(c.line); {
-		for hi < len(hints) && hints[hi].Offset == start+i {
-			h := hints[hi]
+		w.wrapBeforeOffset(i)
+		if w.sub > targetSub {
+			if hasOnRow {
+				return lastOnRow
+			}
+			return start + i
+		}
+		for w.hi < len(w.hints) && w.hints[w.hi].Offset == start+i {
+			h := w.hints[w.hi]
 			if h.PaddingLeft {
-				if hintRuneWrap(1, vcol, tw) {
-					sub++
-					vcol = 0
+				if off, done := hitHintCell(1, start+i, true); done {
+					return off
 				}
-				if sub > targetSub {
-					if hasOnRow {
-						return lastOnRow
-					}
-					return start + i
-				}
-				if sub == targetSub {
-					if targetCol < vcol+1 {
-						return start + i
-					}
-					lastOnRow, hasOnRow = start+i, true
-				}
-				vcol++
 			}
 			for _, hr := range h.Label {
-				rw := ui.RuneWidth(hr)
-				if hintRuneWrap(rw, vcol, tw) {
-					sub++
-					vcol = 0
+				if off, done := hitHintCell(ui.RuneWidth(hr), start+i, isWrapSpace(hr)); done {
+					return off
 				}
-				if sub > targetSub {
-					if hasOnRow {
-						return lastOnRow
-					}
-					return start + i
-				}
-				if sub == targetSub {
-					if targetCol < vcol+rw {
-						return start + i
-					}
-					lastOnRow, hasOnRow = start+i, true
-				}
-				vcol += rw
 			}
 			if h.PaddingRight {
-				if hintRuneWrap(1, vcol, tw) {
-					sub++
-					vcol = 0
+				if off, done := hitHintCell(1, start+i, true); done {
+					return off
 				}
-				if sub > targetSub {
-					if hasOnRow {
-						return lastOnRow
-					}
-					return start + i
-				}
-				if sub == targetSub {
-					if targetCol < vcol+1 {
-						return start + i
-					}
-					lastOnRow, hasOnRow = start+i, true
-				}
-				vcol++
 			}
-			hi++
+			w.hi++
 		}
-		r, n := utf8.DecodeRune(c.line[i:])
-		_, w, wrapped := glyphWrap(r, vcol, tab, tw)
-		if wrapped {
-			sub++
-			vcol = 0
-		}
+		_, gw, n, sub, vcol := w.stepGlyph(i)
 		if sub > targetSub {
 			if hasOnRow {
 				return lastOnRow
@@ -540,12 +868,11 @@ func (c *Core) offsetAtVisualCol(s edit.Text, line, targetSub, targetCol, tw int
 			return start + i
 		}
 		if sub == targetSub {
-			if targetCol < vcol+w {
+			if targetCol < vcol+gw {
 				return start + i
 			}
 			lastOnRow, hasOnRow = start+i, true
 		}
-		vcol += w
 		i += n
 	}
 	return start + len(c.line)
