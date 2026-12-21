@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -191,16 +192,32 @@ func sshCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "ezh ssh:", err)
 		return 1
 	}
-	err = client.Attach(conn, client.Options{Mouse: cfg.Editor.Mouse, Keys: *keys})
-	_ = conn.Close()
-	if err != nil {
-		if detail := strings.TrimSpace(connStderr(conn)); detail != "" {
-			fmt.Fprintf(stderr, "ezh ssh: %s\n", detail)
+	for {
+		err = client.Attach(conn, client.Options{Mouse: cfg.Editor.Mouse, Keys: *keys})
+		_ = conn.Close()
+		if !errors.Is(err, client.ErrRestart) {
+			if err != nil {
+				if detail := strings.TrimSpace(connStderr(conn)); detail != "" {
+					fmt.Fprintf(stderr, "ezh ssh: %s\n", detail)
+				}
+				fmt.Fprintln(stderr, "ezh ssh:", err)
+				return 1
+			}
+			return 0
 		}
-		fmt.Fprintln(stderr, "ezh ssh:", err)
-		return 1
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			conn, err = ssh.Conn(context.Background(), host, name)
+			if err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				fmt.Fprintln(stderr, "ezh ssh: reconnect after restart:", err)
+				return 1
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
 	}
-	return 0
 }
 
 func connStderr(conn io.ReadWriteCloser) string {

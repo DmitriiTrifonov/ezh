@@ -299,6 +299,46 @@ func TestShellCommand(t *testing.T) {
 	}
 }
 
+func TestUpdateCommand(t *testing.T) {
+	c, _ := newTestCore(t, "main.go", "package main\n")
+	for _, tc := range []struct {
+		input string
+		name  string
+		cmd   string
+	}{
+		{
+			input: ":update",
+			name:  "update",
+			cmd:   "curl -fsSL https://raw.githubusercontent.com/DmitriiTrifonov/ezh/main/install.sh | sh",
+		},
+		{
+			input: ":update go",
+			name:  "update (go)",
+			cmd:   "go install github.com/DmitriiTrifonov/ezh/cmd/ezh@latest",
+		},
+	} {
+		keys(c, tc.input+"<CR>")
+		req, ok := c.TakeTestRequest()
+		if !ok || req.Action != TestRun || !req.Update || req.Case.Kind != "script" || req.Case.Name != tc.name {
+			t.Fatalf("%s: TakeTestRequest = (%+v, %v)", tc.input, req, ok)
+		}
+		if len(req.Case.Command) != 3 || req.Case.Command[0] != "sh" || req.Case.Command[1] != "-c" || req.Case.Command[2] != tc.cmd {
+			t.Fatalf("%s: Command = %q, want [sh -c %q]", tc.input, req.Case.Command, tc.cmd)
+		}
+		if req.Case.Shell != tc.cmd || req.Path != "" {
+			t.Fatalf("%s: Shell = %q, Path = %q", tc.input, req.Case.Shell, req.Path)
+		}
+	}
+
+	keys(c, ":update brew<CR>")
+	if req, ok := c.TakeTestRequest(); ok {
+		t.Fatalf("invalid update queued %+v", req)
+	}
+	if msg, isErr := c.Message(); !isErr || msg != "usage: :update [go]" {
+		t.Fatalf("invalid update message = (%q, %v)", msg, isErr)
+	}
+}
+
 func TestShellScriptContextMenuRootAndArgs(t *testing.T) {
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/demo\n"), 0o644); err != nil {

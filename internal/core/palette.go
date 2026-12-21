@@ -129,6 +129,8 @@ var editorActions = []paletteItem{
 	{label: "Test: Show Output Panel", command: "test panel", detail: ":tile test"},
 	{label: "Test: Stop Running Test", command: "test stop", detail: ":test stop"},
 	{label: "Run Shell Command", command: "shell ", detail: ":shell <cmd>"},
+	{label: "Update ezh", command: "update", detail: "latest GitHub release"},
+	{label: "Update ezh via Go", command: "update go", detail: "go install @latest"},
 	{label: "Run Agent", command: "agent run", detail: "agents.default"},
 	{label: "List Agents", command: "agent list", detail: "Space i"},
 	{label: "List Plugin Commands", command: "plugins", detail: ":plugins"},

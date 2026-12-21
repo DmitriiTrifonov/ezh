@@ -87,6 +87,7 @@ type testRunMeta struct {
 	path    string
 	name    string
 	shell   string
+	update  bool
 	started chan struct{}
 }
 
@@ -139,6 +140,9 @@ func (s *Session) taskExit(run task.Run) {
 		}
 		s.notifyUser(fmt.Sprintf("ezh: %s %s", status, meta.name), meta.shell)
 		s.invalidateClients()
+		if meta.update && run.ExitCode == 0 && run.Error == "" {
+			go s.offerUpdateRestart()
+		}
 		return
 	}
 
@@ -149,6 +153,30 @@ func (s *Session) taskExit(run task.Run) {
 	s.run(func(c *core.Core) { c.Info(message) })
 	s.notifyUser("ezh: "+message, strings.Join(run.Command, " "))
 	s.invalidateClients()
+}
+
+func (s *Session) offerUpdateRestart() {
+	res, err := s.askQuestionCore(s.ctx, "update", "session.restart", "Update installed successfully. Restart ezh now?", []string{"Restart now", "Later"}, nil)
+	if err != nil || res.Cancelled || res.Index != 0 {
+		return
+	}
+	dirty := false
+	if !s.run(func(c *core.Core) {
+		for _, b := range c.Buffers() {
+			if b.Dirty {
+				dirty = true
+				break
+			}
+		}
+	}) {
+		return
+	}
+	if dirty {
+		s.run(func(c *core.Core) { c.Warn("unsaved changes: save all files before restarting") })
+		return
+	}
+	s.restart.Store(true)
+	s.stop(nil)
 }
 
 // serveTaskRequests executes :task and :test commands away from the core goroutine.
@@ -209,6 +237,7 @@ func (s *Session) handleTestRequest(req core.TestRequest) {
 				path:    req.Path,
 				name:    req.Case.Name,
 				shell:   req.Case.Shell,
+				update:  req.Update,
 				started: started,
 			}
 			s.activeTestID = run.ID

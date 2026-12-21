@@ -129,6 +129,11 @@ type SessionInfo struct {
 	Agents  int    `json:"agents"`  // running server-owned agents (PTY and ACP)
 }
 
+// SessionQuit tells an attached client whether the server will restart.
+type SessionQuit struct {
+	Restart bool `json:"restart,omitempty"`
+}
+
 // AttachParams tells the server the client's screen size and preferences.
 type AttachParams struct {
 	Width  int  `json:"width"`

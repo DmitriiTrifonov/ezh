@@ -30,6 +30,7 @@ type TestRequest struct {
 	Action TestAction
 	Path   string
 	Case   task.TestCase
+	Update bool
 }
 
 // TakeTestRequest returns the pending test request, if any.
@@ -741,6 +742,31 @@ func (c *Core) shellCommand(arg string) {
 		Shell:   cmd,
 	}
 	c.runTestCaseForPath(tc, "")
+}
+
+func (c *Core) updateCommand(arg string) {
+	name := "update"
+	cmd := "curl -fsSL https://raw.githubusercontent.com/DmitriiTrifonov/ezh/main/install.sh | sh"
+	switch strings.TrimSpace(arg) {
+	case "":
+	case "go":
+		name = "update (go)"
+		cmd = "go install github.com/DmitriiTrifonov/ezh/cmd/ezh@latest"
+	default:
+		c.fail("usage: :update [go]")
+		return
+	}
+	tc := task.TestCase{
+		Name:    name,
+		Kind:    "script",
+		Command: []string{"sh", "-c", cmd},
+		Dir:     c.testRoot(),
+		Shell:   cmd,
+	}
+	c.runTestCaseForPath(tc, "")
+	if c.test.req != nil {
+		c.test.req.Update = true
+	}
 }
 
 // unwrapShellCommand strips a single pair of outer matching quotes when the

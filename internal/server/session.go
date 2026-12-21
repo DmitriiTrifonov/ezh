@@ -109,8 +109,9 @@ type Session struct {
 	pluginReqs     chan core.PluginRequest
 	pluginVersions map[string]uint64
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx     context.Context
+	cancel  context.CancelFunc
+	restart atomic.Bool
 
 	calls     chan call
 	quit      chan struct{}
@@ -268,7 +269,10 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 	}
 	s.tasks.SetContext(s.ctx)
 	defer func() {
-		s.closeClients()
+		restarting := s.Restarting()
+		if !restarting {
+			s.closeClients()
+		}
 		s.cancel()
 		s.stop(nil)
 		if s.plugins != nil {
@@ -293,6 +297,9 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 		}
 		_ = s.ln.Close()
 		s.wg.Wait()
+		if restarting {
+			s.closeClients()
+		}
 		s.clientsW.Wait()
 		s.w.close()
 		s.sock.close()
@@ -385,6 +392,9 @@ func (s *Session) crash(r any) error {
 // Stop asks the session to shut down.
 func (s *Session) Stop() { s.stop(nil) }
 
+// Restarting reports whether the session should re-execute ezh after cleanup.
+func (s *Session) Restarting() bool { return s.restart.Load() }
+
 func (s *Session) stop(err error) {
 	s.stopOnce.Do(func() {
 		if err != nil {
@@ -445,7 +455,7 @@ func (s *Session) closeClients() {
 	}
 	s.mu.Unlock()
 	for _, cc := range list {
-		_ = cc.conn.Notify(proto.MethodSessionQuit, nil)
+		_ = cc.conn.Notify(proto.MethodSessionQuit, proto.SessionQuit{Restart: s.Restarting()})
 		cc.close()
 	}
 }

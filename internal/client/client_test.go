@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -383,6 +384,58 @@ func TestAttachRemote(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("client did not quit")
+	}
+}
+
+func TestAttachReturnsRestart(t *testing.T) {
+	bin := t.TempDir()
+	curl := "#!/bin/sh\nprintf 'echo updated\\n'\n"
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(curl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(config.EnvHome, t.TempDir())
+	paths, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(path, []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := server.New(server.Options{Paths: paths, Name: "remote", Path: path, Editor: config.Default().Editor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = sess.Serve(context.Background()); close(done) }()
+	defer func() {
+		sess.Stop()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("session did not stop")
+		}
+	}()
+
+	nc, err := server.WaitDial(paths, "remote", 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scr := tcell.NewSimulationScreen("UTF-8")
+	attached := make(chan error, 1)
+	go func() { attached <- attach(scr, nc, Options{}) }()
+	waitScreen(t, scr, "hello")
+	injectKeys(scr, ":update<CR>")
+	waitScreen(t, scr, "Update installed successfully.")
+	injectKeys(scr, "<CR>")
+	select {
+	case err := <-attached:
+		if !errors.Is(err, ErrRestart) {
+			t.Fatalf("attach returned %v, want ErrRestart", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("client did not leave for restart")
 	}
 }
 

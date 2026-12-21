@@ -57,6 +57,8 @@ For a pure-Go install without CGO (regex highlighting only):
 CGO_ENABLED=0 go install -tags notreesitter github.com/DmitriiTrifonov/ezh/cmd/ezh@latest
 ```
 
+Inside ezh, `:update` installs the latest GitHub release with `install.sh`, and `:update go` runs `go install github.com/DmitriiTrifonov/ezh/cmd/ezh@latest`. Both stream output to the Tests panel and offer to restart after a successful update. Confirming restarts the server and reconnects attached clients; save unsaved files first.
+
 Run it on a file or project directory:
 
 ```sh

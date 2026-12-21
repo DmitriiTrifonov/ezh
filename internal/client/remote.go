@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -15,6 +16,9 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/rpc"
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
 )
+
+// ErrRestart tells the caller to reconnect after the server re-executes ezh.
+var ErrRestart = errors.New("session is restarting")
 
 // Attach connects to a session and runs the terminal until the user detaches
 // or the session quits. rw is the already-connected session socket.
@@ -109,12 +113,18 @@ func attach(scr tcell.Screen, rw io.ReadWriteCloser, opt Options) error {
 		case <-r.detached:
 			return nil
 		case <-r.quit:
+			if r.restart {
+				return ErrRestart
+			}
 			return nil
 		case <-cli.Done():
 			select {
 			case <-r.detached:
 				return nil
 			case <-r.quit:
+				if r.restart {
+					return ErrRestart
+				}
 				return nil
 			default:
 			}
@@ -140,6 +150,7 @@ type remote struct {
 
 	mouse   mouseState
 	mouseOn bool // the screen currently captures the mouse
+	restart bool // set before quit is closed
 
 	detachOnce sync.Once
 	quitOnce   sync.Once
@@ -209,7 +220,11 @@ func (r *remote) register() {
 	r.cli.Handle(proto.MethodSessionDetach, func(json.RawMessage) {
 		r.detachOnce.Do(func() { close(r.detached) })
 	})
-	r.cli.Handle(proto.MethodSessionQuit, func(json.RawMessage) {
+	r.cli.Handle(proto.MethodSessionQuit, func(p json.RawMessage) {
+		var quit proto.SessionQuit
+		if err := json.Unmarshal(p, &quit); err == nil {
+			r.restart = quit.Restart
+		}
 		r.quitOnce.Do(func() { close(r.quit) })
 	})
 }

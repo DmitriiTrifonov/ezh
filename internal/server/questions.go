@@ -65,7 +65,7 @@ func (s *Session) askQuestionCore(ctx context.Context, agentID, method, question
 	s.questions = append(s.questions, e)
 	s.questionsMu.Unlock()
 	s.syncQuestions()
-	s.notifyUser("ezh: agent "+agentID+" asks", question)
+	s.notifyUser("ezh: "+agentID+" asks", question)
 	s.journal.Append(agent.Entry{Agent: agentID, Method: method, Detail: firstLine(question), Result: "asked"})
 
 	select {

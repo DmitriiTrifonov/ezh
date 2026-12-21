@@ -32,6 +32,14 @@ import (
 // version is set at build time: -ldflags "-X main.version=..."
 var version = "dev"
 
+var restartExecutable = func() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return syscall.Exec(exe, append([]string{exe}, os.Args[1:]...), os.Environ())
+}
+
 // planned maps not-yet-implemented subcommands to the roadmap milestone
 // (docs/ARCHITECTURE.md, section 14) that delivers them.
 var planned = map[string]string{}
@@ -150,12 +158,22 @@ func editor(args []string, stdout, stderr io.Writer) (code int) {
 			return 1
 		}
 	}
-	defer nc.Close()
-	if err := client.Attach(nc, client.Options{Mouse: cfg.Editor.Mouse, Keys: *keys}); err != nil {
-		fmt.Fprintln(stderr, "ezh:", err)
-		return 1
+	for {
+		err = client.Attach(nc, client.Options{Mouse: cfg.Editor.Mouse, Keys: *keys})
+		_ = nc.Close()
+		if !errors.Is(err, client.ErrRestart) {
+			if err != nil {
+				fmt.Fprintln(stderr, "ezh:", err)
+				return 1
+			}
+			return 0
+		}
+		nc, err = server.WaitDial(p, name, 15*time.Second)
+		if err != nil {
+			fmt.Fprintf(stderr, "ezh: session %q did not restart: %v (log: %s)\n", name, err, sessionLog(p, name))
+			return 1
+		}
 	}
-	return 0
 }
 
 // projectPath resolves the file and the folder whose name names the session.
@@ -243,12 +261,22 @@ func attachCmd(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "ezh attach: no session %q is running: start it with ezh [path]\n", name)
 		return 1
 	}
-	defer nc.Close()
-	if err := client.Attach(nc, client.Options{Mouse: cfg.Editor.Mouse, Keys: *keys}); err != nil {
-		fmt.Fprintln(stderr, "ezh attach:", err)
-		return 1
+	for {
+		err = client.Attach(nc, client.Options{Mouse: cfg.Editor.Mouse, Keys: *keys})
+		_ = nc.Close()
+		if !errors.Is(err, client.ErrRestart) {
+			if err != nil {
+				fmt.Fprintln(stderr, "ezh attach:", err)
+				return 1
+			}
+			return 0
+		}
+		nc, err = server.WaitDial(p, name, 15*time.Second)
+		if err != nil {
+			fmt.Fprintf(stderr, "ezh attach: session %q did not restart: %v\n", name, err)
+			return 1
+		}
 	}
-	return 0
 }
 
 // sessionArg returns the session named on the command line, from
@@ -398,6 +426,12 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 	if err := s.Serve(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "ezh serve:", err)
 		return 1
+	}
+	if s.Restarting() {
+		if err := restartExecutable(); err != nil {
+			fmt.Fprintln(stderr, "ezh serve: restart:", err)
+			return 1
+		}
 	}
 	return 0
 }

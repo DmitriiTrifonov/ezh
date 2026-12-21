@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -328,7 +329,7 @@ func attachAgent(name, agentID string, stderr io.Writer) int {
 		return 1
 	}
 	defer nc.Close()
-	if err := client.Attach(nc, client.Options{Mouse: cfg.Editor.Mouse, Agent: agentID}); err != nil {
+	if err := client.Attach(nc, client.Options{Mouse: cfg.Editor.Mouse, Agent: agentID}); err != nil && !errors.Is(err, client.ErrRestart) {
 		fmt.Fprintln(stderr, "ezh agent:", err)
 		return 1
 	}
