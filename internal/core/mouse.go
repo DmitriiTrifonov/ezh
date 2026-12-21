@@ -88,6 +88,13 @@ func (c *Core) Mouse(m Mouse) {
 		return
 	}
 	local := Mouse{X: m.X - originX, Y: m.Y - originY, Action: m.Action}
+	if m.Action == Context && local.Y == height-2 {
+		cx := local.X - c.editorX()
+		if c.agentsStatusEnd > c.agentsStatusStart && cx >= c.agentsStatusStart && cx < c.agentsStatusEnd {
+			c.openAgentMenu(m.X, m.Y, "")
+			return
+		}
+	}
 	if m.Action == Press && local.Y == height-2 {
 		// The bottom row is the status bar: clicking a collapsed panel reopens
 		// it, and clicking the git branch badge opens the git tile.

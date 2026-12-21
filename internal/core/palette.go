@@ -27,6 +27,7 @@ const (
 	paletteGitCommit
 	paletteCommitFile
 	paletteAgentChanges
+	paletteAgents
 	paletteProject
 	paletteProjectDelete
 	paletteTest
@@ -289,7 +290,7 @@ func (c *Core) paletteKey(key string) {
 
 func (c *Core) paletteAcceptsQuery() bool {
 	switch c.palette.kind {
-	case 0, paletteContext, paletteProject, paletteProjectDelete, paletteTest, paletteGitBranch, paletteGitDeleteBranch, paletteGitCommit, paletteCommitFile:
+	case 0, paletteContext, paletteAgents, paletteProject, paletteProjectDelete, paletteTest, paletteGitBranch, paletteGitDeleteBranch, paletteGitCommit, paletteCommitFile:
 		return false
 	}
 	return true
@@ -369,6 +370,9 @@ func (c *Core) paletteActivate() {
 			c.fail(err.Error())
 		}
 		return
+	case paletteAgents:
+		c.agentMenuActivate(item)
+		return
 	case paletteProject:
 		c.projectContextAction(item)
 		return
@@ -446,7 +450,7 @@ func (c *Core) paletteRect() (int, int, int, int) {
 	height := min(11, c.h)
 	x, y := (c.w-width)/2, 1
 	switch c.palette.kind {
-	case paletteContext, paletteProject, paletteProjectDelete, paletteTest, paletteGitBranch, paletteGitDeleteBranch, paletteGitCommit, paletteCommitFile:
+	case paletteContext, paletteAgents, paletteProject, paletteProjectDelete, paletteTest, paletteGitBranch, paletteGitDeleteBranch, paletteGitCommit, paletteCommitFile:
 		height = min(len(c.palette.items)+2, c.h)
 		if c.palette.x > 0 || c.palette.y > 0 {
 			x = min(c.palette.x, max(c.w-width, 0))
@@ -474,7 +478,7 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 	switch c.palette.kind {
 	case paletteActions:
 		title = " Find Action "
-	case paletteContext, paletteProject, paletteProjectDelete, paletteTest, paletteGitBranch, paletteGitDeleteBranch, paletteGitCommit, paletteCommitFile:
+	case paletteContext, paletteAgents, paletteProject, paletteProjectDelete, paletteTest, paletteGitBranch, paletteGitDeleteBranch, paletteGitCommit, paletteCommitFile:
 		title = " Actions "
 		prompt = ""
 	case paletteTestList:
@@ -532,7 +536,7 @@ func (c *Core) renderPalette(g *ui.Grid, cur ui.Cursor) ui.Cursor {
 	if c.palette.kind == paletteGitStatus {
 		g.Text(x+1, y+height-1, x+width-1, "Enter opens the file (conflicts open the merge view) · Space g s/r stages or reverts a hunk", th.StatusDim)
 	}
-	if c.palette.kind == paletteContext || c.palette.kind == paletteTest || c.palette.kind == paletteProject || c.palette.kind == paletteProjectDelete || c.palette.kind == paletteGitBranch || c.palette.kind == paletteGitDeleteBranch || c.palette.kind == paletteGitCommit || c.palette.kind == paletteCommitFile {
+	if c.palette.kind == paletteContext || c.palette.kind == paletteAgents || c.palette.kind == paletteTest || c.palette.kind == paletteProject || c.palette.kind == paletteProjectDelete || c.palette.kind == paletteGitBranch || c.palette.kind == paletteGitDeleteBranch || c.palette.kind == paletteGitCommit || c.palette.kind == paletteCommitFile {
 		return ui.Cursor{Shape: ui.CursorHidden}
 	}
 	return ui.Cursor{X: min(qx, x+width-1), Y: y + 1, Shape: ui.CursorBar}

@@ -266,6 +266,8 @@ Diagnostics appear as gutter markers, underlines and an E/W counter.
   :agent resize <cells>, :agent hide, :agent focus
   :agent full           expand the focused panel to the whole screen
   Space i               focus/cycle agent panels or open the list
+  Right-click ✦ / ⚙     switch agents or group them into tabs by dock side
+  Right-click tab/status  attach to tabs or detach into a separate tile
   F10                   return to the editor, panel stays visible
   Ctrl-q i/a/f/d        cycle / hide / full screen / detach client
 

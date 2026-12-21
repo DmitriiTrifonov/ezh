@@ -57,6 +57,9 @@ type Core struct {
 	toolStripY             [toolStripCount]int
 	collapsed              []collapsedPanel
 	collapsedHits          []collapsedHit
+	agentTabActive         [4]string
+	agentTabHits           []agentTabHit
+	chatSnapshots          map[string]chatState
 	panelHints             []panelHintHit
 	gitStatusStart         int
 	gitStatusEnd           int
@@ -87,6 +90,8 @@ type Core struct {
 	agentsRunning          int
 	agentsWaiting          int
 	agentsText             string
+	agentsStatusStart      int
+	agentsStatusEnd        int
 	terminalMouseReq       *TerminalMouse
 	leader                 bool
 	gitPrefix              bool
@@ -162,6 +167,7 @@ func New(cfg config.Editor, path string) (*Core, error) {
 	}
 	c.debug.state = DebugIdle
 	c.collapsedHits = make([]collapsedHit, 0, 8)
+	c.agentTabHits = make([]agentTabHit, 0, 8)
 	for i := range c.toolStripY {
 		c.toolStripY[i] = -1
 	}

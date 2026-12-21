@@ -446,8 +446,11 @@ func (c *Core) renderStatus(g *ui.Grid, s edit.Text, prim edit.Range) {
 		x = g.Text(x, y, rx-1, c.lsp.text, th.StatusDim)
 		x = g.Text(x, y, rx-1, "  ", th.Status)
 	}
+	c.agentsStatusStart, c.agentsStatusEnd = 0, 0
 	if c.agentsText != "" {
+		c.agentsStatusStart = x
 		x = g.Text(x, y, rx-1, c.agentsText, th.StatusDim)
+		c.agentsStatusEnd = x
 		x = g.Text(x, y, rx-1, "  ", th.Status)
 	}
 	if len(c.collapsed) > 0 {

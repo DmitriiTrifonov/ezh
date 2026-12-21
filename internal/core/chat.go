@@ -133,11 +133,27 @@ func (c *Core) ShowChat(id, title string, lines []string, busy bool, status stri
 	if id == "" {
 		return
 	}
+	state := terminalState{id: id, title: title, kind: panelChat}
 	if c.chat.id != "" && c.chat.id != id {
-		c.CloseTerminal(c.chat.id)
-		c.chat.vim = chatVimState{}
-		c.chat.input = ""
-		c.chat.cursor = 0
+		previousID := c.chat.id
+		clipboard := c.chat.clipboard
+		c.chat.active = false
+		if c.chatSnapshots == nil {
+			c.chatSnapshots = make(map[string]chatState)
+		}
+		c.chatSnapshots[previousID] = c.chat
+		if saved, ok := c.chatSnapshots[id]; ok {
+			c.chat = saved
+			delete(c.chatSnapshots, id)
+		} else {
+			c.chat = chatState{clipboard: clipboard}
+		}
+		if index := c.terminalIndex(previousID); index >= 0 {
+			previous := &c.terminals[index]
+			previous.tabbed = true
+			state.tabbed = true
+			state.side = previous.side
+		}
 	}
 	c.chat.id = id
 	c.chat.title = title
@@ -153,13 +169,29 @@ func (c *Core) ShowChat(id, title string, lines []string, busy bool, status stri
 	c.chat.goalCol = -1
 	c.chat.follow = true
 	c.chat.top = max(len(c.chat.lines)-1, 0)
-	c.showPanel(terminalState{id: id, title: title, kind: panelChat, status: c.chatStatusLine()})
+	state.status = c.chatStatusLine()
+	c.showPanel(state)
 }
 
-// ChatLine appends one complete transcript line when the matching chat is
-// open. Updates for a closed chat are dropped; the server keeps the history.
+// ChatLine appends one complete transcript line to the active chat or its
+// background tab snapshot. Updates for a closed chat are dropped; the server
+// keeps the history.
 func (c *Core) ChatLine(id, text string) {
-	if !c.chat.active || c.chat.id != id || text == "" {
+	if text == "" {
+		return
+	}
+	if c.chat.id != id {
+		if saved, ok := c.chatSnapshots[id]; ok {
+			saved.lines = append(saved.lines, text)
+			saved.version++
+			if saved.follow {
+				saved.top = max(len(saved.lines)-1, 0)
+			}
+			c.chatSnapshots[id] = saved
+		}
+		return
+	}
+	if !c.chat.active {
 		return
 	}
 	c.chat.lines = append(c.chat.lines, text)
@@ -172,7 +204,22 @@ func (c *Core) ChatLine(id, text string) {
 // ChatAppend appends streamed text to the last transcript line, creating one
 // when the message starts.
 func (c *Core) ChatAppend(id, text string) {
-	if !c.chat.active || c.chat.id != id || text == "" {
+	if text == "" {
+		return
+	}
+	if c.chat.id != id {
+		if saved, ok := c.chatSnapshots[id]; ok {
+			saved.version++
+			if len(saved.lines) == 0 {
+				saved.lines = append(saved.lines, text)
+			} else {
+				saved.lines[len(saved.lines)-1] += text
+			}
+			c.chatSnapshots[id] = saved
+		}
+		return
+	}
+	if !c.chat.active {
 		return
 	}
 	c.chat.version++
@@ -185,7 +232,20 @@ func (c *Core) ChatAppend(id, text string) {
 
 // ClearChat removes the visible transcript while keeping the conversation open.
 func (c *Core) ClearChat(id string) {
-	if !c.chat.active || c.chat.id != id {
+	if c.chat.id != id {
+		if saved, ok := c.chatSnapshots[id]; ok {
+			saved.lines = saved.lines[:0]
+			saved.version++
+			saved.selection = chatSelection{}
+			saved.pressLinkTarget = ""
+			saved.pressDragged = false
+			saved.top = 0
+			saved.follow = true
+			c.chatSnapshots[id] = saved
+		}
+		return
+	}
+	if !c.chat.active {
 		return
 	}
 	c.chat.lines = c.chat.lines[:0]
@@ -199,7 +259,15 @@ func (c *Core) ClearChat(id string) {
 
 // SetChatBusy updates the running state and status line of the chat.
 func (c *Core) SetChatBusy(id string, busy bool, status string) {
-	if !c.chat.active || c.chat.id != id {
+	if c.chat.id != id {
+		if saved, ok := c.chatSnapshots[id]; ok {
+			saved.busy = busy
+			saved.status = status
+			c.chatSnapshots[id] = saved
+		}
+		return
+	}
+	if !c.chat.active {
 		return
 	}
 	c.chat.busy = busy
@@ -209,7 +277,21 @@ func (c *Core) SetChatBusy(id string, busy bool, status string) {
 // CloseChat marks a conversation finished, usually because the agent exited.
 func (c *Core) CloseChat(id, status string) {
 	c.collapsed = removeCollapsed(c.collapsed, id)
-	if !c.chat.active || c.chat.id != id {
+	if c.chat.id != id {
+		if saved, ok := c.chatSnapshots[id]; ok {
+			saved.busy = false
+			saved.closed = true
+			saved.vim = chatVimState{}
+			saved.status = status
+			if status != "" {
+				saved.lines = append(saved.lines, status)
+				saved.version++
+			}
+			c.chatSnapshots[id] = saved
+		}
+		return
+	}
+	if !c.chat.active {
 		return
 	}
 	c.chat.busy = false
@@ -781,7 +863,7 @@ func (c *Core) chatRows() int {
 	if c.chat.id != "" {
 		if index := c.terminalIndex(c.chat.id); index >= 0 {
 			_, _, w, h := c.terminalRect(index)
-			return max(h-chatInputRows(c.chat.input, w)-1, 1)
+			return max(h-chatInputRows(c.chat.input, w)-1-c.agentTabRows(&c.terminals[index]), 1)
 		}
 	}
 	return max(c.h-3, 1)

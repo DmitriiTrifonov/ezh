@@ -56,6 +56,7 @@ type terminalState struct {
 	status    string
 	kind      panelKind
 	side      string
+	tabbed    bool
 	frame     term.Frame
 	scrolled  bool
 	scrollTop int
@@ -141,19 +142,32 @@ func (c *Core) ShowTerminal(id, title string, frame term.Frame) {
 
 // showPanel adds or replaces a visible panel and focuses it.
 func (c *Core) showPanel(state terminalState) {
+	index := c.terminalIndex(state.id)
 	if state.side == "" {
-		state.side = c.panelSide(state)
-	}
-	found := false
-	for i := range c.terminals {
-		if c.terminals[i].id == state.id {
-			c.terminals[i] = state
-			found = true
-			break
+		if index >= 0 {
+			state.side = c.terminals[index].side
+		} else {
+			state.side = c.panelSide(state)
 		}
 	}
-	if !found {
+	if index >= 0 {
+		state.tabbed = state.tabbed || c.terminals[index].tabbed
+		c.terminals[index] = state
+	} else {
 		c.terminals = append(c.terminals, state)
+		c.terminalLayoutDirty = true
+	}
+	if !state.tabbed {
+		for i, panel := range c.terminals {
+			if i != index && panel.id != state.id && panel.tabbed && isAgentPanel(panel) && c.panelSide(panel) == c.panelSide(state) {
+				state.tabbed = true
+				c.terminals[c.terminalIndex(state.id)].tabbed = true
+				break
+			}
+		}
+	}
+	if state.tabbed {
+		c.agentTabActive[dockIndex(c.panelSide(state))] = state.id
 		c.terminalLayoutDirty = true
 	}
 	c.collapsed = removeCollapsed(c.collapsed, state.id)
@@ -218,6 +232,9 @@ func (c *Core) collapseTerminal(id string) bool {
 	if panel.kind == panelChat && c.chat.id == id {
 		c.chat.active = false
 	}
+	if panel.tabbed {
+		c.agentTabActive[dockIndex(c.panelSide(panel))] = ""
+	}
 	c.terminals = append(c.terminals[:index], c.terminals[index+1:]...)
 	if c.terminal.id == id {
 		c.terminal.id = ""
@@ -246,12 +263,17 @@ func removeCollapsed(list []collapsedPanel, id string) []collapsedPanel {
 func (c *Core) CloseTerminal(id string) bool {
 	c.clearAgentSessionAuto(id)
 	c.collapsed = removeCollapsed(c.collapsed, id)
+	delete(c.chatSnapshots, id)
 	if c.chat.id == id {
 		c.chat.active = false
 	}
 	index := c.terminalIndex(id)
 	if index < 0 {
 		return false
+	}
+	panel := c.terminals[index]
+	if panel.tabbed {
+		c.agentTabActive[dockIndex(c.panelSide(panel))] = ""
 	}
 	c.terminals = append(c.terminals[:index], c.terminals[index+1:]...)
 	if c.terminal.id == id {
@@ -279,34 +301,39 @@ func (c *Core) FocusEditor() {
 
 // FocusTerminal focuses a visible panel without changing its screen.
 func (c *Core) FocusTerminal(id string) {
-	for _, panel := range c.terminals {
-		if panel.id == id {
-			c.terminal = panel
-			c.lastTerminalID = id
-			if c.terminalFull {
-				c.terminalLayoutDirty = true
-			}
-			return
-		}
+	index := c.terminalIndex(id)
+	if index < 0 {
+		return
+	}
+	panel := c.terminals[index]
+	if panel.kind == panelChat && c.chat.id != id {
+		c.agentReq = &AgentRequest{Action: AgentShow, ID: id}
+		return
+	}
+	if panel.tabbed {
+		c.selectAgentTab(id)
+		index = c.terminalIndex(id)
+		panel = c.terminals[index]
+	}
+	c.terminal = panel
+	c.lastTerminalID = id
+	if c.terminalFull || panel.tabbed {
+		c.terminalLayoutDirty = true
 	}
 }
 
 // FocusNextTerminal cycles through visible panels.
 func (c *Core) FocusNextTerminal() bool {
-	if len(c.terminals) == 0 {
-		return false
-	}
-	index := 0
-	for i, panel := range c.terminals {
-		if panel.id == c.terminal.id {
-			index = (i + 1) % len(c.terminals)
-			break
+	current := c.terminalIndex(c.terminal.id)
+	for step := 1; step <= len(c.terminals); step++ {
+		index := (current + step + len(c.terminals)) % len(c.terminals)
+		if !c.panelVisible(index) {
+			continue
 		}
+		c.FocusTerminal(c.terminals[index].id)
+		return true
 	}
-	c.terminal = c.terminals[index]
-	c.lastTerminalID = c.terminal.id
-	c.terminalLayoutDirty = true
-	return true
+	return false
 }
 
 // ToggleTerminalFull expands the focused panel to the whole screen and back.
@@ -328,6 +355,10 @@ func (c *Core) ToggleTerminalFull() bool {
 	}
 	if index < 0 {
 		index = 0
+	}
+	if c.terminals[index].tabbed {
+		c.selectAgentTab(c.terminals[index].id)
+		index = c.terminalIndex(c.terminals[index].id)
 	}
 	c.terminal = c.terminals[index]
 	c.lastTerminalID = c.terminal.id
@@ -600,10 +631,21 @@ func (c *Core) editorArea() (int, int, int, int) {
 }
 
 func (c *Core) terminalRect(index int) (int, int, int, int) {
-	side := c.panelSide(c.terminals[index])
-	pos, count := 0, 0
+	target := c.terminals[index]
+	side := c.panelSide(target)
+	pos, count, groupPos := 0, 0, -1
 	for i, panel := range c.terminals {
 		if c.panelSide(panel) != side {
+			continue
+		}
+		if panel.tabbed && isAgentPanel(panel) {
+			if groupPos < 0 {
+				groupPos = count
+				count++
+			}
+			if target.tabbed && isAgentPanel(target) {
+				pos = groupPos
+			}
 			continue
 		}
 		if i == index {
@@ -639,25 +681,32 @@ func (c *Core) terminalRect(index int) (int, int, int, int) {
 // panel is the only visible one while it is expanded.
 func (c *Core) TerminalSizes() []TerminalPanelSize {
 	if index := c.fullTerminalIndex(); index >= 0 {
-		return []TerminalPanelSize{{ID: c.terminals[index].id, Width: max(c.w, 1), Height: max(c.h-1, 1)}}
+		panel := &c.terminals[index]
+		if panel.kind != panelTerminal {
+			return nil
+		}
+		return []TerminalPanelSize{{ID: panel.id, Width: max(c.w, 1), Height: max(c.h-1-c.agentTabRows(panel), 1)}}
 	}
-	out := make([]TerminalPanelSize, len(c.terminals))
+	out := make([]TerminalPanelSize, 0, len(c.terminals))
 	for i, panel := range c.terminals {
+		if panel.kind != panelTerminal || !c.panelVisible(i) {
+			continue
+		}
 		_, _, w, h := c.terminalRect(i)
-		out[i] = TerminalPanelSize{ID: panel.id, Width: max(w, 1), Height: max(h-1, 1)}
+		out = append(out, TerminalPanelSize{ID: panel.id, Width: max(w, 1), Height: max(h-1-c.agentTabRows(&c.terminals[i]), 1)})
 	}
 	return out
 }
 
 // TerminalSize is the PTY size of the focused panel.
 func (c *Core) TerminalSize() (int, int) {
-	if c.fullTerminalIndex() >= 0 {
-		return max(c.w, 1), max(c.h-1, 1)
+	if index := c.fullTerminalIndex(); index >= 0 {
+		return max(c.w, 1), max(c.h-1-c.agentTabRows(&c.terminals[index]), 1)
 	}
 	for i, panel := range c.terminals {
 		if panel.id == c.terminal.id {
 			_, _, w, h := c.terminalRect(i)
-			return max(w, 1), max(h-1, 1)
+			return max(w, 1), max(h-1-c.agentTabRows(&c.terminals[i]), 1)
 		}
 	}
 	return 80, 24
@@ -1042,24 +1091,36 @@ func (c *Core) componentMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 }
 
 func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h int, focused bool) ui.Cursor {
+	previousChat := c.chat
+	swapChat := panel.kind == panelChat && panel.id != c.chat.id
+	if swapChat {
+		if saved, ok := c.chatSnapshots[panel.id]; ok {
+			c.chat = saved
+		} else {
+			c.chat = chatState{id: panel.id, title: panel.title}
+		}
+	}
 	g.Fill(x, y, w, h, ' ', c.theme.Text)
-	rows := max(h-1, 0)
+	tabRows := c.agentTabRows(panel)
+	c.renderAgentTabs(g, panel, x, y, w)
+	contentY := y + tabRows
+	rows := max(h-1-tabRows, 0)
 	cur := ui.Cursor{Shape: ui.CursorHidden}
 	switch panel.kind {
 	case panelProject:
-		c.renderProjectTile(g, x, y, w, rows, focused)
+		c.renderProjectTile(g, x, contentY, w, rows, focused)
 	case panelDebug:
-		c.renderDebugTile(g, x, y, w, rows, focused)
+		c.renderDebugTile(g, x, contentY, w, rows, focused)
 	case panelGit:
-		cur = c.renderGitTile(g, x, y, w, rows, focused)
+		cur = c.renderGitTile(g, x, contentY, w, rows, focused)
 	case panelChat:
-		cur = c.renderChatTile(g, x, y, w, rows, focused)
+		cur = c.renderChatTile(g, x, contentY, w, rows, focused)
 	case panelProblems:
-		c.renderProblemsTile(g, x, y, w, rows, focused)
+		c.renderProblemsTile(g, x, contentY, w, rows, focused)
 	case panelCommit:
-		cur = c.renderCommitTile(g, x, y, w, rows, focused)
+		cur = c.renderCommitTile(g, x, contentY, w, rows, focused)
 	case panelTest:
-		c.renderTestTile(g, x, y, w, rows, focused)
+		c.renderTestTile(g, x, contentY, w, rows, focused)
 	default:
 		f := &panel.frame
 		for row := 0; row < min(rows, f.Height); row++ {
@@ -1069,43 +1130,48 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 				if panel.sel.contains(row, col) {
 					st.Bg = c.theme.Selection.Bg
 				}
-				g.Set(x+col, y+row, cell.Ch, st)
+				g.Set(x+col, contentY+row, cell.Ch, st)
 			}
 		}
 	}
+	statusY := y + h - 1
 	statusStyle := c.theme.Status
 	if focused {
 		statusStyle = c.theme.ModeNormal
 	}
-	g.Fill(x, y+rows, w, 1, ' ', statusStyle)
+	g.Fill(x, statusY, w, 1, ' ', statusStyle)
 	var statusEnd int
 	switch panel.kind {
 	case panelDebug:
-		statusEnd = g.Text(x, y+rows, x+w, c.debugStatusLine(), statusStyle)
+		statusEnd = g.Text(x, statusY, x+w, c.debugStatusLine(), statusStyle)
 	case panelGit:
-		statusEnd = g.Text(x, y+rows, x+w, c.gitTileStatusLine(), statusStyle)
+		statusEnd = g.Text(x, statusY, x+w, c.gitTileStatusLine(), statusStyle)
 	case panelChat:
-		statusEnd = g.Text(x, y+rows, x+w, panel.title, statusStyle)
-		statusEnd = g.Text(statusEnd, y+rows, x+w, " · ", statusStyle)
-		statusEnd = g.Text(statusEnd, y+rows, x+w, c.chatStatusLine(), statusStyle)
+		statusEnd = g.Text(x, statusY, x+w, panel.title, statusStyle)
+		statusEnd = g.Text(statusEnd, statusY, x+w, " · ", statusStyle)
+		statusEnd = g.Text(statusEnd, statusY, x+w, c.chatStatusLine(), statusStyle)
 		if modeLabel := c.chatVimModeLabel(); modeLabel != "" {
-			statusEnd = g.Text(statusEnd, y+rows, x+w, modeLabel, statusStyle)
+			statusEnd = g.Text(statusEnd, statusY, x+w, modeLabel, statusStyle)
 		}
 	case panelTest:
-		statusEnd = g.Text(x, y+rows, x+w, c.testStatusLine(), statusStyle)
+		statusEnd = g.Text(x, statusY, x+w, c.testStatusLine(), statusStyle)
 	default:
-		statusEnd = g.Text(x, y+rows, x+w, panel.status, statusStyle)
+		statusEnd = g.Text(x, statusY, x+w, panel.status, statusStyle)
 	}
 	if panel.scrolled {
-		statusEnd = g.Text(x, y+rows, x+w, " SCROLLBACK ", statusStyle)
-		statusEnd = g.Text(statusEnd, y+rows, x+w, panel.title, statusStyle)
+		statusEnd = g.Text(x, statusY, x+w, " SCROLLBACK ", statusStyle)
+		statusEnd = g.Text(statusEnd, statusY, x+w, panel.title, statusStyle)
 	}
 	// Close button in the last status cell.
-	g.Set(x+w-1, y+rows, '×', c.theme.Error)
-	c.renderPanelHints(g, panel, x, y+rows, w, statusEnd, focused, statusStyle)
+	g.Set(x+w-1, statusY, '×', c.theme.Error)
+	c.renderPanelHints(g, panel, x, statusY, w, statusEnd, focused, statusStyle)
 	f := &panel.frame
 	if panel.kind == panelTerminal && focused && !panel.scrolled && f.CursorVisible && f.CursorX >= 0 && f.CursorX < w && f.CursorY >= 0 && f.CursorY < rows {
-		cur = ui.Cursor{X: x + f.CursorX, Y: y + f.CursorY, Shape: ui.CursorBar}
+		cur = ui.Cursor{X: x + f.CursorX, Y: contentY + f.CursorY, Shape: ui.CursorBar}
+	}
+	if swapChat {
+		c.chatSnapshots[panel.id] = c.chat
+		c.chat = previousChat
 	}
 	return cur
 }
@@ -1306,9 +1372,22 @@ func (c *Core) terminalMouse(m Mouse) bool {
 				c.collapseTerminal(panel.id)
 				return true
 			}
+			tabRows := c.agentTabRows(panel)
+			if tabRows > 0 && m.Y == 0 {
+				if id, ok := c.agentTabAt(m.X, m.Y); ok {
+					if m.Action == Context {
+						c.openAgentMenu(m.X, m.Y, id)
+					} else if m.Action == Press {
+						c.FocusTerminal(id)
+					}
+				}
+				return true
+			}
 			// The bottom row is the status bar: close button and clickable hints.
 			if m.Y == c.h-1 {
-				if m.Action == Press {
+				if m.Action == Context && isAgentPanel(*panel) {
+					c.openAgentMenu(m.X, m.Y, panel.id)
+				} else if m.Action == Press {
 					if m.X == c.w-1 {
 						c.closePanel(panel.id)
 					} else {
@@ -1318,19 +1397,25 @@ func (c *Core) terminalMouse(m Mouse) bool {
 				return true
 			}
 			if panel.kind != panelTerminal {
-				c.componentMouse(panel, 0, 0, c.w, c.h, m)
+				if panel.kind == panelChat && panel.id != c.chat.id {
+					if m.Action == Press || m.Action == Context {
+						c.FocusTerminal(panel.id)
+					}
+					return true
+				}
+				c.componentMouse(panel, 0, tabRows, c.w, c.h-tabRows, m)
 				return true
 			}
-			c.handleTerminalPanelMouse(panel, m.X, m.Y, m)
+			c.handleTerminalPanelMouse(panel, m.X, m.Y-tabRows, m)
 			return true
 		}
 	}
 	// Continue an active PTY drag even if the pointer leaves the panel bounds.
 	if m.Action == Drag || m.Action == Release {
 		for i := range c.terminals {
-			if c.terminals[i].kind == panelTerminal && c.terminals[i].sel.dragging {
+			if c.panelVisible(i) && c.terminals[i].kind == panelTerminal && c.terminals[i].sel.dragging {
 				x, y, _, _ := c.terminalRect(i)
-				c.handleTerminalPanelMouse(&c.terminals[i], m.X-x, m.Y-y, m)
+				c.handleTerminalPanelMouse(&c.terminals[i], m.X-x, m.Y-y-c.agentTabRows(&c.terminals[i]), m)
 				return true
 			}
 		}
@@ -1377,6 +1462,9 @@ func (c *Core) terminalMouse(m Mouse) bool {
 		}
 	}
 	for i := range c.terminals {
+		if !c.panelVisible(i) {
+			continue
+		}
 		panel := &c.terminals[i]
 		x, y, w, h := c.terminalRect(i)
 		if m.X >= x && m.X < x+w && m.Y >= y && m.Y < y+h {
@@ -1385,10 +1473,23 @@ func (c *Core) terminalMouse(m Mouse) bool {
 				c.collapseTerminal(panel.id)
 				return true
 			}
+			tabRows := c.agentTabRows(panel)
+			if tabRows > 0 && m.Y == y {
+				if id, ok := c.agentTabAt(m.X, m.Y); ok {
+					if m.Action == Context {
+						c.openAgentMenu(m.X, m.Y, id)
+					} else if m.Action == Press {
+						c.FocusTerminal(id)
+					}
+				}
+				return true
+			}
 			// The bottom row is the status bar: close button and clickable hints;
 			// clicking empty status space focuses the panel.
 			if m.Y == y+h-1 {
-				if m.Action == Press {
+				if m.Action == Context && isAgentPanel(*panel) {
+					c.openAgentMenu(m.X, m.Y, panel.id)
+				} else if m.Action == Press {
 					if m.X == x+w-1 {
 						c.closePanel(panel.id)
 					} else if !c.triggerPanelHint(panel.id, m.X, m.Y) {
@@ -1398,7 +1499,13 @@ func (c *Core) terminalMouse(m Mouse) bool {
 				return true
 			}
 			if panel.kind != panelTerminal {
-				c.componentMouse(panel, x, y, w, h, m)
+				if panel.kind == panelChat && panel.id != c.chat.id {
+					if m.Action == Press || m.Action == Context {
+						c.FocusTerminal(panel.id)
+					}
+					return true
+				}
+				c.componentMouse(panel, x, y+tabRows, w, h-tabRows, m)
 				return true
 			}
 			if m.Action == Press || m.Action == Context {
@@ -1407,7 +1514,7 @@ func (c *Core) terminalMouse(m Mouse) bool {
 			if m.Action == WheelUp || m.Action == WheelDown {
 				c.FocusTerminal(panel.id)
 			}
-			c.handleTerminalPanelMouse(panel, m.X-x, m.Y-y, m)
+			c.handleTerminalPanelMouse(panel, m.X-x, m.Y-y-tabRows, m)
 			return true
 		}
 	}

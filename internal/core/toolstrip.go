@@ -137,13 +137,18 @@ func (c *Core) toolStripMouse(m Mouse) bool {
 	if w == 0 || c.fullTerminalIndex() >= 0 || m.X < 0 || m.X >= w {
 		return false
 	}
-	if m.Action != Press {
+	if m.Action != Press && m.Action != Context {
 		return true
 	}
 	rows := c.toolStripRows()
 	for i, y := range rows {
 		if y == m.Y {
-			c.toggleToolStripItem(toolStripItems[i])
+			item := toolStripItems[i]
+			if item.name == "agent" && m.Action == Context {
+				c.openAgentMenu(m.X, m.Y, "")
+			} else if m.Action == Press {
+				c.toggleToolStripItem(item)
+			}
 			return true
 		}
 	}
