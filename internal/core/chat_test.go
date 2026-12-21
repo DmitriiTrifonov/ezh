@@ -974,3 +974,29 @@ func TestChatUsageAllowedWhileBusyAndInVimMode(t *testing.T) {
 		t.Fatalf("/usage from Vim mode while busy = (%+v, %v), want ChatUsage", req, ok)
 	}
 }
+
+func TestChatModelAndEffortCommands(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.ShowChat("acp-1", "agent", []string{"connected"}, false, "")
+
+	keys(c, "/model carbon<CR>")
+	req, ok := c.TakeChatRequest()
+	if !ok || req.Kind != ChatConfig || req.ID != "acp-1" || req.Text != "/model carbon" {
+		t.Fatalf("/model carbon = (%+v, %v), want ChatConfig", req, ok)
+	}
+	if len(c.chat.lines) != 1 {
+		t.Fatalf("ChatConfig should not append local you: line, got %v", c.chat.lines)
+	}
+
+	keys(c, "<C-g>i/effort high<Esc><CR>")
+	req, ok = c.TakeChatRequest()
+	if !ok || req.Kind != ChatConfig || req.Text != "/effort high" {
+		t.Fatalf("/effort from Vim mode = (%+v, %v), want ChatConfig", req, ok)
+	}
+
+	c.SetChatBusy("acp-1", true, "working")
+	keys(c, "<Esc>/model<CR>")
+	if _, ok := c.TakeChatRequest(); ok {
+		t.Fatal("/model should not fire while busy")
+	}
+}

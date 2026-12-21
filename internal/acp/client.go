@@ -106,6 +106,94 @@ type PromptResult struct {
 	Usage      *TurnUsage `json:"usage,omitempty"`
 }
 
+// ConfigOptionValue is one selectable value for a session configuration option.
+type ConfigOptionValue struct {
+	Value       string `json:"value"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Group       string `json:"group,omitempty"`
+}
+
+// ConfigSelectOptions unmarshals either a flat list of ConfigOptionValue or a
+// list of grouped option buckets ({group, name, options: [...]}) as defined by
+// the ACP session config options specification.
+type ConfigSelectOptions []ConfigOptionValue
+
+func (o *ConfigSelectOptions) UnmarshalJSON(data []byte) error {
+	var raw []json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	out := make([]ConfigOptionValue, 0, len(raw))
+	for _, item := range raw {
+		var entry struct {
+			Value       string              `json:"value"`
+			Name        string              `json:"name"`
+			Description string              `json:"description,omitempty"`
+			Group       string              `json:"group,omitempty"`
+			Options     []ConfigOptionValue `json:"options,omitempty"`
+		}
+		if err := json.Unmarshal(item, &entry); err != nil {
+			continue
+		}
+		if len(entry.Options) > 0 {
+			groupName := entry.Name
+			if groupName == "" {
+				groupName = entry.Group
+			}
+			for _, sub := range entry.Options {
+				if sub.Group == "" {
+					sub.Group = groupName
+				}
+				out = append(out, sub)
+			}
+			continue
+		}
+		if entry.Value != "" || entry.Name != "" {
+			out = append(out, ConfigOptionValue{
+				Value:       entry.Value,
+				Name:        entry.Name,
+				Description: entry.Description,
+				Group:       entry.Group,
+			})
+		}
+	}
+	*o = out
+	return nil
+}
+
+// ConfigOption is one dynamic session selector advertised by an ACP agent
+// (for example category "model", "thought_level", or "mode").
+type ConfigOption struct {
+	ID           string              `json:"id"`
+	Name         string              `json:"name"`
+	Description  string              `json:"description,omitempty"`
+	Category     string              `json:"category,omitempty"`
+	Type         string              `json:"type"`
+	CurrentValue string              `json:"currentValue"`
+	Options      ConfigSelectOptions `json:"options,omitempty"`
+}
+
+// ModelInfo describes one model in the legacy session/new models list.
+type ModelInfo struct {
+	ModelID     string `json:"modelId"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// SessionModels is the optional models block returned by session/new.
+type SessionModels struct {
+	CurrentModelID  string      `json:"currentModelId"`
+	AvailableModels []ModelInfo `json:"availableModels"`
+}
+
+// SessionInfo is the full answer to session/new.
+type SessionInfo struct {
+	SessionID     string         `json:"sessionId"`
+	ConfigOptions []ConfigOption `json:"configOptions,omitempty"`
+	Models        *SessionModels `json:"models,omitempty"`
+}
+
 // SessionUpdate is the update object of a session/update notification. Fields
 // not relevant to its SessionUpdate variant stay empty.
 type SessionUpdate struct {
@@ -121,6 +209,7 @@ type SessionUpdate struct {
 	CurrentModeID     string             `json:"currentModeId,omitempty"`
 	Locations         []ToolLocation     `json:"locations,omitempty"`
 	AvailableCommands []AvailableCommand `json:"availableCommands,omitempty"`
+	ConfigOptions     []ConfigOption     `json:"configOptions,omitempty"`
 	Used              int64              `json:"used,omitempty"`
 	Size              int64              `json:"size,omitempty"`
 	Cost              *Cost              `json:"cost,omitempty"`
@@ -294,22 +383,61 @@ func (s *Session) Initialize(ctx context.Context, client Implementation) (Initia
 // NewSession creates a conversation rooted at cwd. No MCP servers are
 // advertised: the agent edits files in its working directory directly.
 func (s *Session) NewSession(ctx context.Context, cwd string) (string, error) {
-	var out struct {
-		SessionID string `json:"sessionId"`
-	}
+	info, err := s.NewSessionDetailed(ctx, cwd)
+	return info.SessionID, err
+}
+
+// NewSessionDetailed creates a conversation rooted at cwd and returns the full
+// session metadata, including advertised configOptions and models.
+func (s *Session) NewSessionDetailed(ctx context.Context, cwd string) (SessionInfo, error) {
+	var out SessionInfo
 	if err := s.request(ctx, "session/new", map[string]any{
 		"cwd":        cwd,
 		"mcpServers": []any{},
 	}, &out); err != nil {
-		return "", err
+		return SessionInfo{}, err
 	}
 	if out.SessionID == "" {
-		return "", errors.New("acp: session/new returned no session id")
+		return SessionInfo{}, errors.New("acp: session/new returned no session id")
 	}
 	s.mu.Lock()
 	s.sessionID = out.SessionID
 	s.mu.Unlock()
-	return out.SessionID, nil
+	return out, nil
+}
+
+// SetConfigOption updates one dynamic session config option (such as "model"
+// or "thought_level") and returns the refreshed configOptions returned by the
+// agent.
+func (s *Session) SetConfigOption(ctx context.Context, configID, value string) ([]ConfigOption, error) {
+	id := s.SessionID()
+	if id == "" {
+		return nil, errors.New("acp: no session")
+	}
+	var out struct {
+		ConfigOptions []ConfigOption `json:"configOptions"`
+	}
+	if err := s.request(ctx, "session/set_config_option", map[string]any{
+		"sessionId": id,
+		"configId":  configID,
+		"value":     value,
+	}, &out); err != nil {
+		return nil, err
+	}
+	return out.ConfigOptions, nil
+}
+
+// SetModel updates the active model via the legacy session/set_model method
+// for agents that expose models without configOptions.
+func (s *Session) SetModel(ctx context.Context, modelID string) error {
+	id := s.SessionID()
+	if id == "" {
+		return errors.New("acp: no session")
+	}
+	return s.request(ctx, "session/set_model", map[string]any{
+		"sessionId": id,
+		"modelId":   modelID,
+	}, nil)
 }
 
 // Prompt sends one user message and waits for the turn to finish. The turn's

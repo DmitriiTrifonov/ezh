@@ -19,6 +19,7 @@ const (
 	ChatCancel                     // cancel the running prompt turn
 	ChatClose                      // stop the agent and close the conversation
 	ChatUsage                      // display live usage/context stats without blocking
+	ChatConfig                     // handle local ACP config commands (/model, /effort)
 )
 
 // ChatRequest is one action the ACP chat window needs from the server. The
@@ -453,12 +454,43 @@ func isChatUsageCommand(s string) bool {
 	return trimmed == "/usage" || strings.HasPrefix(trimmed, "/usage ")
 }
 
+func isChatConfigCommand(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if !strings.HasPrefix(trimmed, "/") {
+		return false
+	}
+	name := trimmed[1:]
+	if idx := strings.IndexAny(name, " \t\n"); idx >= 0 {
+		name = name[:idx]
+	}
+	switch strings.ToLower(name) {
+	case "model", "effort":
+		return true
+	}
+	return false
+}
+
 func (c *Core) submitChatInput() {
 	if c.chat.closed || c.chat.input == "" || c.chat.id == "" {
 		return
 	}
 	if isChatUsageCommand(c.chat.input) {
 		c.chatReq = &ChatRequest{Kind: ChatUsage, ID: c.chat.id, Text: strings.TrimSpace(c.chat.input)}
+		c.chat.input = ""
+		c.chat.cursor = 0
+		c.chat.goalCol = -1
+		if c.chat.vim.active {
+			c.resetChatVimBuffer()
+		}
+		c.chat.follow = true
+		return
+	}
+	if isChatConfigCommand(c.chat.input) {
+		if c.chat.busy {
+			c.info("agent is busy (/usage works now, Ctrl-c cancels)")
+			return
+		}
+		c.chatReq = &ChatRequest{Kind: ChatConfig, ID: c.chat.id, Text: strings.TrimSpace(c.chat.input)}
 		c.chat.input = ""
 		c.chat.cursor = 0
 		c.chat.goalCol = -1

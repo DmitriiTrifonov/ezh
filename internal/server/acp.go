@@ -61,6 +61,8 @@ type acpAgent struct {
 	exitCode          int
 	messageKey        string
 	availableCommands []acp.AvailableCommand
+	configOptions     []acp.ConfigOption
+	models            *acp.SessionModels
 	usage             acpUsage
 }
 
@@ -205,8 +207,9 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	hello, err := cli.Initialize(ctx, acp.Implementation{Name: "ezh", Version: s.clientVersion()})
+	var sess acp.SessionInfo
 	if err == nil {
-		_, err = cli.NewSession(ctx, dir)
+		sess, err = cli.NewSessionDetailed(ctx, dir)
 	}
 	if err != nil {
 		s.removeACP(id)
@@ -219,9 +222,13 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 	}
 
 	a.mu.Lock()
+	a.setSessionMetaLocked(sess)
 	a.lines = append(a.lines, "connected to "+strings.Join(command, " "))
 	if hello.AgentInfo.Name != "" {
 		a.lines = append(a.lines, "agent: "+strings.TrimSpace(hello.AgentInfo.Name+" "+hello.AgentInfo.Version))
+	}
+	if banner := formatModelEffortBanner(a.currentModelEffortLocked()); banner != "" {
+		a.lines = append(a.lines, banner)
 	}
 	if worktree != "" {
 		a.lines = append(a.lines, "worktree: "+dir+" (branch "+worktree+")")
@@ -425,6 +432,8 @@ func (s *Session) handleChatRequest(req core.ChatRequest) {
 		}
 	case core.ChatUsage:
 		go a.showUsage()
+	case core.ChatConfig:
+		go a.handleConfigCommand(req.Text)
 	case core.ChatCancel:
 		a.cli.Cancel()
 		s.cancelApprovals(a.id)
@@ -499,6 +508,10 @@ func (a *acpAgent) prompt(text string) {
 	}
 	if trimmed == "/usage" || strings.HasPrefix(trimmed, "/usage ") {
 		a.showUsage()
+		return
+	}
+	if _, _, isCfg := parseConfigCommand(text); isCfg {
+		a.handleConfigCommand(text)
 		return
 	}
 	compactCmd, compactRest, isCompact := parseCompactCommand(text)
@@ -593,6 +606,7 @@ func (a *acpAgent) showUsage() {
 	closed := a.closed
 	u := a.usage
 	cmds := append([]acp.AvailableCommand(nil), a.availableCommands...)
+	modelLabel, effortLabel := a.currentModelEffortLocked()
 	a.mu.Unlock()
 
 	now := time.Now()
@@ -615,6 +629,13 @@ func (a *acpAgent) showUsage() {
 	var b strings.Builder
 	b.WriteString("usage: ")
 	b.WriteString(state)
+	if modelLabel != "" && effortLabel != "" {
+		fmt.Fprintf(&b, "\n  model: %s (effort: %s)", modelLabel, effortLabel)
+	} else if modelLabel != "" {
+		fmt.Fprintf(&b, "\n  model: %s", modelLabel)
+	} else if effortLabel != "" {
+		fmt.Fprintf(&b, "\n  effort: %s", effortLabel)
+	}
 
 	if u.hasContext && u.contextSize > 0 {
 		pct := float64(u.contextUsed) * 100 / float64(u.contextSize)
@@ -765,7 +786,7 @@ func (a *acpAgent) clearSession() {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	_, err := a.cli.NewSession(ctx, a.dir)
+	sess, err := a.cli.NewSessionDetailed(ctx, a.dir)
 	cancel()
 	if err != nil {
 		a.mu.Lock()
@@ -777,6 +798,7 @@ func (a *acpAgent) clearSession() {
 	}
 
 	a.mu.Lock()
+	a.setSessionMetaLocked(sess)
 	a.lines = a.lines[:0]
 	a.messageKey = ""
 	a.busy = false
@@ -867,6 +889,10 @@ func (a *acpAgent) update(u acp.SessionUpdate) {
 	case "available_commands_update":
 		a.mu.Lock()
 		a.availableCommands = append(a.availableCommands[:0], u.AvailableCommands...)
+		a.mu.Unlock()
+	case "config_option_update":
+		a.mu.Lock()
+		a.configOptions = append(a.configOptions[:0], u.ConfigOptions...)
 		a.mu.Unlock()
 	case "usage_update":
 		a.mu.Lock()

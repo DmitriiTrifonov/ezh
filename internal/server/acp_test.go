@@ -29,6 +29,36 @@ func TestACPServerHelperProcess(t *testing.T) {
 	var promptID json.RawMessage
 	sessionID := ""
 	sessionCount := 0
+	cfgModel := "gemini-4-neon"
+	cfgEffort := "high"
+	buildConfigOptions := func() []map[string]any {
+		effortOpts := []map[string]string{
+			{"value": "low", "name": "Low"},
+			{"value": "medium", "name": "Medium"},
+			{"value": "high", "name": "High"},
+			{"value": "xhigh", "name": "Extra"},
+		}
+		if cfgModel == "gemini-4-carbon" {
+			effortOpts = effortOpts[:3]
+			if cfgEffort == "xhigh" {
+				cfgEffort = "high"
+			}
+		}
+		return []map[string]any{
+			{
+				"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": cfgModel,
+				"options": []map[string]string{
+					{"value": "gemini-4-neon", "name": "Gemini Neon"},
+					{"value": "gemini-4-carbon", "name": "Gemini Carbon"},
+					{"value": "claude-opus-5-5", "name": "Claude Opus 5.5"},
+				},
+			},
+			{
+				"id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": cfgEffort,
+				"options": effortOpts,
+			},
+		}
+	}
 	for in.Scan() {
 		var m struct {
 			JSONRPC string          `json:"jsonrpc"`
@@ -81,9 +111,22 @@ func TestACPServerHelperProcess(t *testing.T) {
 		case "session/new":
 			sessionCount++
 			sessionID = fmt.Sprintf("s%d", sessionCount)
+			res := map[string]any{"sessionId": sessionID}
+			if os.Getenv("EZH_TEST_ACP_CONFIG") == "1" {
+				res["configOptions"] = buildConfigOptions()
+			}
+			if os.Getenv("EZH_TEST_ACP_LEGACY_MODELS") == "1" {
+				res["models"] = map[string]any{
+					"currentModelId": "legacy-fast",
+					"availableModels": []map[string]string{
+						{"modelId": "legacy-fast", "name": "Legacy Fast"},
+						{"modelId": "legacy-pro", "name": "Legacy Pro"},
+					},
+				}
+			}
 			_ = enc.Encode(map[string]any{
 				"jsonrpc": "2.0", "id": m.ID,
-				"result": map[string]any{"sessionId": sessionID},
+				"result": res,
 			})
 			if rawCmds := os.Getenv("EZH_TEST_ACP_COMMANDS"); rawCmds != "" {
 				var cmds []map[string]string
@@ -104,6 +147,39 @@ func TestACPServerHelperProcess(t *testing.T) {
 					},
 				})
 			}
+		case "session/set_config_option":
+			var p struct {
+				SessionID string `json:"sessionId"`
+				ConfigID  string `json:"configId"`
+				Value     string `json:"value"`
+			}
+			_ = json.Unmarshal(m.Params, &p)
+			switch p.ConfigID {
+			case "model":
+				cfgModel = p.Value
+			case "thought_level":
+				cfgEffort = p.Value
+			}
+			opts := buildConfigOptions()
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0", "method": "session/update",
+				"params": map[string]any{
+					"sessionId": p.SessionID,
+					"update": map[string]any{
+						"sessionUpdate": "config_option_update",
+						"configOptions": opts,
+					},
+				},
+			})
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0", "id": m.ID,
+				"result": map[string]any{"configOptions": opts},
+			})
+		case "session/set_model":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0", "id": m.ID,
+				"result": map[string]any{},
+			})
 		case "session/prompt":
 			promptID = append(json.RawMessage(nil), m.ID...)
 			var p struct {

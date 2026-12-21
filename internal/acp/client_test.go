@@ -71,9 +71,88 @@ func TestACPHelperProcess(t *testing.T) {
 				},
 			})
 		case "session/new":
+			res := map[string]any{"sessionId": "s1"}
+			if os.Getenv("GO_WANT_ACP_CONFIG") == "1" {
+				res["configOptions"] = []map[string]any{
+					{
+						"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "gemini-4-neon",
+						"options": []map[string]any{
+							{"group": "gemini", "name": "Gemini", "options": []map[string]string{
+								{"value": "gemini-4-neon", "name": "Gemini Neon"},
+								{"value": "gemini-4-carbon", "name": "Gemini Carbon"},
+							}},
+						},
+					},
+					{
+						"id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": "high",
+						"options": []map[string]string{
+							{"value": "low", "name": "Low"},
+							{"value": "medium", "name": "Medium"},
+							{"value": "high", "name": "High"},
+							{"value": "xhigh", "name": "Extra"},
+						},
+					},
+				}
+			}
 			_ = enc.Encode(map[string]any{
 				"jsonrpc": "2.0", "id": m.ID,
-				"result": map[string]any{"sessionId": "s1"},
+				"result": res,
+			})
+		case "session/set_config_option":
+			var p struct {
+				SessionID string `json:"sessionId"`
+				ConfigID  string `json:"configId"`
+				Value     string `json:"value"`
+			}
+			_ = json.Unmarshal(m.Params, &p)
+			modelVal := "gemini-4-neon"
+			effortVal := "high"
+			effortOpts := []map[string]string{
+				{"value": "low", "name": "Low"},
+				{"value": "medium", "name": "Medium"},
+				{"value": "high", "name": "High"},
+				{"value": "xhigh", "name": "Extra"},
+			}
+			if p.ConfigID == "model" {
+				modelVal = p.Value
+				if modelVal == "gemini-4-carbon" {
+					effortOpts = effortOpts[:3]
+				}
+			}
+			if p.ConfigID == "thought_level" {
+				effortVal = p.Value
+			}
+			opts := []map[string]any{
+				{
+					"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": modelVal,
+					"options": []map[string]string{
+						{"value": "gemini-4-neon", "name": "Gemini Neon"},
+						{"value": "gemini-4-carbon", "name": "Gemini Carbon"},
+					},
+				},
+				{
+					"id": "thought_level", "name": "Thinking Level", "category": "thought_level", "type": "select", "currentValue": effortVal,
+					"options": effortOpts,
+				},
+			}
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0", "method": "session/update",
+				"params": map[string]any{
+					"sessionId": p.SessionID,
+					"update": map[string]any{
+						"sessionUpdate": "config_option_update",
+						"configOptions": opts,
+					},
+				},
+			})
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0", "id": m.ID,
+				"result": map[string]any{"configOptions": opts},
+			})
+		case "session/set_model":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0", "id": m.ID,
+				"result": map[string]any{},
 			})
 		case "session/prompt":
 			promptID = append(json.RawMessage(nil), m.ID...)
@@ -201,5 +280,47 @@ func TestInitializePromptAndPermission(t *testing.T) {
 	}
 	if updates[1].SessionUpdate != "tool_call" || updates[1].Status != "completed" {
 		t.Fatalf("tool update: %+v", updates[1])
+	}
+}
+
+func TestConfigOptionsAndSetConfigOption(t *testing.T) {
+	t.Setenv("GO_WANT_ACP_CONFIG", "1")
+	var updates []SessionUpdate
+	var perms []PermissionRequest
+	s := startTestSession(t, &updates, &perms)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := s.Initialize(ctx, Implementation{Name: "ezh", Version: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := s.NewSessionDetailed(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sess.ConfigOptions) != 2 {
+		t.Fatalf("configOptions = %+v, want 2", sess.ConfigOptions)
+	}
+	if len(sess.ConfigOptions[0].Options) != 2 || sess.ConfigOptions[0].Options[0].Group != "Gemini" {
+		t.Fatalf("grouped options did not flatten: %+v", sess.ConfigOptions[0].Options)
+	}
+	updated, err := s.SetConfigOption(ctx, "model", "gemini-4-carbon")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated) != 2 || updated[0].CurrentValue != "gemini-4-carbon" || len(updated[1].Options) != 3 {
+		t.Fatalf("updated configOptions = %+v", updated)
+	}
+	if err := s.SetModel(ctx, "gemini-4-carbon"); err != nil {
+		t.Fatalf("SetModel error: %v", err)
+	}
+	foundUpdate := false
+	for _, u := range updates {
+		if u.SessionUpdate == "config_option_update" && len(u.ConfigOptions) == 2 {
+			foundUpdate = true
+		}
+	}
+	if !foundUpdate {
+		t.Fatalf("expected config_option_update notification, got %+v", updates)
 	}
 }
