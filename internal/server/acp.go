@@ -250,7 +250,7 @@ func (s *Session) clientVersion() string {
 // CLI. Antigravity keeps its ACP sign-in separate from the interactive TUI,
 // and `agy acp --login` is its terminal flow.
 func acpAuthHint(command []string) string {
-	if len(command) > 0 && filepath.Base(command[0]) == "agy" {
+	if isAgyCommand(command) {
 		return " (run `agy acp --login` or sign in with `agy` first)"
 	}
 	return " (authenticate the agent outside ezh first)"
@@ -577,6 +577,17 @@ func (a *acpAgent) prompt(text string) {
 }
 
 func (a *acpAgent) showUsage() {
+	var (
+		quota    *agyQuota
+		quotaErr error
+	)
+	if isAgyCommand(a.command) {
+		quota, quotaErr = fetchAgyQuota(a.s.ctx, a.command[0], a.dir)
+		if a.s.ctx != nil && a.s.ctx.Err() != nil {
+			return
+		}
+	}
+
 	a.mu.Lock()
 	busy := a.busy
 	closed := a.closed
@@ -648,6 +659,8 @@ func (a *acpAgent) showUsage() {
 		sessParts = append(sessParts, formatShortDuration(now.Sub(u.sessionStartedAt)))
 	}
 	b.WriteString("\n  session: " + strings.Join(sessParts, " · "))
+
+	formatAgyQuota(&b, quota, quotaErr, now)
 
 	if len(cmds) > 0 {
 		names := make([]string, 0, len(cmds))
