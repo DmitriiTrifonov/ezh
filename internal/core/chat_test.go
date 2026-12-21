@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/DmitriiTrifonov/ezh/internal/config"
+	"github.com/DmitriiTrifonov/ezh/internal/syntax"
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
 )
 
@@ -156,6 +157,54 @@ func TestChatFormatsMarkdownAndNewlines(t *testing.T) {
 	// Hanging indent aligns wrapped list continuation under "/help".
 	if got := g.At(x+5, y+2).Ch; got != 'h' {
 		t.Fatalf("wrapped list continuation not aligned at x+5: ch=%q", got)
+	}
+}
+
+func TestChatHighlightsFencedCode(t *testing.T) {
+	c, _ := newCore(t, "hello\n")
+	c.Resize(100, 30)
+	msg := strings.Join([]string{
+		"agent: ```go",
+		"func main() {",
+		"\ts := \"text\" // note",
+		"}",
+		"```",
+		"```python",
+		"def answer():",
+		"\treturn 42",
+		"```",
+		"```unknown",
+		"plain text",
+		"```",
+	}, "\n")
+	c.ShowChat("acp-1", "agent", []string{msg}, false, "ready")
+
+	var g ui.Grid
+	c.Render(&g)
+	index := c.terminalIndex("acp-1")
+	x, y, w, h := c.terminalRect(index)
+	syntaxStyle := func(kind syntax.Kind) ui.Style {
+		st := c.theme.Syntax[kind]
+		st.Bg = c.theme.ChatCode.Bg
+		return st
+	}
+	for _, tc := range []struct {
+		text string
+		want ui.Style
+	}{
+		{text: "func", want: syntaxStyle(syntax.Keyword)},
+		{text: "main", want: syntaxStyle(syntax.Function)},
+		{text: "\"text\"", want: syntaxStyle(syntax.String)},
+		{text: "// note", want: syntaxStyle(syntax.Comment)},
+		{text: "def", want: syntaxStyle(syntax.Keyword)},
+		{text: "return", want: syntaxStyle(syntax.Keyword)},
+		{text: "42", want: syntaxStyle(syntax.Number)},
+		{text: "plain text", want: c.theme.ChatCode},
+	} {
+		cx, cy := findInRect(t, &g, x, y, w, h, tc.text)
+		if got := g.At(cx, cy).Style; got != tc.want {
+			t.Errorf("%q style = %+v, want %+v", tc.text, got, tc.want)
+		}
 	}
 }
 
@@ -707,8 +756,10 @@ func TestChatRichMarkdownFormattingAndTables(t *testing.T) {
 		t.Fatalf("_under_ text missing Italic attr at (%d,%d)", ux, uy)
 	}
 	cx, cy := findInRect(t, &g, tx, ty, tw, th, "func f()")
-	if g.At(cx, cy).Style != c.theme.ChatCode {
-		t.Fatalf("code fence style = %+v, want ChatCode %+v", g.At(cx, cy).Style, c.theme.ChatCode)
+	wantCode := c.theme.Syntax[syntax.Keyword]
+	wantCode.Bg = c.theme.ChatCode.Bg
+	if g.At(cx, cy).Style != wantCode {
+		t.Fatalf("code fence style = %+v, want keyword %+v", g.At(cx, cy).Style, wantCode)
 	}
 
 	// Verify reference link inside table cell is clickable -> opens external URL.

@@ -7,6 +7,7 @@ import (
 
 	"github.com/DmitriiTrifonov/ezh/internal/buffer"
 	"github.com/DmitriiTrifonov/ezh/internal/edit"
+	"github.com/DmitriiTrifonov/ezh/internal/syntax"
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
 	"github.com/DmitriiTrifonov/ezh/internal/vim"
 )
@@ -1200,6 +1201,74 @@ func chatLiteralGlyphs(s string, off int, st ui.Style) []chatGlyph {
 	return out
 }
 
+func chatCodeLanguage(info string) *syntax.Lang {
+	fields := strings.Fields(info)
+	if len(fields) == 0 {
+		return nil
+	}
+	name := strings.ToLower(fields[0])
+	switch name {
+	case "golang":
+		name = "go"
+	case "py", "python":
+		name = "py"
+	case "js", "javascript", "node", "nodejs":
+		name = "js"
+	case "ts", "typescript":
+		name = "ts"
+	case "c++", "cpp", "cxx":
+		name = "cpp"
+	case "sh", "bash", "shell", "shellscript", "zsh":
+		name = "sh"
+	case "yml", "yaml":
+		name = "yaml"
+	case "rb", "ruby":
+		name = "rb"
+	case "pl", "perl":
+		name = "pl"
+	case "kt", "kotlin":
+		name = "kt"
+	case "protobuf":
+		name = "proto"
+	case "md", "markdown":
+		name = "md"
+	case "make", "makefile":
+		return syntax.ForPath("Makefile")
+	case "docker", "dockerfile":
+		return syntax.ForPath("Dockerfile")
+	case "ld", "linker", "linkerscript":
+		name = "ld"
+	}
+	return syntax.ForPath("chat." + name)
+}
+
+func (c *Core) chatCodeGlyphs(line string, seg chatSegment, lang *syntax.Lang) []chatGlyph {
+	text := line[seg.bodyStart:seg.end]
+	spans := lang.Line([]byte(text))
+	codeGlyphs := make([]chatGlyph, 0, len(text))
+	sp := 0
+	for i := 0; i < len(text); {
+		for sp < len(spans) && spans[sp].End <= i {
+			sp++
+		}
+		st := c.theme.ChatCode
+		if sp < len(spans) && spans[sp].Start <= i {
+			st = c.theme.Syntax[spans[sp].Kind]
+			st.Bg = c.theme.ChatCode.Bg
+		}
+		r, size := utf8.DecodeRuneInString(text[i:])
+		codeGlyphs = append(codeGlyphs, chatGlyph{
+			r:    r,
+			st:   st,
+			off:  int32(seg.bodyStart + i),
+			end:  int32(seg.bodyStart + i + size),
+			link: -1,
+		})
+		i += size
+	}
+	return codeGlyphs
+}
+
 func (c *Core) buildChatCache(cache *chatLayoutCache, w, tab int, wordWrap, breakIndent bool) {
 	cache.rows = cache.rows[:0]
 	cache.cells = cache.cells[:0]
@@ -1261,6 +1330,7 @@ func (c *Core) buildChatMarkdownMessage(cache *chatLayoutCache, lineIndex int, l
 
 	dimStyle := ui.Style{Fg: c.theme.StatusDim.Fg}
 	inCode = false
+	var codeLang *syntax.Lang
 	rowInLine := 0
 
 	for si := 0; si < len(segs); {
@@ -1273,6 +1343,7 @@ func (c *Core) buildChatMarkdownMessage(cache *chatLayoutCache, lineIndex int, l
 			if !inCode {
 				inCode = true
 				lang := strings.TrimSpace(strings.TrimLeft(trimmed, "`~"))
+				codeLang = chatCodeLanguage(lang)
 				if si == 0 {
 					var langGlyphs []chatGlyph
 					if lang != "" {
@@ -1285,6 +1356,7 @@ func (c *Core) buildChatMarkdownMessage(cache *chatLayoutCache, lineIndex int, l
 				}
 			} else {
 				inCode = false
+				codeLang = nil
 			}
 			si++
 			continue
@@ -1292,18 +1364,7 @@ func (c *Core) buildChatMarkdownMessage(cache *chatLayoutCache, lineIndex int, l
 
 		// Inside fenced code block: preserve raw text, indentation and breakindent.
 		if inCode {
-			codeGlyphs := make([]chatGlyph, 0, len(bodyText))
-			for i := seg.bodyStart; i < seg.end; {
-				r, size := utf8.DecodeRuneInString(line[i:seg.end])
-				codeGlyphs = append(codeGlyphs, chatGlyph{
-					r:    r,
-					st:   c.theme.ChatCode,
-					off:  int32(i),
-					end:  int32(i + size),
-					link: -1,
-				})
-				i += size
-			}
+			codeGlyphs := c.chatCodeGlyphs(line, seg, codeLang)
 			firstX := 3
 			if w <= 4 {
 				firstX = 1
