@@ -27,13 +27,11 @@ func TestProcessInputAndSnapshot(t *testing.T) {
 	if err := p.Write([]byte("hello\r")); err != nil {
 		t.Fatal(err)
 	}
+	waitForText(t, p, output, "got:hello")
 	select {
 	case <-p.Done():
 	case <-time.After(3 * time.Second):
 		t.Fatal("process did not exit")
-	}
-	if text := p.Snapshot().String(); !strings.Contains(text, "got:hello") {
-		t.Fatalf("terminal screen:\n%s", text)
 	}
 }
 
