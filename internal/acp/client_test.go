@@ -2,10 +2,12 @@ package acp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -322,5 +324,40 @@ func TestConfigOptionsAndSetConfigOption(t *testing.T) {
 	}
 	if !foundUpdate {
 		t.Fatalf("expected config_option_update notification, got %+v", updates)
+	}
+}
+
+func TestDebugLogsIncomingMessages(t *testing.T) {
+	run := func(debug bool) string {
+		var buf bytes.Buffer
+		s, err := Start(Options{
+			Command: []string{os.Args[0], "-test.run=TestACPHelperProcess"},
+			Env:     []string{"GO_WANT_ACP_HELPER=1"},
+			Log:     &buf,
+			Debug:   debug,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := s.Initialize(ctx, Implementation{Name: "ezh", Version: "test"}); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+
+	off := run(false)
+	if strings.Contains(off, "<- ") {
+		t.Fatalf("expected no incoming traffic logged with Debug=false, got:\n%s", off)
+	}
+	if !strings.Contains(off, "-> ") {
+		t.Fatalf("expected outgoing traffic logged with Debug=false, got:\n%s", off)
+	}
+
+	on := run(true)
+	if !strings.Contains(on, "<- ") || !strings.Contains(on, "fake-agent") {
+		t.Fatalf("expected incoming traffic logged with Debug=true, got:\n%s", on)
 	}
 }

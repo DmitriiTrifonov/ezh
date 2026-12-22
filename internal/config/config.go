@@ -90,9 +90,12 @@ const (
 // ACPAgents configures how permission requests from ACP agents are answered.
 // AutoApprove lists tool kinds (read, search, edit, execute, ...) that semi
 // mode approves without a human; nil means the read-only defaults.
+// Debug enables logging incoming ACP protocol messages (<- ...) to the agent
+// log file under <EZH_HOME>/state/agents/<id>.log.
 type ACPAgents struct {
 	Permissions string   `toml:"permissions"`
 	AutoApprove []string `toml:"auto_approve"`
+	Debug       bool     `toml:"debug"`
 }
 
 // PermissionMode returns the configured mode, defaulting to "ask".

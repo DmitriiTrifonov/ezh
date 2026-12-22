@@ -289,7 +289,14 @@ func (p *luaPlugin) preset(L *lua.LState) int {
 	name := L.CheckString(1)
 	command := strings.Fields(L.CheckString(2))
 	acp := strings.Fields(L.CheckString(3))
-	if err := p.opts.API.RegisterPreset(p.name, name, command, acp); err != nil {
+	var opts PresetOptions
+	if L.GetTop() >= 4 && L.Get(4) != lua.LNil {
+		tbl := L.CheckTable(4)
+		if v := tbl.RawGetString("reply_newline"); v != lua.LNil {
+			opts.ReplyNewline = lua.LVAsBool(v)
+		}
+	}
+	if err := p.opts.API.RegisterPreset(p.name, name, command, acp, opts); err != nil {
 		L.RaiseError("ezh: preset %q: %s", name, err)
 	}
 	return 0

@@ -10,6 +10,12 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/config"
 )
 
+// PresetOptions holds optional per-preset behavior flags passed by Lua plugins
+// via ezh.preset(name, command, acp, opts).
+type PresetOptions struct {
+	ReplyNewline bool
+}
+
 // Buffer is the plugin's view of an open document.
 type Buffer struct {
 	Path    string
@@ -34,7 +40,7 @@ type API interface {
 	Task(name string) (string, error)
 	RegisterCommand(plugin, name, detail string) error
 	RegisterKey(plugin, mode, key, command string) error
-	RegisterPreset(plugin, name string, command, acp []string) error
+	RegisterPreset(plugin, name string, command, acp []string, opts PresetOptions) error
 	UnregisterPlugin(plugin string) error
 }
 

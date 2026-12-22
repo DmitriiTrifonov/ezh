@@ -46,6 +46,20 @@ func TestResolveDoesNotMutateInput(t *testing.T) {
 	}
 }
 
+func TestRegisterWithOptionsAndOptionsFor(t *testing.T) {
+	t.Cleanup(func() { Unregister("opt-test") })
+	if err := RegisterWithOptions("opt-test", "corp-opt", []string{"corp"}, []string{"corp", "acp"}, PresetOptions{ReplyNewline: true}); err != nil {
+		t.Fatal(err)
+	}
+	got := OptionsFor([]string{"corp-opt"})
+	if !got.ReplyNewline {
+		t.Fatalf("OptionsFor(corp-opt) = %+v, want ReplyNewline=true", got)
+	}
+	if def := OptionsFor([]string{"unknown"}); def.ReplyNewline {
+		t.Fatalf("OptionsFor(unknown) = %+v, want zero value", def)
+	}
+}
+
 func TestIsPreset(t *testing.T) {
 	if !IsPreset("kimi") || !IsPreset("antigravity") || !IsPreset("Antigravity") || !IsPreset("agy") || !IsPreset("opencode") {
 		t.Fatal("known CLI preset is not recognized")

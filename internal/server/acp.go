@@ -44,15 +44,16 @@ type acpUsage struct {
 // kept here, not in the core, so closing and reopening the chat window loses
 // nothing.
 type acpAgent struct {
-	s           *Session
-	id          string
-	title       string
-	command     []string
-	dir         string
-	worktree    string
-	permissions string
-	cli         *acp.Session
-	log         *os.File
+	s            *Session
+	id           string
+	title        string
+	command      []string
+	dir          string
+	worktree     string
+	permissions  string
+	replyNewline bool
+	cli          *acp.Session
+	log          *os.File
 
 	mu                sync.Mutex
 	lines             []string
@@ -140,6 +141,7 @@ func (s *Session) setAgentPermissions(id, permissions string) error {
 // startACPAgent spawns an ACP agent, creates its session and opens the chat.
 // permissions is "ask", "semi" or "auto"; empty uses [agents.acp].
 func (s *Session) startACPAgent(command []string, worktree, permissions string) (agent.Info, error) {
+	presetOpts := agent.OptionsFor(command)
 	command = agent.Resolve(command, true)
 	if len(command) == 0 {
 		return agent.Info{}, errors.New("empty ACP agent command")
@@ -170,7 +172,7 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 	}
 	a := &acpAgent{
 		s: s, id: id, command: append([]string(nil), command...), dir: dir, worktree: worktree,
-		permissions: permissions, log: logFile,
+		permissions: permissions, replyNewline: presetOpts.ReplyNewline, log: logFile,
 		usage: acpUsage{sessionStartedAt: time.Now()},
 	}
 	title := strings.Join(command, " ") + " [" + id + "]"
@@ -183,6 +185,7 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 		Dir:           dir,
 		Env:           []string{"EZH_SESSION=" + s.opts.Name, "EZH_AGENT_ID=" + id},
 		Log:           logFile,
+		Debug:         s.opts.Agents.ACP.Debug,
 		Version:       s.clientVersion(),
 		OnUpdate:      a.update,
 		OnPermission:  a.permission,
@@ -235,6 +238,9 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 	}
 	if a.permissions != config.ACPAsk {
 		a.lines = append(a.lines, "permissions: "+a.permissions)
+	}
+	if s.opts.Agents.ACP.Debug {
+		a.lines = append(a.lines, "debug log: "+logPath)
 	}
 	a.mu.Unlock()
 	s.journal.Append(agent.Entry{Agent: id, Method: "acp.session", Detail: strings.Join(command, " "), Result: "ok"})
@@ -529,8 +535,9 @@ func (a *acpAgent) prompt(text string) {
 	a.busy = true
 	a.usage.activeTask = status
 	a.usage.turnStartedAt = time.Now()
+	a.messageKey = ""
 	a.lines = append(a.lines, "you: "+text)
-	if strings.HasPrefix(text, "/") {
+	if a.replyNewline || strings.HasPrefix(text, "/") {
 		a.lines = append(a.lines, "")
 	}
 	a.mu.Unlock()

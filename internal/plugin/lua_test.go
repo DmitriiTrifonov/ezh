@@ -12,18 +12,25 @@ import (
 )
 
 type fakeAPI struct {
-	mu      sync.Mutex
-	notes   []string
-	cmds    map[string]bool
-	keys    []string
-	presets map[string][2][]string
-	text    string
-	ver     uint64
-	events  []string
+	mu         sync.Mutex
+	notes      []string
+	cmds       map[string]bool
+	keys       []string
+	presets    map[string][2][]string
+	presetOpts map[string]PresetOptions
+	text       string
+	ver        uint64
+	events     []string
 }
 
 func newFakeAPI() *fakeAPI {
-	return &fakeAPI{cmds: make(map[string]bool), presets: make(map[string][2][]string), text: "hello", ver: 7}
+	return &fakeAPI{
+		cmds:       make(map[string]bool),
+		presets:    make(map[string][2][]string),
+		presetOpts: make(map[string]PresetOptions),
+		text:       "hello",
+		ver:        7,
+	}
 }
 
 func (f *fakeAPI) Buffer(path string) (Buffer, error) {
@@ -77,13 +84,14 @@ func (f *fakeAPI) RegisterKey(plugin, mode, key, command string) error {
 	return nil
 }
 
-func (f *fakeAPI) RegisterPreset(plugin, name string, command, acp []string) error {
+func (f *fakeAPI) RegisterPreset(plugin, name string, command, acp []string, opts PresetOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, exists := f.presets[name]; exists {
 		return fmt.Errorf("duplicate preset %s", name)
 	}
 	f.presets[name] = [2][]string{append([]string(nil), command...), append([]string(nil), acp...)}
+	f.presetOpts[name] = opts
 	return nil
 }
 
@@ -321,6 +329,28 @@ func TestLuaPreset(t *testing.T) {
 	}
 	if strings.Join(got[0], " ") != "myagent" || strings.Join(got[1], " ") != "myagent acp" {
 		t.Fatalf("preset = %v / %v", got[0], got[1])
+	}
+}
+
+func TestLuaPresetReplyNewlineOption(t *testing.T) {
+	m := Manifest{Name: "preset", API: "1", Kind: "lua", Entry: "init.lua", Capabilities: []string{"agent.preset"}}
+	body := `ezh.preset("corp", "corp", "corp acp", { reply_newline = true })`
+	api := newFakeAPI()
+	host, errs := loadLua(t, m, body, api)
+	defer host.Close()
+	select {
+	case err := <-errs:
+		t.Fatal(err)
+	default:
+	}
+	api.mu.Lock()
+	opts, ok := api.presetOpts["corp"]
+	api.mu.Unlock()
+	if !ok {
+		t.Fatalf("preset not registered: %+v", api.presets)
+	}
+	if !opts.ReplyNewline {
+		t.Fatalf("expected ReplyNewline=true, got %+v", opts)
 	}
 }
 

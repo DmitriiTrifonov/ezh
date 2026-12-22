@@ -1250,3 +1250,35 @@ func TestACPUsageDoesNotBlockDuringTaskOrCompact(t *testing.T) {
 
 	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
 }
+
+func TestACPPromptResetsMessageKeyAndSupportsReplyNewline(t *testing.T) {
+	_, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	a := &acpAgent{
+		s:            s,
+		id:           "corp-acp-1",
+		replyNewline: true,
+		messageKey:   "agent:",
+		lines:        []string{"you: first", "agent: one", "— end_turn"},
+	}
+
+	// Simulate starting a second turn when the agent reuses/omits messageId.
+	a.mu.Lock()
+	a.messageKey = ""
+	a.lines = append(a.lines, "you: second")
+	if a.replyNewline {
+		a.lines = append(a.lines, "")
+	}
+	a.mu.Unlock()
+
+	a.chunk("agent:", "agent: ", "two")
+
+	a.mu.Lock()
+	got := append([]string(nil), a.lines...)
+	a.mu.Unlock()
+
+	want := []string{"you: first", "agent: one", "— end_turn", "you: second", "", "agent: two"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("lines =\n%q\nwant\n%q", got, want)
+	}
+}

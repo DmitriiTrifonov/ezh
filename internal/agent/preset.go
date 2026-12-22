@@ -6,12 +6,20 @@ import (
 	"sync"
 )
 
+// PresetOptions holds optional per-preset behavior flags for ACP sessions.
+type PresetOptions struct {
+	// ReplyNewline inserts a blank line after the user's prompt before the
+	// agent's first response line so the reply always begins on a new line.
+	ReplyNewline bool
+}
+
 // preset maps a short, stable agent name to the commands that launch its
 // terminal UI and its ACP server. A preset is only a spelling for an explicit
 // command: it never becomes a default, and arguments after the name are kept.
 type preset struct {
 	Command []string
 	ACP     []string
+	Options PresetOptions
 }
 
 var presets = map[string]preset{
@@ -42,6 +50,12 @@ var (
 // Unregister can drop its presets. A built-in name cannot be overridden, and
 // two plugins cannot claim the same name; matching is case-insensitive.
 func Register(owner, name string, command, acp []string) error {
+	return RegisterWithOptions(owner, name, command, acp, PresetOptions{})
+}
+
+// RegisterWithOptions adds a plugin-provided preset with optional ACP behavior
+// flags.
+func RegisterWithOptions(owner, name string, command, acp []string, opts PresetOptions) error {
 	key := strings.ToLower(strings.TrimSpace(name))
 	if key == "" {
 		return fmt.Errorf("agent preset name must not be empty")
@@ -58,8 +72,12 @@ func Register(owner, name string, command, acp []string) error {
 		return fmt.Errorf("agent preset %q is already registered", name)
 	}
 	registered[key] = registeredPreset{
-		preset: preset{Command: append([]string(nil), command...), ACP: append([]string(nil), acp...)},
-		owner:  owner,
+		preset: preset{
+			Command: append([]string(nil), command...),
+			ACP:     append([]string(nil), acp...),
+			Options: opts,
+		},
+		owner: owner,
 	}
 	return nil
 }
@@ -119,6 +137,19 @@ func Resolve(command []string, acp bool) []string {
 	out = append(out, base...)
 	out = append(out, extra...)
 	return out
+}
+
+// OptionsFor returns the PresetOptions for command when command[0] matches a
+// registered preset.
+func OptionsFor(command []string) PresetOptions {
+	if len(command) == 0 {
+		return PresetOptions{}
+	}
+	p, ok := lookup(command[0])
+	if !ok {
+		return PresetOptions{}
+	}
+	return p.Options
 }
 
 // IsPreset reports whether name is a known agent preset.

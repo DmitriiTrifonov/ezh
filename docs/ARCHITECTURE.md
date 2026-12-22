@@ -174,6 +174,7 @@ deny  = ["git.push"]
 [agents.acp]
 permissions = "semi"                    # ask (по умолчанию), semi, auto
 auto_approve = ["read", "search", "think", "edit"]
+debug = true                            # логировать входящие ACP-сообщения (<- ...) в state/agents/<id>.log
 ```
 
 `ask` показывает каждый запрос в окне approvals; `semi` сам разрешает перечисленные `auto_approve` виды инструментов (по умолчанию только `read`, `search`, `think`), а на `edit`, `delete`, `move`, `execute` и остальные спрашивает; `auto` разрешает любой запрос, для которого агент предложил allow-опцию (предпочитая `allow_always`). Режим можно переопределить на запуск: `ezh agent acp --permissions auto -- kimi acp` или `:agent acp --permissions semi -- opencode acp`, а у работающего агента переключить командой `:agent permissions [<id>] ask|semi|auto` (без id — для последнего открытого ACP-чата) или `ezh agent permissions <id> auto`. В окне approvals для ACP-запроса `y` просто разрешает, `a` разрешает и включает `auto`, `s` разрешает и включает `semi`; остальные запросы в очереди остаются за человеком, следующий использует новый режим. Авторазрешения пишутся в транскрипт чата и в журнал агента. В `.ezh.toml` эта секция не читается: репозиторий не должен включать авторазрешения.
@@ -369,7 +370,7 @@ ezh.open(path), ezh.reveal(path, line, col)        (buffer.read)
 ezh.panel(title, text)                scratch-вкладка (ui.panel)
 ezh.notify(text)                      строка сообщений (ui.notify)
 ezh.task(name)                        запустить задачу проекта (task)
-ezh.preset(name, command, acp)        зарегистрировать агент-пресет (agent.preset)
+ezh.preset(name, command, acp [, opts])  зарегистрировать агент-пресет (agent.preset; opts.reply_newline)
 ezh.read_data(name), ezh.write_data(name, text), ezh.data_path()  (data)
 ```
 

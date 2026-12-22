@@ -31,6 +31,7 @@ type Options struct {
 	Dir     string
 	Env     []string
 	Log     io.Writer // raw stderr and protocol traffic; nil discards it
+	Debug   bool      // log incoming JSON-RPC messages (<- ...) to Log
 	Version string
 
 	OnUpdate      func(SessionUpdate)
@@ -276,7 +277,8 @@ type Session struct {
 	opt   Options
 	log   io.Writer
 
-	wmu sync.Mutex
+	wmu   sync.Mutex
+	logmu sync.Mutex
 
 	mu        sync.Mutex
 	next      int64
@@ -506,10 +508,22 @@ func (s *Session) waitLoop() {
 	}
 }
 
+func (s *Session) logf(format string, args ...any) {
+	if s.log == nil {
+		return
+	}
+	s.logmu.Lock()
+	defer s.logmu.Unlock()
+	fmt.Fprintf(s.log, format, args...)
+}
+
 func (s *Session) handle(line []byte) {
+	if s.opt.Debug {
+		s.logf("<- %s\n", bytes.TrimRight(line, "\r\n"))
+	}
 	var m message
 	if err := json.Unmarshal(line, &m); err != nil {
-		fmt.Fprintf(s.log, "acp: bad message: %v: %s\n", err, line)
+		s.logf("acp: bad message: %v: %s\n", err, bytes.TrimRight(line, "\r\n"))
 		return
 	}
 	switch {
@@ -600,7 +614,7 @@ func (s *Session) reply(id json.RawMessage, result any) {
 		"id":      id,
 		"result":  result,
 	}); err != nil {
-		fmt.Fprintf(s.log, "acp: reply: %v\n", err)
+		s.logf("acp: reply: %v\n", err)
 	}
 }
 
@@ -673,7 +687,7 @@ func (s *Session) write(v any) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(s.log, "-> %s\n", data)
+	s.logf("-> %s\n", data)
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	_, err = s.stdin.Write(append(data, '\n'))

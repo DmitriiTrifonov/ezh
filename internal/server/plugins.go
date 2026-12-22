@@ -131,8 +131,10 @@ func (a pluginAPI) RegisterKey(pluginName, mode, key, command string) error {
 // RegisterPreset adds an agent preset claimed by a plugin. It touches only the
 // agent package's own registry (which is mutex-guarded), so it does not need
 // the core goroutine.
-func (a pluginAPI) RegisterPreset(pluginName, name string, command, acp []string) error {
-	return agent.Register(pluginName, name, command, acp)
+func (a pluginAPI) RegisterPreset(pluginName, name string, command, acp []string, opts plugin.PresetOptions) error {
+	return agent.RegisterWithOptions(pluginName, name, command, acp, agent.PresetOptions{
+		ReplyNewline: opts.ReplyNewline,
+	})
 }
 
 func (a pluginAPI) UnregisterPlugin(pluginName string) error {
