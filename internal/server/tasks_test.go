@@ -46,6 +46,12 @@ func TestUpdateCommandsFromEditor(t *testing.T) {
 	waitForFrame(t, frames, "Update installed successfully.")
 	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<Esc>"})
 	waitForQuestions(t, s, 0)
+
+	typeCommand(t, cli, ":update go v0.2.1")
+	waitForFrame(t, frames, "fake-go:install github.com/DmitriiTrifonov/ezh/cmd/ezh@v0.2.1")
+	waitForFrame(t, frames, "Update installed successfully.")
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<Esc>"})
+	waitForQuestions(t, s, 0)
 	if s.Restarting() {
 		t.Fatal("declining the update prompt restarted the session")
 	}

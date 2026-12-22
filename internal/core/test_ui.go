@@ -747,13 +747,22 @@ func (c *Core) shellCommand(arg string) {
 func (c *Core) updateCommand(arg string) {
 	name := "update"
 	cmd := "curl -fsSL https://raw.githubusercontent.com/DmitriiTrifonov/ezh/main/install.sh | sh"
-	switch strings.TrimSpace(arg) {
-	case "":
-	case "go":
+	fields := strings.Fields(arg)
+	switch {
+	case len(fields) == 0:
+	case fields[0] == "go" && len(fields) == 1:
 		name = "update (go)"
 		cmd = "go install github.com/DmitriiTrifonov/ezh/cmd/ezh@latest"
+	case fields[0] == "go" && len(fields) == 2:
+		tag := fields[1]
+		if !isSafeGoTag(tag) {
+			c.fail("invalid release tag: " + tag)
+			return
+		}
+		name = "update (go " + tag + ")"
+		cmd = "go install github.com/DmitriiTrifonov/ezh/cmd/ezh@" + tag
 	default:
-		c.fail("usage: :update [go]")
+		c.fail("usage: :update [go [tag]]")
 		return
 	}
 	tc := task.TestCase{
@@ -767,6 +776,21 @@ func (c *Core) updateCommand(arg string) {
 	if c.test.req != nil {
 		c.test.req.Update = true
 	}
+}
+
+func isSafeGoTag(tag string) bool {
+	if tag == "" || tag[0] == '-' {
+		return false
+	}
+	for i := 0; i < len(tag); i++ {
+		ch := tag[i]
+		isAlpha := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+		isDigit := ch >= '0' && ch <= '9'
+		if !isAlpha && !isDigit && ch != '.' && ch != '_' && ch != '+' && ch != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // unwrapShellCommand strips a single pair of outer matching quotes when the

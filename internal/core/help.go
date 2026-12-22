@@ -45,7 +45,7 @@ var quickHelp = []paletteItem{
 	{label: "Space b / :debug", detail: "debug panel / debugger commands"},
 	{label: ":test / gutter ▶", detail: "run test or shell script (right-click ▶ copies command)"},
 	{label: ":shell <cmd>", detail: "run shell command in output panel"},
-	{label: ":update [go]", detail: "update via GitHub release or go install"},
+	{label: ":update [go [tag]]", detail: "update via GitHub release or go install"},
 	{label: "Space i / :agent", detail: "agent panels / run an agent"},
 	{label: "Ctrl-q d / :detach", detail: "detach the client; session keeps running"},
 	{label: ":plugins", detail: "list loaded plugin commands"},
@@ -204,7 +204,7 @@ right-click ▶ to open a menu to run it or copy the command for your terminal.
   :tile test [side]     open or dock the Tests panel
   :shell <command>      run a shell command in the project root (quotes optional)
   :update               install the latest GitHub release with install.sh
-  :update go            install the latest version with go install
+  :update go [tag]      install the latest version (or release tag) with go install
 
 Updates stream output to the Tests panel. After a successful update, ezh offers
 to restart and reconnect attached clients. Save unsaved files before restarting.

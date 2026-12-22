@@ -9,7 +9,7 @@ The command line accepts one initial file; open more inside the session:
 :test [run|copy|rerun|stop|list|panel]
 :shell <command>     # run a shell command in the project root (quotes optional)
 :update              # install the latest GitHub release
-:update go           # install the latest version with go install
+:update go [tag]     # install the latest version (or release tag) with go install
                      # successful updates offer to restart and reconnect
 :set number          :set nonumber
 :set wrap            :set wrap=word  :set wrap=char  :set nowrap

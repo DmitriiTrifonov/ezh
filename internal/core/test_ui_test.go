@@ -316,6 +316,16 @@ func TestUpdateCommand(t *testing.T) {
 			name:  "update (go)",
 			cmd:   "go install github.com/DmitriiTrifonov/ezh/cmd/ezh@latest",
 		},
+		{
+			input: ":update go v0.2.1",
+			name:  "update (go v0.2.1)",
+			cmd:   "go install github.com/DmitriiTrifonov/ezh/cmd/ezh@v0.2.1",
+		},
+		{
+			input: ":update go v0.2.1-rc.1+meta_1",
+			name:  "update (go v0.2.1-rc.1+meta_1)",
+			cmd:   "go install github.com/DmitriiTrifonov/ezh/cmd/ezh@v0.2.1-rc.1+meta_1",
+		},
 	} {
 		keys(c, tc.input+"<CR>")
 		req, ok := c.TakeTestRequest()
@@ -330,12 +340,24 @@ func TestUpdateCommand(t *testing.T) {
 		}
 	}
 
-	keys(c, ":update brew<CR>")
-	if req, ok := c.TakeTestRequest(); ok {
-		t.Fatalf("invalid update queued %+v", req)
+	for _, bad := range []string{":update brew", ":update go v0.1.0 extra"} {
+		keys(c, bad+"<CR>")
+		if req, ok := c.TakeTestRequest(); ok {
+			t.Fatalf("%s queued %+v", bad, req)
+		}
+		if msg, isErr := c.Message(); !isErr || msg != "usage: :update [go [tag]]" {
+			t.Fatalf("%s message = (%q, %v)", bad, msg, isErr)
+		}
 	}
-	if msg, isErr := c.Message(); !isErr || msg != "usage: :update [go]" {
-		t.Fatalf("invalid update message = (%q, %v)", msg, isErr)
+
+	for _, badTag := range []string{"-flag", "v0.1.0;id", "v0.1.0/main"} {
+		keys(c, ":update go "+badTag+"<CR>")
+		if req, ok := c.TakeTestRequest(); ok {
+			t.Fatalf("invalid tag %q queued %+v", badTag, req)
+		}
+		if msg, isErr := c.Message(); !isErr || msg != "invalid release tag: "+badTag {
+			t.Fatalf("invalid tag %q message = (%q, %v)", badTag, msg, isErr)
+		}
 	}
 }
 
