@@ -49,6 +49,49 @@ func TestAgentAskQuestion(t *testing.T) {
 	}
 }
 
+func TestAgentAskQuestionCustomAnswer(t *testing.T) {
+	opt, _, _, cleanup := newTestSession(t, "one\n")
+	defer cleanup()
+	agent := dialSession(t, opt.Paths, opt.Name)
+	defer agent.Close()
+	initAgent(t, agent, "kimi")
+
+	type answer struct {
+		res proto.UIAskResult
+		err error
+	}
+	got := make(chan answer, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var res proto.UIAskResult
+		err := agent.Call(ctx, proto.MethodUIAsk, proto.UIAskParams{
+			Question: "Which database?", Options: []string{"sqlite", "postgres"},
+		}, &res)
+		got <- answer{res, err}
+	}()
+
+	tui := dialSession(t, opt.Paths, opt.Name)
+	defer tui.Close()
+	initialize(t, tui)
+	frames := attachTUI(t, tui, 100, 14, "")
+	waitForFrame(t, frames, "Other (type custom answer)")
+	notify(t, tui, proto.MethodInputKey, proto.InputKey{Key: "3"})
+	notify(t, tui, proto.MethodInputPasteText, proto.InputPasteText{Text: "duckdb"})
+	notify(t, tui, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+	select {
+	case a := <-got:
+		if a.err != nil {
+			t.Fatal(a.err)
+		}
+		if a.res.Answer != "duckdb" || a.res.Index != -1 || a.res.Cancelled {
+			t.Fatalf("custom answer = %+v", a.res)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ui.ask did not return")
+	}
+}
+
 func TestAgentNotifyWhenDetached(t *testing.T) {
 	var (
 		title, body string

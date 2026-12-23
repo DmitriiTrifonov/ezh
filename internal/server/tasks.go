@@ -156,7 +156,16 @@ func (s *Session) taskExit(run task.Run) {
 }
 
 func (s *Session) offerUpdateRestart() {
-	res, err := s.askQuestionCore(s.ctx, "update", "session.restart", "Update installed successfully. Restart ezh now?", []string{"Restart now", "Later"}, nil)
+	fields := []core.QuestionField{{
+		Key:      "restart",
+		Kind:     core.QuestionSingle,
+		Required: true,
+		Options: []core.QuestionOption{
+			{Value: "Restart now", Label: "Restart now"},
+			{Value: "Later", Label: "Later"},
+		},
+	}}
+	res, err := s.askQuestionCore(s.ctx, "update", "session.restart", "Update installed successfully. Restart ezh now?", nil, fields)
 	if err != nil || res.Cancelled || res.Index != 0 {
 		return
 	}

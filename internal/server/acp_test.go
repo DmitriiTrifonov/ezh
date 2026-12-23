@@ -971,6 +971,97 @@ func TestACPElicitationFormInteractive(t *testing.T) {
 	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
 }
 
+func TestACPElicitationCustomAnswer(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 110, 24, "")
+
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "connected to")
+
+	for _, r := range "elicit" {
+		notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: string(r)})
+	}
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+
+	waitForQuestions(t, s, 1)
+	waitForFrame(t, frames, "Other (type custom answer)")
+
+	// Q1 (target): pick option 3 ("Other"), enter custom target "canary", submit -> advances to Q2.
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "3"})
+	notify(t, cli, proto.MethodInputPasteText, proto.InputPasteText{Text: "canary"})
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+	// Q2 (checks): check option 1 ("vet"), press 3 ("Other"), enter "smoke", submit -> advances to Q3.
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "1"})
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "3"})
+	notify(t, cli, proto.MethodInputPasteText, proto.InputPasteText{Text: "smoke"})
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+	// Q3 (note): leave empty and submit.
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+
+	waitForQuestions(t, s, 0)
+	waitForFrame(t, frames, "elicit_res=")
+
+	a := s.acpAgent(info.ID)
+	a.mu.Lock()
+	transcript := strings.Join(a.lines, "\n")
+	a.mu.Unlock()
+	if !strings.Contains(transcript, `"target":"canary"`) ||
+		!strings.Contains(transcript, `"checks":["vet","smoke"]`) {
+		t.Fatalf("unexpected custom elicitation transcript:\n%s", transcript)
+	}
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
+}
+
+func TestACPChoicePermissionCustomFollowUp(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 110, 24, "")
+
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "connected to")
+
+	for _, r := range "choice" {
+		notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: string(r)})
+	}
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+
+	waitForQuestions(t, s, 1)
+	waitForFrame(t, frames, "Other (type custom answer)")
+
+	// Pick option 4 ("Other"), type custom response and submit.
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "4"})
+	notify(t, cli, proto.MethodInputPasteText, proto.InputPasteText{Text: "use duckdb"})
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+
+	waitForQuestions(t, s, 0)
+	// Permission returns cancelled and the custom text is sent as a follow-up prompt.
+	waitForFrame(t, frames, "you: use duckdb")
+
+	a := s.acpAgent(info.ID)
+	a.mu.Lock()
+	transcript := strings.Join(a.lines, "\n")
+	a.mu.Unlock()
+	if !strings.Contains(transcript, `"outcome":"cancelled"`) || !strings.Contains(transcript, "you: use duckdb") {
+		t.Fatalf("unexpected choice custom follow-up transcript:\n%s", transcript)
+	}
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
+}
+
 func TestACPChoicePermissionInteractiveInAutoMode(t *testing.T) {
 	t.Setenv("GO_WANT_SERVER_ACP", "1")
 	opt, s, _, cleanup := newTestSession(t, "package main\n")

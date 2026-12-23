@@ -35,6 +35,7 @@ type QuestionField struct {
 	Description string
 	Kind        QuestionFieldKind
 	Required    bool
+	AllowCustom bool // append an "Other (type custom answer)" option for single/multi select
 	Options     []QuestionOption
 	MinItems    int
 	MaxItems    int
@@ -42,6 +43,18 @@ type QuestionField struct {
 	HasMaxItems bool
 	Default     string   // default value for single/bool/text/number
 	Defaults    []string // default selected values for multi-select
+}
+
+func (f QuestionField) hasCustom() bool {
+	return f.AllowCustom && (f.Kind == QuestionSingle || f.Kind == QuestionMulti)
+}
+
+func (f QuestionField) optionCount() int {
+	n := len(f.Options)
+	if f.hasCustom() {
+		n++
+	}
+	return n
 }
 
 // QuestionInfo is a question or form an agent asked the human to answer.
@@ -60,24 +73,28 @@ type QuestionFieldAnswer struct {
 	Values []string
 	Index  int
 	Bool   bool
+	Custom bool // true when the user typed a custom answer via the Other option
 }
 
 // QuestionResult is the completed user response returned by TakeQuestionAnswer.
 type QuestionResult struct {
 	ID        string
 	Answer    string                // shorthand for single-field single-select/text
-	Index     int                   // chosen option index for single-select (-1 if none)
+	Index     int                   // chosen option index for single-select (-1 if none/custom)
+	Custom    bool                  // true when single-field answer came from custom text input
 	Fields    []QuestionFieldAnswer // answers for all fields
 	Declined  bool                  // user explicitly declined
 	Cancelled bool                  // user cancelled
 }
 
 type questionFieldDraft struct {
-	cursor   int    // highlighted option index (single/multi/bool)
-	chosen   int    // selected option index for single/bool (-1 if not yet chosen)
-	checked  []bool // toggled checkboxes for multi
-	text     string // input text for text/integer/number
-	answered bool   // user has explicitly confirmed/modified this field
+	cursor        int    // highlighted option index (single/multi/bool)
+	chosen        int    // selected option index for single/bool (-1 if not yet chosen)
+	checked       []bool // toggled checkboxes for multi
+	customChecked bool   // whether the custom Other option is checked (multi)
+	customEditing bool   // true while typing into the custom Other input
+	text          string // input text for text/integer/number or custom Other answer
+	answered      bool   // user has explicitly confirmed/modified this field
 }
 
 type questionDraft struct {
@@ -197,10 +214,11 @@ func normalizeQuestion(q QuestionInfo) QuestionInfo {
 			opts = []QuestionOption{{Value: "OK", Label: "OK"}}
 		}
 		q.Fields = []QuestionField{{
-			Key:      "answer",
-			Kind:     QuestionSingle,
-			Required: true,
-			Options:  opts,
+			Key:         "answer",
+			Kind:        QuestionSingle,
+			Required:    true,
+			AllowCustom: true,
+			Options:     opts,
 		}}
 		return q
 	}
@@ -341,7 +359,15 @@ func (c *Core) questionKey(k string) bool {
 	d.errMsg = ""
 
 	switch k {
-	case "<Esc>", "<C-c>":
+	case "<Esc>":
+		if fd.customEditing {
+			fd.customEditing = false
+			c.question.dirty = true
+			return true
+		}
+		c.cancelActiveQuestion()
+		return true
+	case "<C-c>":
 		c.cancelActiveQuestion()
 		return true
 	case "<C-n>":
@@ -358,14 +384,22 @@ func (c *Core) questionKey(k string) bool {
 		return true
 	case "<Tab>":
 		if len(q.Fields) > 1 {
+			fd.customEditing = false
 			c.selectQuestionField(d, (d.field+1)%len(q.Fields))
 			return true
 		}
 	case "<S-Tab>":
 		if len(q.Fields) > 1 {
+			fd.customEditing = false
 			c.selectQuestionField(d, (d.field+len(q.Fields)-1)%len(q.Fields))
 			return true
 		}
+	}
+
+	if fd.customEditing {
+		c.questionCustomKey(q, d, f, fd, k)
+		c.question.dirty = true
+		return true
 	}
 
 	switch f.Kind {
@@ -381,14 +415,67 @@ func (c *Core) questionKey(k string) bool {
 }
 
 func (c *Core) selectQuestionField(d *questionDraft, idx int) {
+	if d.field >= 0 && d.field < len(d.fields) {
+		d.fields[d.field].customEditing = false
+	}
 	d.field = idx
 	d.scroll = 0
 	d.errMsg = ""
 	c.question.dirty = true
 }
 
+func (c *Core) questionCustomKey(q *QuestionInfo, d *questionDraft, f QuestionField, fd *questionFieldDraft, k string) {
+	customIdx := len(f.Options)
+	switch k {
+	case "<CR>":
+		s := strings.TrimSpace(fd.text)
+		if f.Kind == QuestionSingle {
+			fd.chosen = customIdx
+			if s == "" && f.Required {
+				d.errMsg = "enter a custom answer"
+				return
+			}
+			fd.answered = s != ""
+			fd.customEditing = false
+			c.advanceOrSubmitQuestion(q, d)
+			return
+		}
+		if s != "" {
+			fd.customChecked = true
+			fd.answered = true
+		} else {
+			fd.customChecked = false
+		}
+		fd.customEditing = false
+		c.advanceOrSubmitQuestion(q, d)
+	case "<BS>":
+		if fd.text != "" {
+			_, size := utf8.DecodeLastRuneInString(fd.text)
+			fd.text = fd.text[:len(fd.text)-size]
+		}
+	case "<Up>":
+		fd.customEditing = false
+		if len(f.Options) > 0 {
+			fd.cursor = len(f.Options) - 1
+		}
+	case "<Down>":
+		fd.customEditing = false
+		if f.optionCount() > 0 {
+			fd.cursor = 0
+		}
+	case " ", "<Space>":
+		fd.text += " "
+	default:
+		if utf8.RuneCountInString(k) == 1 && k != "" && k[0] >= 0x20 {
+			fd.text += k
+		}
+	}
+}
+
 func (c *Core) questionSingleKey(q *QuestionInfo, d *questionDraft, f QuestionField, fd *questionFieldDraft, k string) {
-	n := len(f.Options)
+	n := f.optionCount()
+	customIdx := len(f.Options)
+	hasCustom := f.hasCustom()
 	switch k {
 	case "j", "<Down>", "о", "О", "<Tab>":
 		if n > 0 {
@@ -407,11 +494,26 @@ func (c *Core) questionSingleKey(q *QuestionInfo, d *questionDraft, f QuestionFi
 			c.selectQuestionField(d, (d.field+len(q.Fields)-1)%len(q.Fields))
 		}
 	case " ", "<Space>":
+		if hasCustom && fd.cursor == customIdx {
+			fd.chosen = customIdx
+			fd.customEditing = true
+			return
+		}
 		if n > 0 {
 			fd.chosen = fd.cursor
 			fd.answered = true
 		}
 	case "<CR>":
+		if hasCustom && fd.cursor == customIdx {
+			fd.chosen = customIdx
+			if strings.TrimSpace(fd.text) == "" {
+				fd.customEditing = true
+				return
+			}
+			fd.answered = true
+			c.advanceOrSubmitQuestion(q, d)
+			return
+		}
 		if n > 0 {
 			fd.chosen = fd.cursor
 			fd.answered = true
@@ -436,6 +538,10 @@ func (c *Core) questionSingleKey(q *QuestionInfo, d *questionDraft, f QuestionFi
 		if idx < n {
 			fd.cursor = idx
 			fd.chosen = idx
+			if hasCustom && idx == customIdx {
+				fd.customEditing = true
+				return
+			}
 			fd.answered = true
 			c.advanceOrSubmitQuestion(q, d)
 		}
@@ -443,7 +549,9 @@ func (c *Core) questionSingleKey(q *QuestionInfo, d *questionDraft, f QuestionFi
 }
 
 func (c *Core) questionMultiKey(q *QuestionInfo, d *questionDraft, f QuestionField, fd *questionFieldDraft, k string) {
-	n := len(f.Options)
+	n := f.optionCount()
+	customIdx := len(f.Options)
+	hasCustom := f.hasCustom()
 	switch k {
 	case "j", "<Down>", "о", "О", "<Tab>":
 		if n > 0 {
@@ -462,18 +570,40 @@ func (c *Core) questionMultiKey(q *QuestionInfo, d *questionDraft, f QuestionFie
 			c.selectQuestionField(d, (d.field+len(q.Fields)-1)%len(q.Fields))
 		}
 	case " ", "<Space>":
+		if hasCustom && fd.cursor == customIdx {
+			if fd.customChecked {
+				fd.customChecked = false
+			} else {
+				fd.customChecked = true
+				fd.customEditing = true
+			}
+			fd.answered = true
+			return
+		}
 		if fd.cursor >= 0 && fd.cursor < len(fd.checked) {
 			fd.checked[fd.cursor] = !fd.checked[fd.cursor]
 			fd.answered = true
 		}
 	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 		idx := int(k[0] - '1')
+		if hasCustom && idx == customIdx {
+			fd.cursor = customIdx
+			fd.customChecked = true
+			fd.customEditing = true
+			fd.answered = true
+			return
+		}
 		if idx < len(fd.checked) {
 			fd.cursor = idx
 			fd.checked[idx] = !fd.checked[idx]
 			fd.answered = true
 		}
 	case "<CR>":
+		if hasCustom && fd.cursor == customIdx && !fd.customChecked && strings.TrimSpace(fd.text) == "" && multiCheckedCount(*fd) == 0 {
+			fd.customChecked = true
+			fd.customEditing = true
+			return
+		}
 		fd.answered = true
 		c.advanceOrSubmitQuestion(q, d)
 	}
@@ -512,10 +642,22 @@ func (c *Core) questionPaste(text string) {
 		return
 	}
 	f := q.Fields[d.field]
-	if f.Kind != QuestionText && f.Kind != QuestionInteger && f.Kind != QuestionNumber {
+	fd := &d.fields[d.field]
+	switch {
+	case f.Kind == QuestionText || f.Kind == QuestionInteger || f.Kind == QuestionNumber:
+		fd.text += singleLinePaste(text)
+	case f.hasCustom() && (fd.customEditing || fd.cursor == len(f.Options)):
+		fd.cursor = len(f.Options)
+		if f.Kind == QuestionSingle {
+			fd.chosen = len(f.Options)
+		} else {
+			fd.customChecked = true
+		}
+		fd.customEditing = true
+		fd.text += singleLinePaste(text)
+	default:
 		return
 	}
-	d.fields[d.field].text += singleLinePaste(text)
 	d.errMsg = ""
 	c.question.dirty = true
 }
@@ -543,7 +685,13 @@ func (c *Core) submitActiveQuestion() {
 	if d.field >= 0 && d.field < len(q.Fields) {
 		af := q.Fields[d.field]
 		afd := &d.fields[d.field]
-		if (af.Kind == QuestionSingle || af.Kind == QuestionBool) && afd.chosen < 0 && len(af.Options) > 0 {
+		if af.hasCustom() && afd.customEditing {
+			if af.Kind == QuestionSingle {
+				afd.chosen = len(af.Options)
+			} else {
+				afd.customChecked = strings.TrimSpace(afd.text) != ""
+			}
+		} else if (af.Kind == QuestionSingle || af.Kind == QuestionBool) && afd.chosen < 0 && af.optionCount() > 0 {
 			afd.chosen = afd.cursor
 			afd.answered = true
 		}
@@ -553,6 +701,10 @@ func (c *Core) submitActiveQuestion() {
 			d.field = i
 			d.scroll = 0
 			d.errMsg = msg
+			if f.hasCustom() && ((f.Kind == QuestionSingle && d.fields[i].chosen == len(f.Options)) ||
+				(f.Kind == QuestionMulti && d.fields[i].customChecked && strings.TrimSpace(d.fields[i].text) == "")) {
+				d.fields[i].customEditing = true
+			}
 			c.question.dirty = true
 			return
 		}
@@ -568,7 +720,12 @@ func (c *Core) submitActiveQuestion() {
 		switch f.Kind {
 		case QuestionSingle:
 			idx := fd.chosen
-			if idx < 0 && !f.Required {
+			if f.hasCustom() && idx == len(f.Options) {
+				s := strings.TrimSpace(fd.text)
+				ans.Index = -1
+				ans.Value = s
+				ans.Custom = s != ""
+			} else if idx < 0 && !f.Required {
 				ans.Index = -1
 			} else if idx >= 0 && idx < len(f.Options) {
 				ans.Index = idx
@@ -591,6 +748,12 @@ func (c *Core) submitActiveQuestion() {
 					vals = append(vals, f.Options[j].Value)
 				}
 			}
+			if f.hasCustom() && fd.customChecked {
+				if s := strings.TrimSpace(fd.text); s != "" {
+					vals = append(vals, s)
+					ans.Custom = true
+				}
+			}
 			ans.Values = vals
 			ans.Value = strings.Join(vals, ", ")
 		case QuestionText, QuestionInteger, QuestionNumber:
@@ -601,25 +764,47 @@ func (c *Core) submitActiveQuestion() {
 	if len(res.Fields) == 1 {
 		res.Answer = res.Fields[0].Value
 		res.Index = res.Fields[0].Index
+		res.Custom = res.Fields[0].Custom
 	}
 	c.questionAnswer = res
 	c.questionAnswerSet = true
 	c.removeQuestion()
 }
 
+func multiCheckedCount(fd questionFieldDraft) int {
+	count := 0
+	for _, ok := range fd.checked {
+		if ok {
+			count++
+		}
+	}
+	if fd.customChecked && strings.TrimSpace(fd.text) != "" {
+		count++
+	}
+	return count
+}
+
 func validateQuestionField(f QuestionField, fd questionFieldDraft) string {
 	switch f.Kind {
-	case QuestionSingle, QuestionBool:
+	case QuestionSingle:
+		if f.hasCustom() && fd.chosen == len(f.Options) {
+			if f.Required && strings.TrimSpace(fd.text) == "" {
+				return "enter a custom answer"
+			}
+			return ""
+		}
+		if f.Required && (fd.chosen < 0 || fd.chosen >= len(f.Options)) {
+			return "choose an option"
+		}
+	case QuestionBool:
 		if f.Required && (fd.chosen < 0 || fd.chosen >= len(f.Options)) {
 			return "choose an option"
 		}
 	case QuestionMulti:
-		count := 0
-		for _, ok := range fd.checked {
-			if ok {
-				count++
-			}
+		if f.hasCustom() && fd.customChecked && strings.TrimSpace(fd.text) == "" {
+			return "enter a custom answer"
 		}
+		count := multiCheckedCount(fd)
 		if f.HasMinItems && count < f.MinItems {
 			return fmt.Sprintf("select at least %d option(s)", f.MinItems)
 		}
@@ -749,14 +934,31 @@ func (c *Core) questionMouse(m Mouse) {
 				d.errMsg = ""
 				switch f.Kind {
 				case QuestionSingle, QuestionBool:
+					if f.hasCustom() && optIdx == len(f.Options) {
+						fd.cursor = optIdx
+						fd.chosen = optIdx
+						fd.customEditing = true
+						qs.dirty = true
+						return
+					}
 					if optIdx < len(f.Options) {
+						fd.customEditing = false
 						fd.cursor = optIdx
 						fd.chosen = optIdx
 						fd.answered = true
 						c.advanceOrSubmitQuestion(q, d)
 					}
 				case QuestionMulti:
+					if f.hasCustom() && optIdx == len(f.Options) {
+						fd.cursor = optIdx
+						fd.customChecked = true
+						fd.customEditing = true
+						fd.answered = true
+						qs.dirty = true
+						return
+					}
 					if optIdx < len(fd.checked) {
+						fd.customEditing = false
 						fd.cursor = optIdx
 						fd.checked[optIdx] = !fd.checked[optIdx]
 						fd.answered = true
@@ -812,7 +1014,16 @@ func (c *Core) rebuildQuestionLayout(screenW, screenH int) {
 			desiredW = w
 		}
 	}
-	qs.footer = questionFooterText(q, d, f)
+	if f.hasCustom() {
+		customLabel := "Other (type custom answer)"
+		if fd.text != "" {
+			customLabel = "Other: " + fd.text
+		}
+		if w := ui.TextWidth(customLabel) + 14; w > desiredW {
+			desiredW = w
+		}
+	}
+	qs.footer = questionFooterText(q, d, f, fd)
 	if w := ui.TextWidth(qs.footer) + 4; w > desiredW {
 		desiredW = w
 	}
@@ -839,6 +1050,7 @@ func (c *Core) rebuildQuestionLayout(screenW, screenH int) {
 	}
 
 	selectedFirstRow, selectedLastRow := -1, -1
+	customInputRow := -1
 	switch f.Kind {
 	case QuestionSingle, QuestionBool:
 		optW := max(innerW-8, 8)
@@ -876,6 +1088,54 @@ func (c *Core) rebuildQuestionLayout(screenW, screenH int) {
 				}
 			}
 		}
+		if f.hasCustom() {
+			i := len(f.Options)
+			selected := i == fd.cursor || fd.customEditing
+			bullet := "○ "
+			if fd.chosen == i || fd.customEditing || (len(q.Fields) == 1 && selected && fd.chosen < 0) {
+				bullet = "● "
+			}
+			prefix := fmt.Sprintf("  %d. %s", i+1, bullet)
+			if selected {
+				prefix = fmt.Sprintf("▸ %d. %s", i+1, bullet)
+			}
+			label := "Other (type custom answer)"
+			if fd.customEditing {
+				label = "Other:"
+			} else if strings.TrimSpace(fd.text) != "" {
+				label = "Other: " + fd.text
+			}
+			wrapped := wrapLines(label, optW)
+			for wi, ln := range wrapped {
+				p := "        "
+				if wi == 0 {
+					p = prefix
+				}
+				if selected && selectedFirstRow < 0 {
+					selectedFirstRow = len(qs.rows)
+				}
+				qs.rows = append(qs.rows, questionRenderRow{
+					prefix:    p,
+					text:      ln,
+					optionIdx: i,
+					selected:  selected && !fd.customEditing,
+				})
+				if selected {
+					selectedLastRow = len(qs.rows) - 1
+				}
+			}
+			if fd.customEditing {
+				customInputRow = len(qs.rows)
+				qs.rows = append(qs.rows, questionRenderRow{
+					prefix:    "› ",
+					text:      fd.text,
+					optionIdx: i,
+					isInput:   true,
+					selected:  true,
+				})
+				selectedLastRow = customInputRow
+			}
+		}
 	case QuestionMulti:
 		optW := max(innerW-10, 8)
 		for i, o := range f.Options {
@@ -910,6 +1170,54 @@ func (c *Core) rebuildQuestionLayout(screenW, screenH int) {
 				if selected {
 					selectedLastRow = len(qs.rows) - 1
 				}
+			}
+		}
+		if f.hasCustom() {
+			i := len(f.Options)
+			selected := i == fd.cursor || fd.customEditing
+			box := "[ ] "
+			if fd.customChecked || fd.customEditing {
+				box = "[x] "
+			}
+			prefix := fmt.Sprintf("  %d. %s", i+1, box)
+			if selected {
+				prefix = fmt.Sprintf("▸ %d. %s", i+1, box)
+			}
+			label := "Other (type custom answer)"
+			if fd.customEditing {
+				label = "Other:"
+			} else if strings.TrimSpace(fd.text) != "" {
+				label = "Other: " + fd.text
+			}
+			wrapped := wrapLines(label, optW)
+			for wi, ln := range wrapped {
+				p := "          "
+				if wi == 0 {
+					p = prefix
+				}
+				if selected && selectedFirstRow < 0 {
+					selectedFirstRow = len(qs.rows)
+				}
+				qs.rows = append(qs.rows, questionRenderRow{
+					prefix:    p,
+					text:      ln,
+					optionIdx: i,
+					selected:  selected && !fd.customEditing,
+				})
+				if selected {
+					selectedLastRow = len(qs.rows) - 1
+				}
+			}
+			if fd.customEditing {
+				customInputRow = len(qs.rows)
+				qs.rows = append(qs.rows, questionRenderRow{
+					prefix:    "› ",
+					text:      fd.text,
+					optionIdx: i,
+					isInput:   true,
+					selected:  true,
+				})
+				selectedLastRow = customInputRow
 			}
 		}
 	case QuestionText, QuestionInteger, QuestionNumber:
@@ -1028,23 +1336,33 @@ func (c *Core) rebuildQuestionLayout(screenW, screenH int) {
 			addBtn("[Next]", qBtnNext)
 		}
 		addBtn("[Submit]", qBtnSubmit)
-	} else if f.Kind == QuestionMulti || f.Kind == QuestionText || f.Kind == QuestionInteger || f.Kind == QuestionNumber {
+	} else if f.Kind == QuestionMulti || f.Kind == QuestionText || f.Kind == QuestionInteger || f.Kind == QuestionNumber || fd.customEditing {
 		addBtn("[Submit]", qBtnSubmit)
 	}
 	addBtn("[Cancel]", qBtnCancel)
 
-	// Compute cursor position for text/number input row.
+	// Compute cursor position for text/number or custom Other input row.
+	inputRow := -1
 	if f.Kind == QuestionText || f.Kind == QuestionInteger || f.Kind == QuestionNumber {
-		if selectedFirstRow >= d.scroll && selectedFirstRow < d.scroll+bodyH {
-			qs.hasCursor = true
-			qs.cursorY = qs.bodyY + (selectedFirstRow - d.scroll)
-			textW := ui.TextWidth(fd.text)
-			qs.cursorX = min(x+4+textW, x+width-2)
-		}
+		inputRow = selectedFirstRow
+	} else if customInputRow >= 0 {
+		inputRow = customInputRow
+	}
+	if inputRow >= 0 && inputRow >= d.scroll && inputRow < d.scroll+bodyH {
+		qs.hasCursor = true
+		qs.cursorY = qs.bodyY + (inputRow - d.scroll)
+		textW := ui.TextWidth(fd.text)
+		qs.cursorX = min(x+4+textW, x+width-2)
 	}
 }
 
-func questionFooterText(q *QuestionInfo, d *questionDraft, f QuestionField) string {
+func questionFooterText(q *QuestionInfo, d *questionDraft, f QuestionField, fd *questionFieldDraft) string {
+	if fd != nil && fd.customEditing {
+		if len(q.Fields) > 1 {
+			return "Type answer · Tab field · Enter next/submit · Esc back"
+		}
+		return "Type answer · Enter submit · Esc back"
+	}
 	switch f.Kind {
 	case QuestionMulti:
 		if len(q.Fields) > 1 {

@@ -65,6 +65,7 @@ type acpAgent struct {
 	configOptions     []acp.ConfigOption
 	models            *acp.SessionModels
 	usage             acpUsage
+	pendingFollowUp   string
 }
 
 func (a *acpAgent) info() agent.Info {
@@ -441,6 +442,9 @@ func (s *Session) handleChatRequest(req core.ChatRequest) {
 	case core.ChatConfig:
 		go a.handleConfigCommand(req.Text)
 	case core.ChatCancel:
+		a.mu.Lock()
+		a.pendingFollowUp = ""
+		a.mu.Unlock()
 		a.cli.Cancel()
 		s.cancelApprovals(a.id)
 		s.cancelQuestions(a.id)
@@ -507,6 +511,10 @@ func (a *acpAgent) recordTurnUsageLocked(u acp.TurnUsage) {
 }
 
 func (a *acpAgent) prompt(text string) {
+	a.promptWithEcho(text, false)
+}
+
+func (a *acpAgent) promptWithEcho(text string, echoToCore bool) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "/clear" {
 		a.clearSession()
@@ -537,11 +545,18 @@ func (a *acpAgent) prompt(text string) {
 	a.usage.turnStartedAt = time.Now()
 	a.messageKey = ""
 	a.lines = append(a.lines, "you: "+text)
-	if a.replyNewline || strings.HasPrefix(text, "/") {
+	addBlank := a.replyNewline || strings.HasPrefix(text, "/")
+	if addBlank {
 		a.lines = append(a.lines, "")
 	}
 	a.mu.Unlock()
 	a.s.run(func(c *core.Core) {
+		if echoToCore {
+			c.ChatLine(a.id, "you: "+text)
+			if addBlank {
+				c.ChatLine(a.id, "")
+			}
+		}
 		c.SetChatBusy(a.id, true, status)
 	})
 	a.s.invalidateClients()
@@ -556,6 +571,8 @@ func (a *acpAgent) prompt(text string) {
 	a.busy = false
 	a.usage.activeTask = ""
 	a.usage.turnStartedAt = time.Time{}
+	followUp := a.pendingFollowUp
+	a.pendingFollowUp = ""
 	if err == nil {
 		if isCompact {
 			a.usage.compactions++
@@ -594,6 +611,9 @@ func (a *acpAgent) prompt(text string) {
 		detail = firstLine(sendText)
 	}
 	a.s.journal.Append(agent.Entry{Agent: a.id, Method: method, Detail: detail, Result: "ok"})
+	if followUp != "" {
+		go a.promptWithEcho(followUp, true)
+	}
 }
 
 func (a *acpAgent) showUsage() {
@@ -987,10 +1007,11 @@ func (a *acpAgent) choicePermission(p acp.PermissionRequest) acp.PermissionOutco
 		opts[i] = core.QuestionOption{Value: o.OptionID, Label: label}
 	}
 	fields := []core.QuestionField{{
-		Key:      "option",
-		Kind:     core.QuestionSingle,
-		Required: true,
-		Options:  opts,
+		Key:         "option",
+		Kind:        core.QuestionSingle,
+		Required:    true,
+		AllowCustom: true,
+		Options:     opts,
 	}}
 	a.resetMessage()
 	a.line("question: " + firstLine(title))
@@ -998,6 +1019,14 @@ func (a *acpAgent) choicePermission(p acp.PermissionRequest) acp.PermissionOutco
 	if err != nil || res.Cancelled || res.Declined || res.Answer == "" {
 		a.line("question cancelled")
 		a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.question", Detail: firstLine(title), Result: "cancelled"})
+		return acp.PermissionOutcome{Outcome: "cancelled"}
+	}
+	if res.Custom {
+		a.mu.Lock()
+		a.pendingFollowUp = res.Answer
+		a.mu.Unlock()
+		a.line("answer: " + res.Answer)
+		a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.question", Detail: firstLine(title), Result: "custom"})
 		return acp.PermissionOutcome{Outcome: "cancelled"}
 	}
 	chosenLabel := res.Answer
@@ -1121,10 +1150,12 @@ func elicitationFields(schema *acp.ElicitationSchema) []core.QuestionField {
 		switch {
 		case p.Multi:
 			f.Kind = core.QuestionMulti
+			f.AllowCustom = true
 			f.Options = toQuestionOptions(p.Options)
 			f.Defaults = defaultStrings(p.Default)
 		case len(p.Options) > 0:
 			f.Kind = core.QuestionSingle
+			f.AllowCustom = true
 			f.Options = toQuestionOptions(p.Options)
 			f.Default = defaultScalar(p.Default)
 		case p.Type == "boolean":
