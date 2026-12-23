@@ -39,6 +39,7 @@ const (
 
 type projectState struct {
 	root     string
+	name     string
 	entries  []projectEntry
 	expanded map[string]bool
 	selected int
@@ -65,6 +66,44 @@ func (c *Core) initProject() {
 		root = wd
 	}
 	c.project.root = projectRoot(root)
+	if c.project.name == "" {
+		c.project.name = projectDisplayName(c.project.root)
+	}
+}
+
+// SetProject configures the session workspace directory and optional display
+// name (such as an explicit session name). When dir is non-empty and the
+// project root was not anchored by an open file, the project root is updated
+// from dir.
+func (c *Core) SetProject(dir, name string) {
+	if dir != "" {
+		if c.doc == nil || c.doc.Path == "" {
+			c.project.root = projectRoot(dir)
+			c.project.expanded = nil
+		} else if c.project.root == "" {
+			c.project.root = projectRoot(dir)
+		}
+	}
+	if name != "" {
+		c.project.name = name
+	} else {
+		c.project.name = projectDisplayName(c.project.root)
+	}
+}
+
+// projectName returns the cached display name of the active project.
+// Called on the render path; must not allocate.
+func (c *Core) projectName() string { return c.project.name }
+
+func projectDisplayName(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	base := filepath.Base(filepath.Clean(dir))
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		return ""
+	}
+	return base
 }
 
 func projectRoot(start string) string {

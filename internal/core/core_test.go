@@ -627,3 +627,88 @@ func TestDiff(t *testing.T) {
 		t.Error("edit for equal texts")
 	}
 }
+
+func TestProjectTitleAndStatus(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "myproj")
+	sub := filepath.Join(root, "pkg")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/myproj\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(sub, "main.go")
+	if err := os.WriteFile(file, []byte("package pkg\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Default().Editor
+	cfg.ToolStrip = false
+	c, err := New(cfg, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Resize(80, 10)
+
+	if got := c.Title(); got != "myproj — main.go" {
+		t.Fatalf("Title() = %q, want %q", got, "myproj — main.go")
+	}
+	keys(c, "ix<Esc>")
+	if got := c.Title(); got != "myproj — main.go [+]" {
+		t.Fatalf("dirty Title() = %q, want %q", got, "myproj — main.go [+]")
+	}
+	keys(c, "u:w<CR>")
+
+	lines, _ := rows(c)
+	if !strings.Contains(lines[8], "myproj") {
+		t.Fatalf("status bar missing project name: %q", lines[8])
+	}
+	if c.projectStatusEnd <= c.projectStatusStart {
+		t.Fatalf("projectStatus hit range not recorded: %d..%d", c.projectStatusStart, c.projectStatusEnd)
+	}
+
+	// Clicking the project name in the status bar opens the Project tile.
+	c.Mouse(Mouse{X: c.projectStatusStart, Y: 8, Action: Press})
+	if !c.projectOpen() || !c.projectFocused() {
+		t.Fatalf("clicking project badge did not open/focus Project tile")
+	}
+	if got := c.Title(); got != "myproj — Project" {
+		t.Fatalf("Project tile Title() = %q, want %q", got, "myproj — Project")
+	}
+	c.FocusEditor()
+
+	// PTY agent and ACP chat keep the project prefix.
+	c.ShowTerminal("a1", "kimi", term.Frame{Width: 20, Height: 4})
+	if got := c.Title(); got != "myproj — agent: kimi" {
+		t.Fatalf("PTY Title() = %q, want %q", got, "myproj — agent: kimi")
+	}
+	c.HideTerminal()
+
+	c.ShowChat("c1", "agy", nil, false, "idle")
+	if got := c.Title(); got != "myproj — chat: agy" {
+		t.Fatalf("chat Title() = %q, want %q", got, "myproj — chat: agy")
+	}
+	c.FocusEditor()
+
+	// Explicit session name overrides the folder name.
+	c.SetProject(sub, "backend")
+	if got := c.Title(); got != "backend — main.go" {
+		t.Fatalf("custom name Title() = %q, want %q", got, "backend — main.go")
+	}
+
+	// Scratch buffer inherits project directory from SetProject.
+	scratch, err := New(cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scratch.SetProject(root, "")
+	if got := scratch.Title(); got != "myproj — [scratch]" {
+		t.Fatalf("scratch Title() = %q, want %q", got, "myproj — [scratch]")
+	}
+
+	// Empty project name falls back to ezh.
+	scratch.project.name = ""
+	if got := scratch.Title(); got != "ezh — [scratch]" {
+		t.Fatalf("fallback Title() = %q, want %q", got, "ezh — [scratch]")
+	}
+}

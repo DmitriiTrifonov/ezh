@@ -61,6 +61,8 @@ type Core struct {
 	agentTabHits           []agentTabHit
 	chatSnapshots          map[string]chatState
 	panelHints             []panelHintHit
+	projectStatusStart     int
+	projectStatusEnd       int
 	gitStatusStart         int
 	gitStatusEnd           int
 	markdownPreview        bool
@@ -232,26 +234,32 @@ func (c *Core) MouseCapture() bool { return c.cfg.Mouse }
 
 // Title is the terminal window title.
 func (c *Core) Title() string {
+	prefix := c.projectName()
+	if prefix == "" {
+		prefix = "ezh"
+	}
 	if c.merge.active {
-		return "ezh — merge: " + filepath.Base(c.merge.path)
+		return prefix + " — merge: " + filepath.Base(c.merge.path)
 	}
 	if c.chatFocused() {
-		return "ezh — chat: " + c.chat.title
+		return prefix + " — chat: " + c.chat.title
 	}
 	if c.review.kind != reviewNone {
-		return "ezh — review: " + c.review.title
+		return prefix + " — review: " + c.review.title
 	}
 	if c.terminal.id != "" {
-		return "ezh — agent: " + c.terminal.title
+		if c.terminal.kind == panelTerminal {
+			return prefix + " — agent: " + c.terminal.title
+		}
+		if c.terminal.title != "" {
+			return prefix + " — " + c.terminal.title
+		}
 	}
-	name := c.doc.Name
-	if name == "" {
-		name = "[scratch]"
-	}
+	name := c.doc.short()
 	if c.doc.Dirty() {
-		return "ezh — " + name + " [+]"
+		return prefix + " — " + name + " [+]"
 	}
-	return "ezh — " + name
+	return prefix + " — " + name
 }
 
 func (c *Core) info(s string) { c.msg, c.msgErr = s, false }

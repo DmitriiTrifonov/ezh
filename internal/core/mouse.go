@@ -96,9 +96,14 @@ func (c *Core) Mouse(m Mouse) {
 		}
 	}
 	if m.Action == Press && local.Y == height-2 {
-		// The bottom row is the status bar: clicking a collapsed panel reopens
-		// it, and clicking the git branch badge opens the git tile.
+		// The bottom row is the status bar: clicking the project badge toggles
+		// the project tile, clicking a collapsed panel reopens it, and clicking
+		// the git branch badge opens the git tile.
 		cx := local.X - c.editorX()
+		if c.projectStatusEnd > c.projectStatusStart && cx >= c.projectStatusStart && cx < c.projectStatusEnd {
+			c.toggleProject()
+			return
+		}
 		if c.markdownStatusEnd > c.markdownStatusStart && cx >= c.markdownStatusStart && cx < c.markdownStatusEnd {
 			c.toggleMarkdownPreview()
 			return

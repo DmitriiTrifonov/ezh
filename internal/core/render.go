@@ -442,6 +442,19 @@ func (c *Core) renderStatus(g *ui.Grid, s edit.Text, prim edit.Range) {
 	} else {
 		rx = g.W
 	}
+	c.projectStatusStart, c.projectStatusEnd = 0, 0
+	if proj := c.projectName(); proj != "" {
+		pw := ui.TextWidth(proj)
+		// Keep enough room for the file name on narrow editor panes.
+		if rx-1-x >= pw+14 {
+			st := th.Status
+			st.Attr |= ui.Bold
+			c.projectStatusStart = x
+			x = g.Text(x, y, rx-1, proj, st)
+			c.projectStatusEnd = x
+			x = g.Text(x, y, rx-1, "  ", th.Status)
+		}
+	}
 	if c.lsp.text != "" {
 		x = g.Text(x, y, rx-1, c.lsp.text, th.StatusDim)
 		x = g.Text(x, y, rx-1, "  ", th.Status)

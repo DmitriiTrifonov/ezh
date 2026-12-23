@@ -202,6 +202,11 @@ func New(opt Options) (*Session, error) {
 	if abs, err := filepath.Abs(s.dir); err == nil {
 		s.dir = abs
 	}
+	projectName := ""
+	if opt.Name != "" && opt.Name != NameForDir(s.dir) {
+		projectName = opt.Name
+	}
+	c.SetProject(s.dir, projectName)
 	project, err := config.LoadProject(s.dir)
 	if err != nil {
 		w.close()

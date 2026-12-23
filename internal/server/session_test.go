@@ -523,3 +523,99 @@ func TestSessionScrollPromptPersistsConfig(t *testing.T) {
 		t.Fatalf("persisted mouse_scroll = %q, want free", loaded.Editor.MouseScroll)
 	}
 }
+
+func TestSessionProjectTitleAndStatus(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(config.EnvHome, home)
+	paths, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "apollo")
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/apollo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(sub, "main.go")
+	if err := os.WriteFile(file, []byte("package sub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("default session name uses project root", func(t *testing.T) {
+		ed := config.Default().Editor
+		ed.ToolStrip = false
+		opt := Options{Paths: paths, Name: NameForDir(sub), Path: file, Dir: sub, Editor: ed}
+		s, err := New(opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- s.Serve(context.Background()) }()
+		defer func() {
+			s.Stop()
+			<-done
+		}()
+
+		cli := dialSession(t, paths, opt.Name)
+		defer cli.Close()
+		_ = callT[proto.InitializeResult](t, cli, proto.MethodInitialize, proto.InitializeParams{Protocol: proto.Version, Client: "tui"})
+		frames := make(chan proto.Frame, 8)
+		cli.Handle(proto.MethodUIFrame, func(p json.RawMessage) {
+			var f proto.Frame
+			if json.Unmarshal(p, &f) == nil {
+				frames <- f
+			}
+		})
+		_ = callT[bool](t, cli, proto.MethodUIAttach, proto.AttachParams{Width: 80, Height: 10})
+		select {
+		case f := <-frames:
+			if f.Title != "apollo — main.go" {
+				t.Fatalf("frame Title = %q, want %q", f.Title, "apollo — main.go")
+			}
+			if !frameContains(f, "apollo") {
+				t.Fatalf("frame status missing project name: %q", frameText(f))
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for initial frame")
+		}
+	})
+
+	t.Run("explicit session name overrides project folder", func(t *testing.T) {
+		ed := config.Default().Editor
+		ed.ToolStrip = false
+		opt := Options{Paths: paths, Name: "custom-sess", Path: file, Dir: sub, Editor: ed}
+		s, err := New(opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- s.Serve(context.Background()) }()
+		defer func() {
+			s.Stop()
+			<-done
+		}()
+
+		cli := dialSession(t, paths, opt.Name)
+		defer cli.Close()
+		_ = callT[proto.InitializeResult](t, cli, proto.MethodInitialize, proto.InitializeParams{Protocol: proto.Version, Client: "tui"})
+		frames := make(chan proto.Frame, 8)
+		cli.Handle(proto.MethodUIFrame, func(p json.RawMessage) {
+			var f proto.Frame
+			if json.Unmarshal(p, &f) == nil {
+				frames <- f
+			}
+		})
+		_ = callT[bool](t, cli, proto.MethodUIAttach, proto.AttachParams{Width: 80, Height: 10})
+		select {
+		case f := <-frames:
+			if f.Title != "custom-sess — main.go" {
+				t.Fatalf("frame Title = %q, want %q", f.Title, "custom-sess — main.go")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for initial frame")
+		}
+	})
+}
