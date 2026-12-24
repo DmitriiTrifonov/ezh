@@ -87,8 +87,11 @@ CGO_ENABLED=0 go build -tags notreesitter -o bin/ezh ./cmd/ezh
 - [Language servers (LSP)](docs/lsp.md) — built-in servers, configuration, `ezh lsp install` and keybindings
 - [Git & mergetool](docs/git.md) — hunks, commit window, log, branches, stash, worktrees and 3-way merge
 - [Debugging (DAP)](docs/debugging.md) — breakpoints, stepping, Debug panel and adapter configuration
+- [Databases](docs/db.md) — Postgres, MySQL and SQLite through the `:db` tile
 - [Remote sessions](docs/remote.md) — running headless sessions over SSH
 - [Agents, MCP, ACP & tasks](docs/agents.md) — MCP bridge, tiled PTY agents, ACP chat, policies, review, worktrees and project tasks
+- [ACP agents](docs/acp.md) — chat window, slash commands, permission modes and elicitation
+- [Pi RPC agents](docs/pi-rpc.md) — `:agent rpc pi`, JSONL protocol, slash commands and extension UI
 - [Plugins](docs/plugins.md) — installing from git, Lua API, process plugins and declarative sync
 - [Architecture & roadmap](docs/ARCHITECTURE.md) — design decisions and milestones (in Russian)
 
