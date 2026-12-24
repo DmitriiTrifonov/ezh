@@ -547,7 +547,23 @@ func isChatConfigCommand(s string) bool {
 		name = name[:idx]
 	}
 	switch strings.ToLower(name) {
-	case "model", "effort":
+	case "model", "effort", "thinking":
+		return true
+	}
+	return false
+}
+
+func isChatQueueCommand(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if !strings.HasPrefix(trimmed, "/") {
+		return false
+	}
+	name := trimmed[1:]
+	if idx := strings.IndexAny(name, " \t\n"); idx >= 0 {
+		name = name[:idx]
+	}
+	switch strings.ToLower(name) {
+	case "steer", "followup", "follow_up":
 		return true
 	}
 	return false
@@ -584,6 +600,17 @@ func (c *Core) submitChatInput() {
 		return
 	}
 	if c.chat.busy {
+		if isChatQueueCommand(c.chat.input) {
+			c.chatReq = &ChatRequest{Kind: ChatPrompt, ID: c.chat.id, Text: strings.TrimSpace(c.chat.input)}
+			c.chat.input = ""
+			c.chat.cursor = 0
+			c.chat.goalCol = -1
+			if c.chat.vim.active {
+				c.resetChatVimBuffer()
+			}
+			c.chat.follow = true
+			return
+		}
 		c.info("agent is busy (/usage works now, Ctrl-c cancels)")
 		return
 	}

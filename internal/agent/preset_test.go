@@ -13,7 +13,10 @@ func TestResolvePresets(t *testing.T) {
 		want    string
 	}{
 		{name: "empty", command: nil, want: ""},
-		{name: "unknown", command: []string{"pi", "--continue"}, want: "pi --continue"},
+		{name: "unknown", command: []string{"codex", "--continue"}, want: "codex --continue"},
+		{name: "pi pty", command: []string{"pi"}, want: "pi"},
+		{name: "pi pty args", command: []string{"pi", "--continue"}, want: "pi --continue"},
+		{name: "pi acp fallback", command: []string{"pi"}, acp: true, want: "pi"},
 		{name: "kimi pty", command: []string{"kimi"}, want: "kimi"},
 		{name: "kimi acp", command: []string{"kimi"}, acp: true, want: "kimi acp"},
 		{name: "kimi acp args", command: []string{"kimi", "--model", "x"}, acp: true, want: "kimi acp --model x"},
@@ -60,11 +63,35 @@ func TestRegisterWithOptionsAndOptionsFor(t *testing.T) {
 	}
 }
 
+func TestResolveRPCPresets(t *testing.T) {
+	tests := []struct {
+		name    string
+		command []string
+		want    string
+	}{
+		{name: "empty", command: nil, want: ""},
+		{name: "unknown", command: []string{"custom-rpc", "--flag"}, want: "custom-rpc --flag"},
+		{name: "pi", command: []string{"pi"}, want: "pi --mode rpc"},
+		{name: "pi case", command: []string{"Pi", "--no-session"}, want: "pi --mode rpc --no-session"},
+		{name: "pi explicit mode", command: []string{"pi", "--mode", "rpc", "--model", "sonnet"}, want: "pi --mode rpc --model sonnet"},
+		{name: "pi equals mode", command: []string{"pi", "--mode=rpc", "--no-session"}, want: "pi --mode rpc --no-session"},
+		{name: "non-rpc preset", command: []string{"kimi", "--flag"}, want: "kimi --flag"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ResolveRPC(tt.command)
+			if strings.Join(got, " ") != tt.want {
+				t.Fatalf("ResolveRPC(%q) = %q, want %q", tt.command, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestIsPreset(t *testing.T) {
-	if !IsPreset("kimi") || !IsPreset("antigravity") || !IsPreset("Antigravity") || !IsPreset("agy") || !IsPreset("opencode") {
+	if !IsPreset("kimi") || !IsPreset("antigravity") || !IsPreset("Antigravity") || !IsPreset("agy") || !IsPreset("opencode") || !IsPreset("pi") || !IsPreset("Pi") {
 		t.Fatal("known CLI preset is not recognized")
 	}
-	if IsPreset("pi") {
+	if IsPreset("codex") {
 		t.Fatal("unknown CLI must stay an ordinary command")
 	}
 }

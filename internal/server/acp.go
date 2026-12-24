@@ -87,14 +87,36 @@ func (a *acpAgent) permissionMode() string {
 }
 
 // setAgentPermissions switches a running agent's permission or diff-review
-// mode. ACP modes persist in the conversation; PTY auto is session-local.
+// mode. ACP modes persist in the conversation; PTY and RPC auto diff review is
+// session-local.
 func (s *Session) setAgentPermissions(id, permissions string) error {
 	a := s.acpAgent(id)
+	r := s.rpcAgent(id)
 	mode, err := config.ParseACPPermissions(permissions)
 	if err != nil {
 		return err
 	}
-	if a == nil {
+	switch {
+	case a != nil:
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			return fmt.Errorf("ACP agent %s has exited", id)
+		}
+		a.permissions = mode
+		a.mu.Unlock()
+	case r != nil:
+		if mode != config.ACPAuto && mode != config.ACPAsk {
+			return fmt.Errorf("RPC agent %s supports only ask or auto diff review", id)
+		}
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			return fmt.Errorf("RPC agent %s has exited", id)
+		}
+		r.permissions = mode
+		r.mu.Unlock()
+	default:
 		_, info, ok := s.agents.Get(id)
 		if !ok {
 			return fmt.Errorf("unknown agent %s", id)
@@ -115,14 +137,6 @@ func (s *Session) setAgentPermissions(id, permissions string) error {
 			delete(s.ptyAuto, id)
 		}
 		s.acpMu.Unlock()
-	} else {
-		a.mu.Lock()
-		if a.closed {
-			a.mu.Unlock()
-			return fmt.Errorf("ACP agent %s has exited", id)
-		}
-		a.permissions = mode
-		a.mu.Unlock()
 	}
 	if mode == config.ACPAuto {
 		s.run(func(c *core.Core) {
@@ -134,6 +148,9 @@ func (s *Session) setAgentPermissions(id, permissions string) error {
 	}
 	if a != nil {
 		a.line("permissions: " + mode)
+	}
+	if r != nil {
+		r.line("permissions: " + mode)
 	}
 	s.journal.Append(agent.Entry{Agent: id, Method: "agent.permissions", Detail: mode, Result: "ok"})
 	return nil
@@ -306,11 +323,11 @@ func (s *Session) acpList() []agent.Info {
 	return list
 }
 
-// acpRunning counts ACP conversations that have not exited.
+// acpRunning counts ACP and Pi RPC conversations that have not exited.
 func (s *Session) acpRunning() int {
 	s.acpMu.Lock()
 	defer s.acpMu.Unlock()
-	return len(s.acpSet)
+	return len(s.acpSet) + len(s.rpcSet)
 }
 
 func (s *Session) allAgents() []agent.Info {
@@ -322,7 +339,8 @@ func (s *Session) allAgents() []agent.Info {
 		}
 	}
 	s.acpMu.Unlock()
-	return append(list, s.acpList()...)
+	list = append(list, s.acpList()...)
+	return append(list, s.rpcList()...)
 }
 
 func (s *Session) isPTYAgent(id string) bool {
@@ -331,6 +349,21 @@ func (s *Session) isPTYAgent(id string) bool {
 	}
 	_, info, ok := s.agents.Get(id)
 	return ok && info.Running
+}
+
+// isSessionAutoAgent reports whether id is a running agent whose diff review
+// supports the session-local `[Auto session]` toggle (PTY or Pi RPC).
+func (s *Session) isSessionAutoAgent(id string) bool {
+	if s.isPTYAgent(id) {
+		return true
+	}
+	if r := s.rpcAgent(id); r != nil {
+		r.mu.Lock()
+		running := !r.closed
+		r.mu.Unlock()
+		return running
+	}
+	return false
 }
 
 func (s *Session) enableReviewSessionAuto(id string) {
@@ -406,9 +439,17 @@ func (s *Session) closeAllACP() {
 		list = append(list, a)
 	}
 	s.acpSet = make(map[string]*acpAgent)
+	rpcList := make([]*piRPCAgent, 0, len(s.rpcSet))
+	for _, r := range s.rpcSet {
+		rpcList = append(rpcList, r)
+	}
+	s.rpcSet = make(map[string]*piRPCAgent)
 	s.acpMu.Unlock()
 	for _, a := range list {
 		_ = a.cli.Close()
+	}
+	for _, r := range rpcList {
+		_ = r.cli.Close()
 	}
 }
 
@@ -427,6 +468,9 @@ func (s *Session) serveChatRequests() {
 func (s *Session) handleChatRequest(req core.ChatRequest) {
 	a := s.acpAgent(req.ID)
 	if a == nil {
+		if r := s.rpcAgent(req.ID); r != nil {
+			r.handleChatRequest(req)
+		}
 		return
 	}
 	switch req.Kind {

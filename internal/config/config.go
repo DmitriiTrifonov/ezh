@@ -76,6 +76,29 @@ type Agents struct {
 	Deny      []string          `toml:"deny"`
 	Policies  map[string]Policy `toml:"policies"`
 	ACP       ACPAgents         `toml:"acp"`
+	RPC       RPCAgents         `toml:"rpc"`
+}
+
+// RPCAgents configures Pi-style JSONL RPC agents launched with `:agent rpc`
+// or `ezh agent rpc`. Permissions controls external file diff review ("ask"
+// default or "auto"); Debug logs incoming JSONL messages (<- ...) to the
+// agent log file under <EZH_HOME>/state/agents/<id>.log.
+type RPCAgents struct {
+	Permissions string `toml:"permissions"`
+	Debug       bool   `toml:"debug"`
+}
+
+// ParseRPCPermissions validates one RPC diff-review permission mode. Empty
+// means "ask".
+func ParseRPCPermissions(mode string) (string, error) {
+	switch mode {
+	case "", ACPAsk:
+		return ACPAsk, nil
+	case ACPAuto:
+		return ACPAuto, nil
+	default:
+		return "", fmt.Errorf("unknown RPC permission mode %q, want \"ask\" or \"auto\"", mode)
+	}
 }
 
 // ACP permission modes. "ask" shows every ACP tool call in the approvals
@@ -260,6 +283,7 @@ func Default() Config {
 		Agents: Agents{
 			ClaudeIDE: false, Mode: "propose",
 			ACP: ACPAgents{Permissions: ACPAsk, AutoApprove: DefaultACPAutoApprove()},
+			RPC: RPCAgents{Permissions: ACPAsk},
 		},
 		Languages: DefaultLanguages(),
 		Debuggers: DefaultDebuggers(),
@@ -491,6 +515,9 @@ func (c Config) validate(path string) error {
 	}
 	if err := validateACP(path, "agents.acp", c.Agents.ACP); err != nil {
 		return err
+	}
+	if _, err := ParseRPCPermissions(c.Agents.RPC.Permissions); err != nil {
+		return fmt.Errorf("%s: agents.rpc.permissions: %w", path, err)
 	}
 	for name, lang := range c.Languages {
 		if name == "" {

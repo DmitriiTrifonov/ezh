@@ -1050,4 +1050,27 @@ func TestChatModelAndEffortCommands(t *testing.T) {
 	if _, ok := c.TakeChatRequest(); ok {
 		t.Fatal("/model should not fire while busy")
 	}
+
+	// /thinking is an alias for /effort when idle.
+	c.SetChatBusy("acp-1", false, "")
+	c.chat.input = ""
+	c.chat.cursor = 0
+	keys(c, "/thinking max<CR>")
+	req, ok = c.TakeChatRequest()
+	if !ok || req.Kind != ChatConfig || req.Text != "/thinking max" {
+		t.Fatalf("/thinking max = (%+v, %v), want ChatConfig", req, ok)
+	}
+
+	// /steer and /followup are sent immediately even while busy.
+	c.SetChatBusy("acp-1", true, "working")
+	keys(c, "/steer pivot<CR>")
+	req, ok = c.TakeChatRequest()
+	if !ok || req.Kind != ChatPrompt || req.Text != "/steer pivot" {
+		t.Fatalf("/steer while busy = (%+v, %v), want ChatPrompt", req, ok)
+	}
+	keys(c, "/followup wrap up<CR>")
+	req, ok = c.TakeChatRequest()
+	if !ok || req.Kind != ChatPrompt || req.Text != "/followup wrap up" {
+		t.Fatalf("/followup while busy = (%+v, %v), want ChatPrompt", req, ok)
+	}
 }

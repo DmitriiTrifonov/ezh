@@ -87,6 +87,7 @@ const (
 
 	MethodAgentRun         = "agent.run"
 	MethodAgentACP         = "agent.acp"
+	MethodAgentRPC         = "agent.rpc"
 	MethodAgentList        = "agent.list"
 	MethodAgentShow        = "agent.show"
 	MethodAgentClose       = "agent.close"

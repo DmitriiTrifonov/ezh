@@ -77,6 +77,8 @@ type Session struct {
 	acpMu    sync.Mutex
 	acpSet   map[string]*acpAgent
 	acpNext  int
+	rpcSet   map[string]*piRPCAgent
+	rpcNext  int
 	chatReqs chan core.ChatRequest
 	ptyAuto  map[string]bool
 
@@ -216,6 +218,7 @@ func New(opt Options) (*Session, error) {
 	s.notify = opt.Notify
 	s.journal = agent.NewJournal(filepath.Join(opt.Paths.State, "agents"))
 	s.acpSet = make(map[string]*acpAgent)
+	s.rpcSet = make(map[string]*piRPCAgent)
 	s.chatReqs = make(chan core.ChatRequest, 8)
 	s.taskReqs = make(chan core.TaskRequest, 8)
 	s.testReqs = make(chan core.TestRequest, 8)
@@ -628,7 +631,7 @@ func (s *Session) loop() {
 				if agentID != "" && beforeErr == nil {
 					if after, newText, err := s.core.BufferTextPath(path); err == nil && after.Version != before.Version && newText != oldText {
 						s.core.NoteAgentEdit(agentID, path, oldText, before.Version, after.Version)
-						if s.isPTYAgent(agentID) {
+						if s.isSessionAutoAgent(agentID) {
 							s.core.MarkAgentSessionAuto(agentID, path)
 						}
 						if _, active := s.core.ActiveReview(); !active {
@@ -745,7 +748,7 @@ func (s *Session) handleExternalEdit(ev externalEdit) {
 		if s.git != nil && !tracked {
 			c.MarkAgentCreated(ev.agentID, ev.path)
 		}
-		if s.isPTYAgent(ev.agentID) {
+		if s.isSessionAutoAgent(ev.agentID) {
 			c.MarkAgentSessionAuto(ev.agentID, ev.path)
 		}
 		if _, active := c.ActiveReview(); !active {

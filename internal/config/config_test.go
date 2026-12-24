@@ -64,6 +64,7 @@ func TestLoad(t *testing.T) {
 		"[debuggers.python]\nextensions = [\"py\"]\n": "must start with a dot",
 		"[agents.acp]\npermissions = \"yolo\"\n":      "permissions",
 		"[agents.acp]\nauto_approve = [\"\"]\n":       "auto_approve",
+		"[agents.rpc]\npermissions = \"semi\"\n":      "permissions",
 		"[remote]\nssh = \"\"\n":                      "remote.ssh",
 		"[remote]\nezh = \"\"\n":                      "remote.ezh",
 		"[remote]\nargs = [\"\"]\n":                   "remote.args",

@@ -61,6 +61,22 @@ func (s *Session) registerAgents(m *rpc.Mux) {
 		return proto.AgentRunResult{Agent: wireAgent(info)}, nil
 	})
 
+	m.Handle(proto.MethodAgentRPC, func(_ context.Context, data json.RawMessage) (any, *rpc.Error) {
+		var in proto.AgentRunParams
+		if err := json.Unmarshal(data, &in); err != nil {
+			return nil, rpc.InvalidParams(err)
+		}
+		info, err := s.startRPCAgent(in.Command, in.Worktree, in.Permissions)
+		if err != nil {
+			var rerr *rpc.Error
+			if errors.As(err, &rerr) {
+				return nil, rerr
+			}
+			return nil, rpc.InvalidParams(errors.New(rpcText(err)))
+		}
+		return proto.AgentRunResult{Agent: wireAgent(info)}, nil
+	})
+
 	m.Handle(proto.MethodAgentList, func(context.Context, json.RawMessage) (any, *rpc.Error) {
 		list := s.allAgents()
 		out := proto.AgentListResult{Agents: make([]proto.AgentInfo, len(list))}
@@ -88,13 +104,19 @@ func (s *Session) registerAgents(m *rpc.Mux) {
 		}
 		p, _, ok := s.agents.Get(in.ID)
 		if !ok {
-			if s.acpAgent(in.ID) == nil {
-				return nil, rpc.InvalidParams(errors.New("unknown agent " + in.ID))
+			if s.acpAgent(in.ID) != nil {
+				if err := s.closeACPAgent(in.ID); err != nil {
+					return nil, rpc.Internal(err)
+				}
+				return true, nil
 			}
-			if err := s.closeACPAgent(in.ID); err != nil {
-				return nil, rpc.Internal(err)
+			if s.rpcAgent(in.ID) != nil {
+				if err := s.closeRPCAgent(in.ID); err != nil {
+					return nil, rpc.Internal(err)
+				}
+				return true, nil
 			}
-			return true, nil
+			return nil, rpc.InvalidParams(errors.New("unknown agent " + in.ID))
 		}
 		_ = p.Close()
 		s.invalidateClients()
@@ -229,6 +251,10 @@ func (s *Session) showAgent(id string) *rpc.Error {
 		s.showChat(a)
 		return nil
 	}
+	if r := s.rpcAgent(id); r != nil {
+		s.showRPCChat(r)
+		return nil
+	}
 	p, info, ok := s.agents.Get(id)
 	if !ok {
 		return rpc.InvalidParams(errors.New("unknown agent " + id))
@@ -347,6 +373,8 @@ func (s *Session) handleAgentRequest(req core.AgentRequest) {
 		s.agentRun(req.Command, req.Worktree)
 	case core.AgentACP:
 		s.acpRun(req.Command, req.Worktree, req.Permissions)
+	case core.AgentRPC:
+		s.rpcRun(req.Command, req.Worktree, req.Permissions)
 	case core.AgentList:
 		s.run(func(c *core.Core) { c.Info(agentSummary(s.allAgents())) })
 	case core.AgentShow:
@@ -373,6 +401,11 @@ func (s *Session) handleAgentRequest(req core.AgentRequest) {
 		if !ok {
 			if s.acpAgent(req.ID) != nil {
 				_ = s.closeACPAgent(req.ID)
+				s.run(func(c *core.Core) { c.Info("agent " + req.ID + " closed") })
+				return
+			}
+			if s.rpcAgent(req.ID) != nil {
+				_ = s.closeRPCAgent(req.ID)
 				s.run(func(c *core.Core) { c.Info("agent " + req.ID + " closed") })
 				return
 			}
@@ -405,6 +438,24 @@ func (s *Session) acpRun(command []string, worktree, permissions string) {
 	}
 	s.run(func(c *core.Core) {
 		c.Info("ACP agent " + info.ID + " started; type a prompt in its chat window")
+	})
+}
+
+// rpcRun starts a Pi-style JSONL RPC agent from :agent rpc.
+func (s *Session) rpcRun(command []string, worktree, permissions string) {
+	if len(command) == 0 {
+		s.run(func(c *core.Core) {
+			c.Warn("usage: :agent rpc [--worktree <branch>] [--permissions ask|auto] -- <command>")
+		})
+		return
+	}
+	info, err := s.startRPCAgent(command, worktree, permissions)
+	if err != nil {
+		s.run(func(c *core.Core) { c.Warn("agent: " + rpcText(err)) })
+		return
+	}
+	s.run(func(c *core.Core) {
+		c.Info("RPC agent " + info.ID + " started; type a prompt in its chat window")
 	})
 }
 
@@ -451,8 +502,8 @@ func agentSummary(list []agent.Info) string {
 			b.WriteString(" · ")
 		}
 		b.WriteString(a.ID)
-		if a.Kind == "acp" {
-			b.WriteString(" [acp")
+		if a.Kind == "acp" || a.Kind == "rpc" {
+			b.WriteString(" [" + a.Kind)
 			if a.Permissions != "" {
 				b.WriteString(" " + a.Permissions)
 			}

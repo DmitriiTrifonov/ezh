@@ -14,11 +14,13 @@ type PresetOptions struct {
 }
 
 // preset maps a short, stable agent name to the commands that launch its
-// terminal UI and its ACP server. A preset is only a spelling for an explicit
-// command: it never becomes a default, and arguments after the name are kept.
+// terminal UI, its ACP server, and/or its Pi-style RPC server. A preset is
+// only a spelling for an explicit command: it never becomes a default, and
+// arguments after the name are kept.
 type preset struct {
 	Command []string
 	ACP     []string
+	RPC     []string
 	Options PresetOptions
 }
 
@@ -30,6 +32,9 @@ var presets = map[string]preset{
 	// OpenCode's interactive TUI is `opencode`; `opencode acp` is its ACP
 	// stdio server.
 	"opencode": {Command: []string{"opencode"}, ACP: []string{"opencode", "acp"}},
+	// Pi coding agent's interactive TUI is `pi`; `pi --mode rpc` is its
+	// JSONL RPC mode over stdin/stdout.
+	"pi": {Command: []string{"pi"}, RPC: []string{"pi", "--mode", "rpc"}},
 }
 
 // registeredPreset is a preset added at runtime by a plugin (ezh.preset). It
@@ -125,6 +130,9 @@ func Resolve(command []string, acp bool) []string {
 	}
 	base := p.Command
 	if acp {
+		if len(p.ACP) == 0 {
+			return command
+		}
 		base = p.ACP
 	}
 	extra := command[1:]
@@ -136,6 +144,43 @@ func Resolve(command []string, acp bool) []string {
 	out := make([]string, 0, len(base)+len(extra))
 	out = append(out, base...)
 	out = append(out, extra...)
+	return out
+}
+
+// ResolveRPC expands a known RPC preset name (such as `pi`) into the command
+// that launches its JSONL RPC server. Arguments after the name are preserved,
+// and an explicit `--mode rpc` or `--mode=rpc` is not duplicated. Unknown
+// commands are returned unchanged.
+func ResolveRPC(command []string) []string {
+	if len(command) == 0 {
+		return command
+	}
+	p, ok := lookup(command[0])
+	if !ok || len(p.RPC) == 0 {
+		return command
+	}
+	extra := stripModeRPC(command[1:])
+	out := make([]string, 0, len(p.RPC)+len(extra))
+	out = append(out, p.RPC...)
+	out = append(out, extra...)
+	return out
+}
+
+func stripModeRPC(args []string) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--mode=rpc" {
+			continue
+		}
+		if args[i] == "--mode" && i+1 < len(args) && args[i+1] == "rpc" {
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
 	return out
 }
 

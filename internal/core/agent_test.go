@@ -82,6 +82,21 @@ func TestAgentCommandParsing(t *testing.T) {
 		t.Fatalf("agy ACP preset: %+v, ok=%v", req, ok)
 	}
 
+	keys(c, ":agent pi<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentRun || strings.Join(req.Command, " ") != "pi" {
+		t.Fatalf("pi preset: %+v, ok=%v", req, ok)
+	}
+
+	keys(c, ":agent rpc pi<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentRPC || strings.Join(req.Command, " ") != "pi" {
+		t.Fatalf("pi RPC preset: %+v, ok=%v", req, ok)
+	}
+
+	keys(c, ":agent rpc --worktree review -p auto -- pi --mode rpc --no-session<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentRPC || req.Worktree != "review" || req.Permissions != "auto" || strings.Join(req.Command, " ") != "pi --mode rpc --no-session" {
+		t.Fatalf("rpc with flags: %+v, ok=%v", req, ok)
+	}
+
 	keys(c, ":agent permissions opencode-acp-1 auto<CR>")
 	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentPermissions || req.ID != "opencode-acp-1" || req.Permissions != "auto" {
 		t.Fatalf("permissions request: %+v, ok=%v", req, ok)
@@ -118,6 +133,9 @@ func TestAgentCommandErrors(t *testing.T) {
 		":agent list extra<CR>",
 		":agent acp --permissions chaos -- kimi acp<CR>",
 		":agent acp --permissions<CR>",
+		":agent rpc<CR>",
+		":agent rpc --permissions semi -- pi<CR>",
+		":agent rpc --permissions<CR>",
 		":agent permissions kimi-acp-1 chaos<CR>",
 	} {
 		c, _ := newCore(t, "hello\n")

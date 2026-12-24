@@ -22,8 +22,10 @@ func parseConfigCommand(text string) (kind, arg string, ok bool) {
 		name = name[:idx]
 	}
 	switch strings.ToLower(name) {
-	case "model", "effort":
-		return strings.ToLower(name), arg, true
+	case "model":
+		return "model", arg, true
+	case "effort", "thinking":
+		return "effort", arg, true
 	}
 	return "", "", false
 }

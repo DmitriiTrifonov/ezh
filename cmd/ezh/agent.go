@@ -28,6 +28,8 @@ func agentCmd(args []string, stdout, stderr io.Writer) int {
 		return agentRunCmd(args[1:], stdout, stderr)
 	case "acp":
 		return agentACPCmd(args[1:], stdout, stderr)
+	case "rpc":
+		return agentRPCCmd(args[1:], stdout, stderr)
 	case "permissions", "permission", "perms":
 		return agentPermissionsCmd(args[1:], stdout, stderr)
 	case "list":
@@ -122,6 +124,53 @@ func agentACPCmd(args []string, stdout, stderr io.Writer) int {
 	cli.Close()
 	if err != nil {
 		fmt.Fprintln(stderr, "ezh agent acp:", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "started %s (pid %d)\n", started.Agent.ID, started.Agent.PID)
+	if started.Agent.Worktree != "" {
+		fmt.Fprintf(stdout, "worktree %s on branch %s\n", started.Agent.Dir, started.Agent.Worktree)
+	}
+	if *noAttach {
+		return 0
+	}
+	return attachAgent(name, "", stderr)
+}
+
+func agentRPCCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("agent rpc", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
+	noAttach := fs.Bool("no-attach", false, "start the agent without opening its chat window")
+	worktreeFlag := fs.String("worktree", "", "create a git worktree on this new branch and run the agent there")
+	permissionsFlag := fs.String("permissions", "", "RPC diff review permissions: ask or auto (default: [agents.rpc])")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	command := fs.Args()
+	if len(command) == 0 {
+		fmt.Fprintln(stderr, "usage: ezh agent rpc [--session <s>] [--no-attach] [--worktree <branch>] [--permissions ask|auto] -- <command> [args...]")
+		fmt.Fprintln(stderr, `for example: ezh agent rpc pi`)
+		fmt.Fprintln(stderr, `or:          ezh agent rpc -- pi --mode rpc --no-session`)
+		return 2
+	}
+	if *permissionsFlag != "" {
+		if _, err := config.ParseRPCPermissions(*permissionsFlag); err != nil {
+			fmt.Fprintln(stderr, "ezh agent rpc:", err)
+			return 2
+		}
+	}
+	name, cli, err := connectAgent(*nameFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent rpc:", err)
+		return 1
+	}
+	var started proto.AgentRunResult
+	err = agentCall(cli, proto.MethodAgentRPC, proto.AgentRunParams{
+		Command: command, Worktree: *worktreeFlag, Permissions: *permissionsFlag,
+	}, &started)
+	cli.Close()
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent rpc:", err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "started %s (pid %d)\n", started.Agent.ID, started.Agent.PID)
@@ -340,10 +389,13 @@ func agentUsage(w io.Writer) {
 	fmt.Fprint(w, `usage:
   ezh agent run [--session <s>] [--no-attach] [--worktree <branch>] -- <command> [args...]
   ezh agent acp [--session <s>] [--no-attach] [--worktree <branch>] [--permissions ask|semi|auto] -- <command> [args...]
+  ezh agent rpc [--session <s>] [--no-attach] [--worktree <branch>] [--permissions ask|auto] -- <command> [args...]
   ezh agent antigravity      start Antigravity CLI (agy) in a panel
   ezh agent agy              same; alias for the binary name
+  ezh agent pi               start Pi CLI (pi) in a panel
   ezh agent acp antigravity  start Antigravity ACP (agy acp) in a chat
-  ezh agent acp agy          same; alias for the binary name
+  ezh agent acp agy          same; alias for the ACP form
+  ezh agent rpc pi           start Pi RPC (pi --mode rpc) in a chat
   ezh agent list [--session <s>]
   ezh agent show [--session <s>] <agent>
   ezh agent close [--session <s>] <agent>

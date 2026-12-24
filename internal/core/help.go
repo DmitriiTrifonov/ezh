@@ -263,8 +263,11 @@ Diagnostics appear as gutter markers, underlines and an E/W counter.
   :agent acp antigravity  start agy acp in a chat window
   :agent acp agy        alias for the ACP form
   :agent acp opencode   start opencode acp in a chat window
+  :agent rpc -- <cmd>   start a Pi-style JSONL RPC agent in a chat window
+  :agent rpc pi         start pi --mode rpc in a chat window
+  :agent pi             start Pi CLI (pi) in a panel
   :agent permissions [<id>] ask|semi|auto
-                        switch ACP permissions or PTY diff review (ask/auto)
+                        switch ACP permissions or PTY/RPC diff review (ask/auto)
   :agent list/show/close <id>
   :agent log <id>       open the structured action log
   :agent review [id]    review proposed changes; several files open a list
@@ -452,7 +455,8 @@ func agentHelpText() string {
 
 Known CLIs have short names: :agent antigravity (or :agent agy)
 runs agy, and :agent acp antigravity (or :agent acp agy) runs
-agy acp. :agent acp opencode runs opencode acp. A preset only
+agy acp. :agent acp opencode runs opencode acp. :agent pi runs
+pi, and :agent rpc pi runs pi --mode rpc. A preset only
 expands an explicit name; there is no built-in default, and an
 explicit command always wins.
 `

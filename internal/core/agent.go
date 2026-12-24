@@ -12,6 +12,7 @@ type AgentAction uint8
 const (
 	AgentRun AgentAction = iota + 1
 	AgentACP
+	AgentRPC
 	AgentList
 	AgentShow
 	AgentClose
@@ -40,7 +41,7 @@ func (c *Core) TakeAgentRequest() (AgentRequest, bool) {
 	return req, true
 }
 
-const agentUsage = ":agent [run] [--worktree <branch>] [--] <command> · antigravity|agy · acp [--worktree <branch>] [--permissions ask|semi|auto] -- <command> · acp antigravity|agy · permissions [<id>] ask|semi|auto · list · show <id> · log <id> · review [id] · close <id> · tile left|right|top|bottom · resize <cells> · full · hide · focus"
+const agentUsage = ":agent [run] [--worktree <branch>] [--] <command> · antigravity|agy|pi · acp [--worktree <branch>] [--permissions ask|semi|auto] -- <command> · acp antigravity|agy · rpc [--worktree <branch>] [--permissions ask|auto] -- <command> · rpc pi · permissions [<id>] ask|semi|auto · list · show <id> · log <id> · review [id] · close <id> · tile left|right|top|bottom · resize <cells> · full · hide · focus"
 
 // agentCommand parses the text after ":agent ". With no arguments it starts
 // agents.default; ":agent kimi" is shorthand for ":agent run -- kimi".
@@ -70,6 +71,16 @@ func (c *Core) agentCommand(arg string) {
 			return
 		}
 		c.agentReq = &AgentRequest{Action: AgentACP, Command: command, Worktree: worktree, Permissions: permissions}
+	case "rpc":
+		command, worktree, permissions, ok := c.agentRPCArgs(f[1:])
+		if !ok {
+			return
+		}
+		if len(command) == 0 {
+			c.fail("usage: :agent rpc [--worktree <branch>] [--permissions ask|auto] -- <command>")
+			return
+		}
+		c.agentReq = &AgentRequest{Action: AgentRPC, Command: command, Worktree: worktree, Permissions: permissions}
 	case "permissions", "permission", "perms":
 		id, mode, ok := c.agentPermissionArgs(f[1:])
 		if !ok {
@@ -225,6 +236,42 @@ func (c *Core) agentACPArgs(args []string) (command []string, worktree, permissi
 				return nil, "", "", false
 			}
 			mode, err := config.ParseACPPermissions(command[1])
+			if err != nil {
+				c.fail(err.Error())
+				return nil, "", "", false
+			}
+			permissions = mode
+			command = command[2:]
+		default:
+			return command, worktree, permissions, true
+		}
+	}
+	return command, worktree, permissions, true
+}
+
+// agentRPCArgs parses the optional --worktree and --permissions flags before a
+// Pi-style RPC command. It returns ok=false after reporting a usage error.
+func (c *Core) agentRPCArgs(args []string) (command []string, worktree, permissions string, ok bool) {
+	command = args
+	for len(command) > 0 {
+		if command[0] == "--" {
+			command = command[1:]
+			break
+		}
+		switch command[0] {
+		case "--worktree", "-w":
+			if len(command) < 2 {
+				c.fail("usage: :agent rpc [--worktree <branch>] [--permissions ask|auto] -- <command>")
+				return nil, "", "", false
+			}
+			worktree = command[1]
+			command = command[2:]
+		case "--permissions", "-p":
+			if len(command) < 2 {
+				c.fail("usage: :agent rpc [--permissions ask|auto] -- <command>")
+				return nil, "", "", false
+			}
+			mode, err := config.ParseRPCPermissions(command[1])
 			if err != nil {
 				c.fail(err.Error())
 				return nil, "", "", false

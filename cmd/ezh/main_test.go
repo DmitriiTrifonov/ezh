@@ -84,7 +84,7 @@ func TestMCPConfigAntigravity(t *testing.T) {
 func TestAgentPresetShorthand(t *testing.T) {
 	t.Setenv("EZH_HOME", t.TempDir())
 	t.Setenv("EZH_SESSION", "preset-test")
-	for _, name := range []string{"antigravity", "agy"} {
+	for _, name := range []string{"antigravity", "agy", "pi"} {
 		var stdout, stderr bytes.Buffer
 		if code := run([]string{"agent", name}, &stdout, &stderr); code != 1 {
 			t.Fatalf("%s: exit %d, stderr %q", name, code, stderr.String())
@@ -123,6 +123,20 @@ func TestAgentACPRequiresCommand(t *testing.T) {
 	}
 	if stdout.Len() != 0 {
 		t.Fatalf("unexpected ACP launch output: %q", stdout.String())
+	}
+}
+
+func TestAgentRPCRequiresCommand(t *testing.T) {
+	t.Setenv("EZH_HOME", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"agent", "rpc", "--no-attach"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "ezh agent rpc") || !strings.Contains(stderr.String(), "ezh agent rpc pi") {
+		t.Fatalf("missing RPC instructions: %q", stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("unexpected RPC launch output: %q", stdout.String())
 	}
 }
 

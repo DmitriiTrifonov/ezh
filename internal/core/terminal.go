@@ -986,7 +986,7 @@ func (c *Core) tileCommand(arg string) {
 			}
 		}
 		if c.chat.id == "" {
-			c.fail("no ACP chat: start one with :agent acp -- <command>")
+			c.fail("no agent chat: start one with :agent acp -- <command> or :agent rpc pi")
 			return
 		}
 		if c.terminalIndex(c.chat.id) >= 0 {
