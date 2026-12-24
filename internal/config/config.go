@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/pelletier/go-toml/v2"
 )
@@ -19,8 +20,27 @@ type Config struct {
 	Agents    Agents              `toml:"agents"`
 	Languages map[string]Language `toml:"languages"`
 	Debuggers map[string]Debugger `toml:"debuggers"`
+	Databases map[string]Database `toml:"databases"`
 	Plugins   Plugins             `toml:"plugins"`
 	Remote    Remote              `toml:"remote"`
+}
+
+// Database configures one connection shown in the database tool window
+// (docs/ARCHITECTURE.md, section 9.1). Driver is "postgres", "mysql" or
+// "sqlite". Secrets should come from url_env or the CLI's own credential
+// files, not from config.toml.
+type Database struct {
+	Driver   string   `toml:"driver"`
+	URL      string   `toml:"url"`
+	URLEnv   string   `toml:"url_env"`
+	Host     string   `toml:"host"`
+	Port     int      `toml:"port"`
+	User     string   `toml:"user"`
+	Database string   `toml:"database"`
+	Path     string   `toml:"path"`
+	ReadOnly bool     `toml:"read_only"`
+	Timeout  string   `toml:"timeout"`
+	Command  []string `toml:"command"`
 }
 
 // Remote is the [remote] section used by `ezh ssh`. SSH is the ssh binary
@@ -249,6 +269,7 @@ type Tiles struct {
 	Debug    string `toml:"debug"`
 	Git      string `toml:"git"`
 	Test     string `toml:"test"`
+	DB       string `toml:"db"`
 	Chat     string `toml:"chat"`
 	Terminal string `toml:"terminal"`
 }
@@ -262,6 +283,7 @@ func DefaultTiles() Tiles {
 		Debug:    "bottom",
 		Git:      "bottom",
 		Test:     "bottom",
+		DB:       "bottom",
 		Chat:     "right",
 		Terminal: "right",
 	}
@@ -490,6 +512,7 @@ func (c Config) validate(path string) error {
 		{"debug", e.Tiles.Debug},
 		{"git", e.Tiles.Git},
 		{"test", e.Tiles.Test},
+		{"db", e.Tiles.DB},
 		{"chat", e.Tiles.Chat},
 		{"terminal", e.Tiles.Terminal},
 	} {
@@ -535,6 +558,28 @@ func (c Config) validate(path string) error {
 	for _, source := range c.Plugins.Install {
 		if strings.TrimSpace(source) == "" {
 			return fmt.Errorf("%s: plugins.install: empty source", path)
+		}
+	}
+	for name, database := range c.Databases {
+		if name == "" {
+			return fmt.Errorf("%s: databases: empty database name", path)
+		}
+		switch database.Driver {
+		case "postgres", "mysql", "sqlite":
+		default:
+			return fmt.Errorf("%s: databases.%s.driver = %q, want postgres, mysql or sqlite", path, name, database.Driver)
+		}
+		if database.Driver == "sqlite" && strings.TrimSpace(database.Path) == "" {
+			return fmt.Errorf("%s: databases.%s.path must not be empty for sqlite", path, name)
+		}
+		if database.Timeout != "" {
+			d, err := time.ParseDuration(database.Timeout)
+			if err != nil || d <= 0 {
+				return fmt.Errorf("%s: databases.%s.timeout = %q, want a positive duration such as 30s", path, name, database.Timeout)
+			}
+		}
+		if len(database.Command) > 0 && database.Command[0] == "" {
+			return fmt.Errorf("%s: databases.%s.command must not start with an empty argument", path, name)
 		}
 	}
 	for name, dbg := range c.Debuggers {

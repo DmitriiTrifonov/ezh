@@ -99,6 +99,7 @@ type Core struct {
 	gitPrefix              bool
 	bracketDir             int // ] or [ was pressed, waiting for c
 	git                    gitState
+	db                     dbState
 	merge                  mergeState
 	lsp                    lspState
 	debug                  debugState
@@ -637,6 +638,9 @@ func (c *Core) PasteText(text string) {
 		switch c.terminal.kind {
 		case panelChat:
 			c.chatPasteText(text)
+		case panelDB:
+			c.db.view = dbViewQuery
+			c.dbInsertText(text)
 		case panelCommit:
 			if c.git.commit.focus == 1 && !c.git.commit.busy {
 				c.git.commit.message = append(c.git.commit.message, []rune(text)...)
@@ -1122,6 +1126,8 @@ func (c *Core) exec(line string) {
 		}
 	case "git":
 		c.gitCommand(arg)
+	case "db", "database":
+		c.dbCommand(arg)
 	case "debug":
 		c.debugCommand(arg)
 	case "break", "breakpoint":

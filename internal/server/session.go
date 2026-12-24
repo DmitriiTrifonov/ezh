@@ -17,6 +17,7 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/agent"
 	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
+	"github.com/DmitriiTrifonov/ezh/internal/db"
 	"github.com/DmitriiTrifonov/ezh/internal/git"
 	"github.com/DmitriiTrifonov/ezh/internal/lsp"
 	"github.com/DmitriiTrifonov/ezh/internal/plugin"
@@ -39,6 +40,7 @@ type Options struct {
 	Agents    config.Agents
 	Languages map[string]config.Language
 	Debuggers map[string]config.Debugger // DAP adapters by name; defaults when nil
+	Databases map[string]config.Database // database tool window connections
 	// Version is the ezh version ACP agents see in clientInfo; empty means
 	// "dev", so an agent that requires the field still connects.
 	Version string
@@ -60,6 +62,11 @@ type Session struct {
 
 	git     *git.Repo
 	gitReqs chan core.GitRequest
+
+	db         *db.Manager
+	dbReqs     chan core.DBRequest
+	dbHistMu   sync.Mutex
+	dbHistPath string
 
 	project config.Project
 	journal *agent.Journal
@@ -138,6 +145,7 @@ type Session struct {
 	acpWg    sync.WaitGroup // the :agent acp chat worker
 	lspWg    sync.WaitGroup // the language-server worker
 	gitWg    sync.WaitGroup // the git worker
+	dbWg     sync.WaitGroup // the database worker
 	pluginWg sync.WaitGroup // the plugin worker
 	debugWg  sync.WaitGroup // the debugger worker
 	syntaxWg sync.WaitGroup // the background syntax parser
@@ -180,6 +188,7 @@ func New(opt Options) (*Session, error) {
 		agents:         agent.NewHub(filepath.Join(opt.Paths.State, "agents")),
 		agentReqs:      make(chan core.AgentRequest, 8),
 		gitReqs:        make(chan core.GitRequest, 16),
+		dbReqs:         make(chan core.DBRequest, 16),
 		lspQueue:       newLSPQueue(),
 		lspReqs:        make(chan core.LSPRequest, 16),
 		lspVersions:    make(map[string]uint64),
@@ -246,6 +255,10 @@ func New(opt Options) (*Session, error) {
 		}
 	}
 	cancel()
+	s.db = db.NewManager(s.buildDBConns())
+	s.dbHistPath = filepath.Join(opt.Paths.State, "databases", "history.jsonl")
+	c.SetDatabases(s.db.Infos())
+	c.SetDBHistory(s.loadDBHistory())
 	s.loadLayout(c)
 	s.lsp = lsp.NewManager(lsp.ManagerOptions{
 		Languages: opt.Languages, InstallDir: opt.Paths.LSP, Dir: s.dir,
@@ -294,6 +307,7 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 		s.ideWg.Wait()
 		s.lspWg.Wait()
 		s.gitWg.Wait()
+		s.dbWg.Wait()
 		s.debugWg.Wait()
 		s.syntaxWg.Wait()
 		s.extWg.Wait()
@@ -371,8 +385,14 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 			s.serveGit()
 		}()
 	}
+	s.dbWg.Add(1)
+	go func() {
+		defer s.dbWg.Done()
+		s.serveDB()
+	}()
 	s.collectLSP(s.core)
 	s.collectGit(s.core)
+	s.collectDB(s.core)
 	s.updateLSPStatus(s.core)
 	s.loop()
 	return s.err
@@ -521,6 +541,7 @@ func (s *Session) loop() {
 			s.collectLSP(s.core)
 			s.collectSavedLSP(s.core)
 			s.collectGit(s.core)
+			s.collectDB(s.core)
 			s.collectSyntax(s.core)
 			s.collectPluginRequest(s.core)
 			if req, ok := s.core.TakeAgentRequest(); ok {
@@ -650,6 +671,7 @@ func (s *Session) loop() {
 			}
 			s.collectLSP(s.core)
 			s.collectGit(s.core)
+			s.collectDB(s.core)
 			s.updateLSPStatus(s.core)
 			s.renderClients()
 		case err := <-s.acceptErr:

@@ -50,29 +50,66 @@ func TestLoad(t *testing.T) {
 	}
 
 	for in, want := range map[string]string{
-		"[editor]\nkeyz = \"vim\"\n":                  "keyz",
-		"[agents]\nclaude_id = true\n":                "claude_id",
-		"[agents]\ndefault = [\"\"]\n":                "agents.default",
-		"[editor]\nkeys = \"emacs\"\n":                "emacs",
-		"[editor]\ntab_width = 0\n":                   "tab_width",
-		"[editor\n":                                   "config.toml",
-		"[languages.go]\nextensions = [\"go\"]\n":     "must start with a dot",
-		"[languages.go]\ncommand = [\"\"]\n":          "empty argument",
-		"[plugins]\ninstall = [\"\"]\n":               "empty source",
-		"[debuggers.go]\ntransport = \"carrier\"\n":   "transport",
-		"[debuggers.go]\nrequest = \"spawn\"\n":       "request",
-		"[debuggers.python]\nextensions = [\"py\"]\n": "must start with a dot",
-		"[agents.acp]\npermissions = \"yolo\"\n":      "permissions",
-		"[agents.acp]\nauto_approve = [\"\"]\n":       "auto_approve",
-		"[agents.rpc]\npermissions = \"semi\"\n":      "permissions",
-		"[remote]\nssh = \"\"\n":                      "remote.ssh",
-		"[remote]\nezh = \"\"\n":                      "remote.ezh",
-		"[remote]\nargs = [\"\"]\n":                   "remote.args",
+		"[editor]\nkeyz = \"vim\"\n":                                   "keyz",
+		"[agents]\nclaude_id = true\n":                                 "claude_id",
+		"[agents]\ndefault = [\"\"]\n":                                 "agents.default",
+		"[editor]\nkeys = \"emacs\"\n":                                 "emacs",
+		"[editor]\ntab_width = 0\n":                                    "tab_width",
+		"[editor\n":                                                    "config.toml",
+		"[languages.go]\nextensions = [\"go\"]\n":                      "must start with a dot",
+		"[languages.go]\ncommand = [\"\"]\n":                           "empty argument",
+		"[plugins]\ninstall = [\"\"]\n":                                "empty source",
+		"[debuggers.go]\ntransport = \"carrier\"\n":                    "transport",
+		"[debuggers.go]\nrequest = \"spawn\"\n":                        "request",
+		"[debuggers.python]\nextensions = [\"py\"]\n":                  "must start with a dot",
+		"[agents.acp]\npermissions = \"yolo\"\n":                       "permissions",
+		"[agents.acp]\nauto_approve = [\"\"]\n":                        "auto_approve",
+		"[agents.rpc]\npermissions = \"semi\"\n":                       "permissions",
+		"[remote]\nssh = \"\"\n":                                       "remote.ssh",
+		"[remote]\nezh = \"\"\n":                                       "remote.ezh",
+		"[remote]\nargs = [\"\"]\n":                                    "remote.args",
+		"[databases.dev]\ndriver = \"oracle\"\n":                       "driver",
+		"[databases.lite]\ndriver = \"sqlite\"\n":                      "path",
+		"[databases.dev]\ndriver = \"postgres\"\ntimeout = \"soon\"\n": "timeout",
+		"[databases.dev]\ndriver = \"postgres\"\ncommand = [\"\"]\n":   "command",
 	} {
 		write(in)
 		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: error %v, want it to mention %q", in, err, want)
 		}
+	}
+}
+
+func TestLoadDatabases(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	text := `[databases.dev]
+driver = "postgres"
+url_env = "DEV_DATABASE_URL"
+read_only = true
+timeout = "5s"
+command = ["psql"]
+
+[databases.local]
+driver = "sqlite"
+path = "app.db"
+`
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := c.Databases["dev"]
+	if dev.Driver != "postgres" || dev.URLEnv != "DEV_DATABASE_URL" || !dev.ReadOnly || dev.Timeout != "5s" || len(dev.Command) != 1 {
+		t.Fatalf("dev database = %+v", dev)
+	}
+	if local := c.Databases["local"]; local.Driver != "sqlite" || local.Path != "app.db" {
+		t.Fatalf("local database = %+v", local)
+	}
+	if c.Editor.Tiles.DB != "bottom" {
+		t.Fatalf("default db tile side = %q", c.Editor.Tiles.DB)
 	}
 }
 

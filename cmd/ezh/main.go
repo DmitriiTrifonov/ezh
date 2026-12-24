@@ -406,6 +406,7 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 		Agents:    cfg.Agents,
 		Languages: cfg.Languages,
 		Debuggers: cfg.Debuggers,
+		Databases: cfg.Databases,
 		Version:   version,
 		Notify:    agent.NotifySystem,
 	})

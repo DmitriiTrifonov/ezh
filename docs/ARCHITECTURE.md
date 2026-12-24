@@ -316,6 +316,16 @@ debug = true                            # логировать входящие 
 
 Наблюдатель использует fsnotify на папку файла, а не опрос `git status`, поэтому не мешает параллельным git-операциям и видит атомарные переименования. Сессия после выхода из merge-tool продолжает работать, как и после обычного detach: в ней остаются буферы, агенты и LSP.
 
+### 9.1 Базы данных (M12, реализован)
+
+Тайл `Database` (`panelDB`, `:tile db`, `:db`, иконка `⌸` в левой полосе tool windows, сторона по умолчанию `bottom` и `[editor.tiles] db`) работает как обёртка над CLI `psql`, `mysql` и `sqlite3`, по той же схеме, что и git: новых Go-зависимостей и cgo нет, бинарь остаётся в бюджете размера.
+
+- `internal/db` — обёртка: `Manager` хранит настроенные подключения и сериализует запросы на каждое соединение. Postgres запускается как `psql -X -q --csv -v ON_ERROR_STOP=1 -P null=\N [-d URL] -f -`, MySQL — `mysql --batch --column-names` (TSV с разбором `\t`/`\n`/`\\`/`\0` и `\N` как NULL), SQLite — `sqlite3 -csv -header [-readonly] -cmd '.nullvalue \N' <path>`. SQL передаётся только на stdin, без shell. `read_only` включает `PGOPTIONS=-c default_transaction_read_only=on`, `SET SESSION TRANSACTION READ ONLY` для MySQL или `-readonly` для SQLite. Результаты ограничены 1000 строками/200 колонками с пометкой `truncated`; таймаут и отмена убивают процесс CLI. Схема читается из `information_schema` (Postgres/MySQL) или `sqlite_master` + `PRAGMA table_info` (SQLite).
+- Подключения задаются в `config.toml`: `[databases.<name>]` с `driver = "postgres"|"mysql"|"sqlite"`, `url`/`url_env` (секреты лучше через `url_env`), `host`/`port`/`user`/`database`, `path` для sqlite (относительный путь считается от корня проекта), `read_only`, `timeout` (например `30s`) и необязательным `command` (переопределить бинарь, в частности для тестов). Пароли в конфиге не хранятся; используются окружение и штатные credential-файлы CLI.
+- Ядро не запускает процессы: `:db use <name>`, `:db query <sql>`, `:db schema`, `:db history`, `:db cancel` только записывают `core.DBRequest` (`DBQuery`/`DBCancel`/`DBSchema`) с номером запроса; серверный воркер `internal/server/db.go` (`serveDB`) выполняет CLI вне core-горутины, отменяет запрос по `Ctrl-c` и возвращает результат через `SetDBResult`/`SetDBSchema`; ответы с устаревшим номером отбрасываются. История запросов (до 200) хранится в `Paths.State/databases/history.jsonl`.
+- Тайл показывает вкладки `1 Connections`, `2 Schema`, `3 Query`, `4 History` (кликабельны мышью, `Tab` циклит). В Query: `e`/`i`/`a` — редактировать SQL (многострочный ввод с курсором, `Ctrl-s` или `Enter` вне редактирования — выполнить, `Esc` — выйти из ввода, `Ctrl-c` — отменить выполняющийся запрос или скопировать строку), `j/k`/`PgUp/PgDn` прокручивают результат, `H/L`/`←/→` — по колонкам, `y`/`Ctrl-c` копируют выбранную строку как TSV в системный буфер. В Schema `Enter` подставляет `SELECT ... FROM ... LIMIT 100;`, в History — выбранный запрос, `r` перечитывает схему. Результат рисуется таблицей с `NULL` и разделителями, ошибки и статус (`DB · conn · driver · running/error/truncated`) остаются в тайле; вставка (`PasteText`) вставляет текст в SQL. Рендер не аллоцирует (`TestDBRenderDoesNotAllocate`).
+- Core API/MCP для БД (`db.connections`/`db.schema`/`db.query`) — следующий этап; тесты используют фейковые CLI-скрипты (`internal/db/db_test.go`, `internal/server/db_test.go`) и опциональный `EZH_DB_REAL=1 go test ./internal/db -run TestRealSQLite` с настоящим `sqlite3`.
+
 ## 10. Плагины
 
 ### 10.1 Установка из git
@@ -396,20 +406,20 @@ WASM (wazero, чистый Go без cgo) можно добавить позже
 ```
 ~/.ezh/                    # = $EZH_HOME
   config/                    # ← только это кладётся в dotfiles / git
-    config.toml              #   всё в одном файле: [editor] [keymap] [languages] [debuggers] [agents] [plugins]
+    config.toml              #   всё в одном файле: [editor] [keymap] [languages] [debuggers] [databases] [agents] [plugins]
     init.lua                 #   необязательный пользовательский скрипт
     plugins.lock             #   точные SHA плагинов
   plugins/<name>/            # клоны плагинов
   data/<plugin>/             # единственное место, куда плагин может писать
   grammars/                  # скомпилированные грамматики tree-sitter
   lsp/                       # установленные через ezh языковые серверы
-  state/                     # undo-история, сессии, раскладки, журналы агентов
+  state/                     # undo-история, сессии, раскладки, журналы агентов, история SQL (state/databases/history.jsonl)
   cache/                     # всё, что можно удалить без потерь (ezh clean)
   run/                       # сокеты сессий и pid-файлы
   logs/
 ```
 
-Реализованы секции `[editor]`, `[agents]`, `[languages]`, `[debuggers]`, `[plugins]` и `[remote]` (неизвестные ключи — ошибка, чтобы опечатки не терялись). Настройки редактора:
+Реализованы секции `[editor]`, `[agents]`, `[languages]`, `[debuggers]`, `[databases]`, `[plugins]` и `[remote]` (неизвестные ключи — ошибка, чтобы опечатки не терялись). Настройки редактора:
 
 ```toml
 [editor]
@@ -441,6 +451,20 @@ ezh = "ezh"          # путь к ezh на удалённом хосте
 ```
 
 `ezh ssh host /path/to/project` запускает `ezh start` на удалённой машине, если сессии ещё нет, и подключает локальный TUI к её сокету через `ezh bridge`. `Ctrl-q d` закрывает только SSH-соединение; сессия, агенты и несохранённые буферы остаются на удалённом хосте. `remote.ezh` можно указать абсолютным путём, если удалённый shell не видит `ezh` в `PATH`.
+
+Базы данных для тайла `Database` настраиваются отдельными таблицами (секреты лучше держать в окружении через `url_env`):
+
+```toml
+[databases.dev]
+driver = "postgres"        # postgres | mysql | sqlite
+url_env = "DEV_DATABASE_URL"
+read_only = true
+timeout = "30s"
+
+[databases.local]
+driver = "sqlite"
+path = "app.db"            # относительно корня проекта
+```
 
 `ezh grammar fetch <lang>` поддерживает `go`, `rust`, `python`, `javascript`, `typescript`, `tsx`, `json`, `c`, `cpp`, `lua` и `linkerscript` (алиас `ld`). Для команды нужны `git` и C-компилятор `cc`: исходники клонируются в `cache/grammars/<lang>`, временные файлы компилятора направляются в `cache/tmp`, а `<lang>.dylib` (macOS) или `<lang>.so` (Linux) и `<lang>.scm` атомарно устанавливаются в `grammars/`. Грамматика загружается при создании `syntax.Document`; при её отсутствии или ошибке загрузки используется regex fallback. Динамическая загрузка доступна в CGO-сборке, а `-tags notreesitter` или `CGO_ENABLED=0` оставляет только чистый Go backend.
 
@@ -555,7 +579,8 @@ ezh mcp config --client antigravity
 | **M8** Отладчик | ✅ DAP-клиент (stdio/TCP, launch/attach, брейкпоинты, стек, scopes, variables, evaluate); ✅ Go через `dlv dap` и настройка любых адаптеров в `[debuggers]`; ✅ панель Debug, gutter-брейкпоинты и строка остановки, F5/F9/F10/F11; ✅ `debug.*` в Core API и MCP, событие `debug.changed`; ✅ тесты с фейковым адаптером и опциональный тест с настоящим Delve | Ставить брейкпоинт, запускать и шагать программу, не выходя из редактора |
 | **M9** Удалённый доступ | ✅ `ezh start`, `ezh bridge` и `ezh ssh` поверх stdio SSH; ✅ `[remote] ssh/args` для порта и ключа; ✅ detach оставляет сессию, агентов и буферы на удалённом хосте; ✅ тесты на экранирование путей, запуск сессии, мост и транспорт | Работать с проектом на сервере из локального терминала |
 | **M10** Merge-tool | ✅ `ezh mergetool` в порядке аргументов git (`$LOCAL $BASE $REMOTE $MERGED`) или с одним `$MERGED`; ✅ сессия открывает merge-вид через `ui.merge`; ✅ TUI сам закрывается, когда маркеры исчезли, файл ставится в индекс, код 0; ✅ неразрешённый файл даёт код 1 и `trustExitCode`; ✅ тесты на аргументы, разрешение, staging и ошибку | Разрешать конфликты через `git mergetool` в ezh |
-| **M11** Tool windows | ✅ общая система тайлов (`panelState` с `kind` и `side`) с одновременным докингом по всем сторонам (`left`/`right`/`top`/`bottom`) и дефолтами в стиле IDEA (`project`/`commit` слева, `problems`/`debug`/`git` снизу, `chat`/`terminal` справа, переопределяются в `[editor.tiles]` и `:tile <component> <side>`); ✅ кликабельная вертикальная полоса иконок tool windows у левого края (`[editor] tool_strip = true`, `:set toolstrip|notoolstrip`); ✅ `project`, `debug`, `git`, `chat`, `problems` и `commit` открываются как тайлы (`Space e`/`Space b`/`Space g l`/`Space g c`/`Space p`, `:tile close`, `:tile list`, универсальные фокус/мышь/`×`/свёрнутые чипы) | Докнутые tool windows в духе IDEA |
+| **M11** Tool windows | ✅ общая система тайлов (`panelState` с `kind` и `side`) с одновременным докингом по всем сторонам (`left`/`right`/`top`/`bottom`) и дефолтами в стиле IDEA (`project`/`commit` слева, `problems`/`debug`/`git`/`db` снизу, `chat`/`terminal` справа, переопределяются в `[editor.tiles]` и `:tile <component> <side>`); ✅ кликабельная вертикальная полоса иконок tool windows у левого края (`[editor] tool_strip = true`, `:set toolstrip|notoolstrip`); ✅ `project`, `debug`, `git`, `chat`, `problems`, `commit`, `test` и `db` открываются как тайлы (`Space e`/`Space b`/`Space g l`/`Space g c`/`Space p`, `:tile close`, `:tile list`, универсальные фокус/мышь/`×`/свёрнутые чипы) | Докнутые tool windows в духе IDEA |
+| **M12** Базы данных | ✅ тайл `Database` с иконкой `⌸` в tool strip: обёртки над CLI `psql`/`mysql`/`sqlite3`, `[databases.<name>]` в config.toml, подключения/схема/запросы/история, `:db` команды, ввод и копирование результата, отмена и таймаут запроса, история в `state/databases/history.jsonl`; ✅ тесты с фейковыми CLI и опциональный тест с настоящим `sqlite3` | Работать с Postgres, MySQL и SQLite, не выходя из редактора |
 | позже | WASM-плагины | |
 
 ## 15. Открытые вопросы

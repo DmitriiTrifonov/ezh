@@ -6,7 +6,7 @@ const (
 	toolStripWidthCells = 4
 	toolStripIndicatorX = 0
 	toolStripIconX      = 1
-	toolStripCount      = 6
+	toolStripCount      = 7
 )
 
 type toolStripItem struct {
@@ -25,6 +25,7 @@ var toolStripItems = [toolStripCount]toolStripItem{
 	{name: "problems", icon: '⊗', kind: panelProblems, id: problemsPanelID},
 	{name: "debug", icon: '►', kind: panelDebug, id: debugPanelID},
 	{name: "agent", icon: '✦', kind: panelChat},
+	{name: "db", icon: '⌸', kind: panelDB, id: dbPanelID},
 }
 
 func (c *Core) toolStripWidth() int {
@@ -37,12 +38,14 @@ func (c *Core) toolStripWidth() int {
 func (c *Core) toolStripRows() [toolStripCount]int {
 	var rows [toolStripCount]int
 	switch {
-	case c.h >= 15:
-		rows = [toolStripCount]int{1, 3, 6, 8, 10, 13}
+	case c.h >= 17:
+		rows = [toolStripCount]int{1, 3, 5, 7, 9, 11, 14}
+	case c.h >= 12:
+		rows = [toolStripCount]int{0, 2, 4, 6, 8, 10, 11}
 	case c.h >= 8:
-		rows = [toolStripCount]int{0, 1, 3, 4, 5, 7}
+		rows = [toolStripCount]int{0, 1, 2, 3, 4, 5, 7}
 	default:
-		rows = [toolStripCount]int{0, 1, 2, 3, 4, 5}
+		rows = [toolStripCount]int{0, 1, 2, 3, 4, 5, 6}
 	}
 	for i, y := range rows {
 		if y >= c.h {
@@ -126,7 +129,7 @@ func (c *Core) toolStripItemCollapsed(item toolStripItem) bool {
 
 func isComponentPanelID(id string) bool {
 	switch id {
-	case projectPanelID, debugPanelID, gitPanelID, problemsPanelID, commitPanelID, testPanelID:
+	case projectPanelID, debugPanelID, gitPanelID, problemsPanelID, commitPanelID, testPanelID, dbPanelID:
 		return true
 	}
 	return false
@@ -186,6 +189,12 @@ func (c *Core) toggleToolStripItem(item toolStripItem) {
 			c.collapseTerminal(debugPanelID)
 		} else {
 			c.showDebugPanel(true)
+		}
+	case "db":
+		if c.dbOpen() {
+			c.collapseTerminal(dbPanelID)
+		} else {
+			c.dbOpenTile()
 		}
 	case "agent":
 		if c.chat.id != "" {
