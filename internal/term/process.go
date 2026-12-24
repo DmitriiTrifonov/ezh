@@ -169,6 +169,9 @@ func (p *Process) Resize(w, h int) error {
 		return errors.New("term: dimensions are too large")
 	}
 	p.viewMu.Lock()
+	p.vt.Lock()
+	p.captureShrinkHistoryLocked(h)
+	p.vt.Unlock()
 	p.vt.Resize(w, h)
 	err := pty.Setsize(p.file, &pty.Winsize{Cols: uint16(w), Rows: uint16(h)})
 	p.viewMu.Unlock()

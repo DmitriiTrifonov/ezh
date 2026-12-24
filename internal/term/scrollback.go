@@ -151,6 +151,35 @@ func (p *Process) appendHistory(screen []ui.Cell, width, rows int) {
 	}
 }
 
+// captureShrinkHistoryLocked appends the rows that vt10x drops when the
+// screen shrinks (the rows above the new viewport, mirrored by its internal
+// slide) to the scrollback ring, so resizing a panel never loses output that
+// already scrolled past the top. The caller must hold viewMu and vt.Lock;
+// newH is the height the screen is about to get.
+func (p *Process) captureShrinkHistoryLocked(newH int) {
+	if newH <= 0 || p.vt.Mode()&vt10x.ModeAltScreen != 0 {
+		return
+	}
+	w, h := p.vt.Size()
+	if w == 0 || h == 0 || newH >= h {
+		return
+	}
+	slide := p.vt.Cursor().Y - newH + 1
+	if slide <= 0 {
+		return
+	}
+	if slide > h {
+		slide = h
+	}
+	screen := make([]ui.Cell, 0, slide*w)
+	for y := 0; y < slide; y++ {
+		for x := 0; x < w; x++ {
+			screen = append(screen, snapshotCell(p.vt.Cell(x, y)))
+		}
+	}
+	p.appendHistory(screen, w, slide)
+}
+
 func (p *Process) historyRowsLocked() int {
 	return len(p.history)
 }

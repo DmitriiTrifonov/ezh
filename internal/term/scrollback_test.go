@@ -49,6 +49,61 @@ func TestProcessScrollback(t *testing.T) {
 	}
 }
 
+func TestProcessResizeShrinkMovesDroppedRowsToScrollback(t *testing.T) {
+	output := make(chan struct{}, 128)
+	p, err := Start(Options{
+		Command: []string{"/bin/sh", "-c", `printf 'line-00\nline-01\nline-02\nline-03\nline-04\nline-05\nline-06\nline-07\nline-08\nline-09\nline-10\nline-11\nline-12\nline-13\nline-14\nline-15\nline-16\nline-17\nline-18\nline-19\n'; sleep 30`},
+		Width:   80,
+		Height:  24,
+		OnOutput: func() {
+			select {
+			case output <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	// Wait until all 20 lines and their trailing newlines are parsed: the
+	// cursor then rests on row 20, one past the last line. This removes the
+	// race between the output and the resize.
+	deadline := time.After(3 * time.Second)
+	for {
+		if f := p.Snapshot(); f.CursorY == 20 && strings.Contains(f.String(), "line-19") {
+			break
+		}
+		select {
+		case <-output:
+		case <-deadline:
+			t.Fatalf("terminal did not settle after 20 lines:\n%s", p.Snapshot().String())
+		}
+	}
+
+	// 20 lines fit in the 24-row screen, so nothing has scrolled yet.
+	if got := p.Snapshot().HistoryRows; got != 0 {
+		t.Fatalf("history rows before resize = %d, want 0", got)
+	}
+
+	// Shrinking to 11 rows must move the rows that no longer fit into the
+	// scrollback instead of losing them. Cursor at row 20, new height 11:
+	// slide = 20 - 11 + 1 = 10 rows are dropped.
+	if err := p.Resize(32, 11); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Snapshot().HistoryRows; got != 10 {
+		t.Fatalf("history rows after resize = %d, want 10; screen:\n%s", got, p.Snapshot().String())
+	}
+	if first := p.SnapshotAt(0); !strings.Contains(first.String(), "line-00") {
+		t.Fatalf("shrink lost the first line:\n%s", first.String())
+	}
+	if live := p.Snapshot(); !strings.Contains(live.String(), "line-19") {
+		t.Fatalf("shrink lost the last visible line:\n%s", live.String())
+	}
+}
+
 func TestProcessReportsMouseMode(t *testing.T) {
 	output := make(chan struct{}, 16)
 	p, err := Start(Options{
