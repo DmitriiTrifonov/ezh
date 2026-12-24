@@ -6,6 +6,7 @@ import (
 
 	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/db"
+	"github.com/DmitriiTrifonov/ezh/internal/edit"
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
 )
 
@@ -173,6 +174,33 @@ func TestDBSchemaAndHistoryViews(t *testing.T) {
 	keys(c, "<Esc>1j<CR>")
 	if c.db.active != "local" {
 		t.Fatalf("active connection = %q, want local", c.db.active)
+	}
+}
+
+func TestDBHelpOpensDatabasesSection(t *testing.T) {
+	c := newDBCore(t)
+	keys(c, ":db help<CR>")
+	if c.doc.Name != "[help]" {
+		t.Fatalf(":db help opened tab %q, want [help]", c.doc.Name)
+	}
+	line := edit.LineOf(c.text(), head(c))
+	found := false
+	for l := max(line-1, 0); l <= min(line+1, edit.LastLine(c.text())); l++ {
+		start, _ := c.text().LineStart(l)
+		end, _ := c.text().LineEnd(l)
+		if strings.Contains(string(c.text().Slice(start, end)), "Databases") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf(":db help did not jump to the databases section (line %d)", line)
+	}
+	keys(c, ":q<CR>")
+	// The ? key in the tile opens the same help.
+	keys(c, ":db<CR>1?")
+	if c.doc.Name != "[help]" {
+		t.Fatalf("? in the tile opened tab %q, want [help]", c.doc.Name)
 	}
 }
 

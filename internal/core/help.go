@@ -46,6 +46,7 @@ var quickHelp = []paletteItem{
 	{label: ":test / gutter ▶", detail: "run test or shell script (right-click ▶ copies command)"},
 	{label: ":shell <cmd>", detail: "run shell command in output panel"},
 	{label: ":update [go [tag]]", detail: "update via GitHub release or go install"},
+	{label: ":db / :db help", detail: "database tile / connection help"},
 	{label: "Space i / :agent", detail: "agent panels / run an agent"},
 	{label: "Ctrl-q d / :detach", detail: "detach the client; session keeps running"},
 	{label: ":plugins", detail: "list loaded plugin commands"},
@@ -144,6 +145,8 @@ func helpSection(topic string) string {
 		return "Debugging"
 	case "test", "tests":
 		return "Testing"
+	case "db", "database", "databases", "connection", "connections", "sql":
+		return "Databases"
 	case "plugin", "plugins":
 		return "Plugins"
 	case "commands", "command":
@@ -340,6 +343,50 @@ gutter column shows the same +, ~ and - signs against the agent's baseline.
 Git commands run in the session, never on the core goroutine. The same
 status, diff, stage and commit operations are available to agents through
 the Core API and MCP (` + "`git.status`" + `, ` + "`git.diff`" + `, ` + "`git.stage`" + `, ` + "`git.commit`" + `).
+
+## Databases
+---------
+The Database tile (:db) wraps psql, mysql and sqlite3: SQL goes on stdin,
+never through a shell. Connections live in config.toml under
+[databases.<name>]; passwords are never stored there — use url_env,
+environment variables or the CLI's own credential files.
+
+  :db                 open the database tile
+  :db use <name>      connect to a configured database
+  :db query <sql>     run a query
+  :db schema          list tables and columns (r refreshes)
+  :db history         query history from this session
+  :db cancel          kill a running query (Ctrl-c in the tile)
+  :db help            this section (? in the tile works too)
+
+Postgres runs through psql; connect with a URL or libpq settings:
+
+  [databases.dev]
+  driver = "postgres"
+  url_env = "DEV_DATABASE_URL"   # postgres://user:pass@host:5432/mydb
+  # or without a URL: host / port / user / database map to the PG*
+  # environment; read_only = true and timeout = "30s" are optional
+
+MySQL runs through mysql with host/port/user/database; the password comes
+from ~/.my.cnf or MYSQL_PWD, never from config.toml:
+
+  [databases.app]
+  driver = "mysql"
+  host = "localhost"
+  port = 3306
+  user = "app"
+  database = "app"
+
+SQLite runs through sqlite3; the path is relative to the project root and
+must exist:
+
+  [databases.local]
+  driver = "sqlite"
+  path = "app.db"
+  # read_only = true opens it with -readonly
+
+Results are capped at 1000 rows and 200 columns (marked truncated);
+y/Ctrl-c copy a row as TSV, Ctrl-c without a result cancels a query.
 
 ## Debugging
 ---------

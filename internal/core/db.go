@@ -262,8 +262,10 @@ func (c *Core) dbCommand(arg string) {
 		c.dbCancel()
 	case "close":
 		c.collapseTerminal(dbPanelID)
+	case "help", "?":
+		c.openHelp("databases")
 	default:
-		c.fail("usage: :db [open|use <name>|query <sql>|schema|history|cancel|close]")
+		c.fail("usage: :db [open|use <name>|query <sql>|schema|history|help|cancel|close]")
 	}
 }
 

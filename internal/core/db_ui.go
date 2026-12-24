@@ -81,6 +81,8 @@ func (c *Core) dbTileKey(key string) {
 		}
 	case "<C-s>":
 		c.dbRun()
+	case "?":
+		c.openHelp("databases")
 	case "r", "R":
 		c.requestDBSchema()
 		c.info("loading database schema")
@@ -410,7 +412,7 @@ func (c *Core) renderDBConnections(g *ui.Grid, x, y, w, h int, focused bool) {
 	if len(c.db.infos) == 0 {
 		g.Text(x+1, y, x+w, "No databases configured", th.StatusDim)
 		if h > 1 {
-			g.Text(x+1, y+1, x+w, "Add [databases.<name>] to config.toml", th.StatusDim)
+			g.Text(x+1, y+1, x+w, "Add [databases.<name>] to config.toml · :db help", th.StatusDim)
 		}
 		return
 	}
@@ -434,7 +436,7 @@ func (c *Core) renderDBConnections(g *ui.Grid, x, y, w, h int, focused bool) {
 		g.Text(x, y+row, x+w, c.db.connLines[index], st)
 	}
 	if h > len(c.db.infos)+1 {
-		g.Text(x+1, y+len(c.db.infos)+1, x+w, "Enter use · e edit · 2 schema · 3 query · 4 history", th.StatusDim)
+		g.Text(x+1, y+len(c.db.infos)+1, x+w, "Enter use · e edit · ? help · 2 schema · 3 query · 4 history", th.StatusDim)
 	}
 }
 

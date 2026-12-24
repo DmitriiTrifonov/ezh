@@ -116,6 +116,7 @@ var editorActions = []paletteItem{
 	{label: "Database: Show Tile", command: "tile db", detail: ":tile db"},
 	{label: "Database: Schema", command: "db schema", detail: ":db schema"},
 	{label: "Database: History", command: "db history", detail: ":db history"},
+	{label: "Database: Connection Help", command: "db help", detail: ":db help"},
 	{label: "Debug: Start or Continue", command: "debug start", detail: "F5"},
 	{label: "Debug: Stop", command: "debug stop", detail: "Shift-F5"},
 	{label: "Debug: Step Over", command: "debug over", detail: "F10"},
