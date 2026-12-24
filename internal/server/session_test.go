@@ -412,6 +412,11 @@ func TestAgentSurvivesDetach(t *testing.T) {
 
 func waitForFrame(t *testing.T, frames <-chan proto.Frame, want string) {
 	t.Helper()
+	waitForFrameAll(t, frames, want)
+}
+
+func waitForFrameAll(t *testing.T, frames <-chan proto.Frame, wants ...string) {
+	t.Helper()
 	var (
 		screen [][]rune
 		w, h   int
@@ -445,18 +450,36 @@ func waitForFrame(t *testing.T, frames <-chan proto.Frame, want string) {
 		}
 		return b.String()
 	}
+	matched := make([]bool, len(wants))
+	remaining := len(wants)
+	if remaining == 0 {
+		return
+	}
 	for {
 		select {
 		case f := <-frames:
 			apply(f)
-			if strings.Contains(text(), want) {
+			cur := text()
+			for i, want := range wants {
+				if !matched[i] && strings.Contains(cur, want) {
+					matched[i] = true
+					remaining--
+				}
+			}
+			if remaining == 0 {
 				return
 			}
 			if len(seen) < 5 && f.Width > 0 {
-				seen = append(seen, text())
+				seen = append(seen, cur)
 			}
 		case <-time.After(3 * time.Second):
-			t.Fatalf("no frame containing %q; recent screens: %q", want, seen)
+			var missing []string
+			for i, want := range wants {
+				if !matched[i] {
+					missing = append(missing, want)
+				}
+			}
+			t.Fatalf("no frame containing %q; recent screens: %q", missing, seen)
 		}
 	}
 }

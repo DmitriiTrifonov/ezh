@@ -36,20 +36,17 @@ func TestUpdateCommandsFromEditor(t *testing.T) {
 	frames := attachTUI(t, cli, 120, 25, "")
 
 	typeCommand(t, cli, ":update")
-	waitForFrame(t, frames, "fake-release-update")
-	waitForFrame(t, frames, "Update installed successfully.")
+	waitForFrameAll(t, frames, "fake-release-update", "Update installed successfully.")
 	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "2"})
 	waitForQuestions(t, s, 0)
 
 	typeCommand(t, cli, ":update go")
-	waitForFrame(t, frames, "fake-go:install github.com/DmitriiTrifonov/ezh/cmd/ezh@latest")
-	waitForFrame(t, frames, "Update installed successfully.")
+	waitForFrameAll(t, frames, "fake-go:install github.com/DmitriiTrifonov/ezh/cmd/ezh@latest", "Update installed successfully.")
 	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<Esc>"})
 	waitForQuestions(t, s, 0)
 
 	typeCommand(t, cli, ":update go v0.2.1")
-	waitForFrame(t, frames, "fake-go:install github.com/DmitriiTrifonov/ezh/cmd/ezh@v0.2.1")
-	waitForFrame(t, frames, "Update installed successfully.")
+	waitForFrameAll(t, frames, "fake-go:install github.com/DmitriiTrifonov/ezh/cmd/ezh@v0.2.1", "Update installed successfully.")
 	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<Esc>"})
 	waitForQuestions(t, s, 0)
 	if s.Restarting() {
@@ -135,8 +132,7 @@ func TestFailedUpdateAndShellDoNotOfferRestart(t *testing.T) {
 		t.Fatalf("failed update queued %d questions", got)
 	}
 	typeCommand(t, cli, ":shell printf shell-ok")
-	waitForFrame(t, frames, "shell-ok")
-	waitForFrame(t, frames, "OK printf shell-ok")
+	waitForFrameAll(t, frames, "shell-ok", "OK printf shell-ok")
 	if got := len(s.pendingQuestions()); got != 0 {
 		t.Fatalf(":shell queued %d questions", got)
 	}
