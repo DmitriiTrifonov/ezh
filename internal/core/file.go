@@ -60,6 +60,11 @@ func (d *Doc) short() string {
 // Dirty reports edits that are not on disk.
 func (d *Doc) Dirty() bool { return d.buf.Version() != d.saved || d.gone }
 
+// deletable reports whether the file was deleted on disk while the buffer
+// holds no user edits: closing its tab loses nothing, so × and middle click
+// close it without the unsaved-changes refusal.
+func (d *Doc) deletable() bool { return d.gone && d.buf.Version() == d.saved }
+
 // openDoc loads path; a file that does not exist yet is an empty new doc.
 func openDoc(path string) (*Doc, bool, error) {
 	d := &Doc{}

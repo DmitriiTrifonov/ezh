@@ -229,6 +229,92 @@ func TestTabMiddleClickCloses(t *testing.T) {
 	}
 }
 
+func TestTabMouseClosesDeletedFile(t *testing.T) {
+	c, first := newCore(t, "one\n")
+	second := filepath.Join(filepath.Dir(first), "second.txt")
+	if err := os.WriteFile(second, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Open(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(second); err != nil {
+		t.Fatal(err)
+	}
+	c.DiskChangedPath(second)
+	if !c.doc.Dirty() {
+		t.Fatal("a deleted file must count as unsaved")
+	}
+	rows(c)
+	hit := c.tabHits[1]
+	c.Mouse(Mouse{X: hit.start, Y: 0, Action: Middle})
+	if len(c.tabs) != 1 || c.doc.Path != first {
+		t.Fatalf("middle click left %d tabs, active %q", len(c.tabs), c.doc.Path)
+	}
+
+	third := filepath.Join(filepath.Dir(first), "third.txt")
+	if err := os.WriteFile(third, []byte("three\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Open(third); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(third); err != nil {
+		t.Fatal(err)
+	}
+	c.DiskChangedPath(third)
+	rows(c)
+	hit = c.tabHits[1]
+	c.Mouse(Mouse{X: hit.closeStart, Y: 0, Action: Press})
+	if len(c.tabs) != 1 || c.doc.Path != first {
+		t.Fatalf("× click left %d tabs, active %q", len(c.tabs), c.doc.Path)
+	}
+}
+
+func TestTabcloseAcceptsDeletedFile(t *testing.T) {
+	c, first := newCore(t, "one\n")
+	second := filepath.Join(filepath.Dir(first), "second.txt")
+	if err := os.WriteFile(second, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Open(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(second); err != nil {
+		t.Fatal(err)
+	}
+	c.DiskChangedPath(second)
+	keys(c, ":tabclose<CR>")
+	if len(c.tabs) != 1 || c.doc.Path != first {
+		t.Fatalf(":tabclose left %d tabs, active %q", len(c.tabs), c.doc.Path)
+	}
+}
+
+func TestTabCloseRefusesDeletedFileWithEdits(t *testing.T) {
+	c, _ := newCore(t, "one\n")
+	second := filepath.Join(filepath.Dir(c.doc.Path), "second.txt")
+	if err := os.WriteFile(second, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Open(second); err != nil {
+		t.Fatal(err)
+	}
+	keys(c, "Aedited")
+	if err := os.Remove(second); err != nil {
+		t.Fatal(err)
+	}
+	c.DiskChangedPath(second)
+	rows(c)
+	hit := c.tabHits[1]
+	c.Mouse(Mouse{X: hit.closeStart, Y: 0, Action: Press})
+	if len(c.tabs) != 2 {
+		t.Fatal("a deleted tab with unsaved edits was closed by its × button")
+	}
+	if msg, isErr := c.Message(); !isErr || !strings.Contains(msg, "unsaved changes") {
+		t.Fatalf("message %q, isErr=%v", msg, isErr)
+	}
+}
+
 func TestTabsScrollToKeepActiveVisible(t *testing.T) {
 	c, first := newCore(t, "one\n")
 	dir := filepath.Dir(first)
