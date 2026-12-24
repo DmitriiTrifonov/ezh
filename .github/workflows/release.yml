@@ -28,8 +28,8 @@ jobs:
         include:
           - name: linux-amd64
             os: ubuntu-24.04
-          - name: darwin-arm64
-            os: macos-15
+          - name: darwin-amd64
+            os: macos-15-intel
 
     steps:
       - name: Checkout
@@ -63,16 +63,16 @@ jobs:
             goarch: arm64
             native: true
             file_arch: aarch64
-          - runner: macos-15
-            goos: darwin
-            goarch: arm64
-            native: true
-            file_arch: arm64
-          - runner: macos-15
+          - runner: macos-15-intel
             goos: darwin
             goarch: amd64
-            native: false
+            native: true
             file_arch: x86_64
+          - runner: macos-15-intel
+            goos: darwin
+            goarch: arm64
+            native: false
+            file_arch: arm64
 
     steps:
       - name: Checkout
