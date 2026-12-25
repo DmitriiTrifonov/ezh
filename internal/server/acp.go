@@ -55,7 +55,11 @@ type acpAgent struct {
 	cli          *acp.Session
 	log          *os.File
 
-	mu                sync.Mutex
+	mu sync.Mutex
+	// cfgMu serializes config commands (/model, /effort), which run in
+	// their own goroutines: a second one must wait for the first to
+	// finish instead of being dropped by the busy check.
+	cfgMu             sync.Mutex
 	lines             []string
 	busy              bool
 	closed            bool

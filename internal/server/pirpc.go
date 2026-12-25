@@ -38,7 +38,11 @@ type piRPCAgent struct {
 	cli          *pirpc.Session
 	log          *os.File
 
-	mu               sync.Mutex
+	mu sync.Mutex
+	// cfgMu serializes config commands (/model, /effort), which run in
+	// their own goroutines: a second one must wait for the first to
+	// finish instead of being dropped by the busy check.
+	cfgMu            sync.Mutex
 	lines            []string
 	busy             bool
 	closed           bool
@@ -692,6 +696,11 @@ func (r *piRPCAgent) handleConfigCommand(text string) {
 	if !ok {
 		return
 	}
+	// Serialize with other config commands: they run in separate
+	// goroutines and the busy check below would drop a command sent
+	// while the previous one still renders its result line.
+	r.cfgMu.Lock()
+	defer r.cfgMu.Unlock()
 
 	r.mu.Lock()
 	if r.busy || r.closed {

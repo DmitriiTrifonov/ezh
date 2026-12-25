@@ -157,6 +157,11 @@ func (a *acpAgent) handleConfigCommand(text string) {
 	if !ok {
 		return
 	}
+	// Serialize with other config commands: they run in separate
+	// goroutines and the busy check below would drop a command sent
+	// while the previous one still renders its result line.
+	a.cfgMu.Lock()
+	defer a.cfgMu.Unlock()
 
 	a.mu.Lock()
 	if a.busy || a.closed {
