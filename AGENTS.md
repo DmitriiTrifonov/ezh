@@ -3,6 +3,7 @@
 - `docs/ARCHITECTURE.md` is the source of truth for design decisions (in Russian). Read the relevant section before changing a subsystem. When a decision changes, update the doc in the same change.
 - Go 1.27, module `github.com/DmitriiTrifonov/ezh`. Code is in `internal/<pkg>`, one package per subsystem (doc section 2.2); `cmd/ezh` is the only binary.
 - Roadmap milestones are M0–M12 (doc section 14). Work milestone by milestone; unimplemented CLI commands print their milestone.
+- Post-M12 backlog and task specs live in `docs/tasks/` (individual task files `docs/tasks/*.md`, master progress tracker in `docs/tasks/README.md`). Update both the task file and `docs/tasks/README.md` when starting, blocking, or completing a task.
 - Hard rules:
   - Never write outside `config.Paths` (EZH_HOME); no XDG dirs, no global installs. The only exception is Claude's temporary `$CLAUDE_CONFIG_DIR/ide/*.lock` (or `~/.claude/ide/*.lock`), removed when the session stops.
   - Editor state is owned by the `core` goroutine; other goroutines send messages or read immutable buffer snapshots, with no shared mutable state.
