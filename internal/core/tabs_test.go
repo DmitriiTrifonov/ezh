@@ -188,7 +188,7 @@ func TestTabCloseButtonClosesTab(t *testing.T) {
 	}
 }
 
-func TestTabCloseButtonRefusesDirtyTab(t *testing.T) {
+func TestTabCloseButtonOpensPromptForDirtyTab(t *testing.T) {
 	c, first := newCore(t, "one\n")
 	second := filepath.Join(filepath.Dir(first), "second.txt")
 	if err := os.WriteFile(second, []byte("two\n"), 0o644); err != nil {
@@ -207,8 +207,16 @@ func TestTabCloseButtonRefusesDirtyTab(t *testing.T) {
 	if len(c.tabs) != 2 {
 		t.Fatal("a dirty tab was closed by its × button")
 	}
-	if msg, isErr := c.Message(); !isErr || !strings.Contains(msg, "unsaved changes") {
-		t.Fatalf("message %q, isErr=%v", msg, isErr)
+	if !c.ClosePromptActive() {
+		t.Fatal("× on a dirty tab did not open the close prompt")
+	}
+	g := renderCoreGrid(c)
+	if got := gridText(g); !strings.Contains(got, "Save and close") || !strings.Contains(got, "Discard and close") {
+		t.Fatalf("close prompt is not visible:\n%s", got)
+	}
+	c.Key("<Esc>")
+	if c.ClosePromptActive() || len(c.tabs) != 2 {
+		t.Fatal("Esc did not cancel the close prompt")
 	}
 }
 
@@ -290,7 +298,7 @@ func TestTabcloseAcceptsDeletedFile(t *testing.T) {
 	}
 }
 
-func TestTabCloseRefusesDeletedFileWithEdits(t *testing.T) {
+func TestTabCloseOpensPromptForDeletedFileWithEdits(t *testing.T) {
 	c, _ := newCore(t, "one\n")
 	second := filepath.Join(filepath.Dir(c.doc.Path), "second.txt")
 	if err := os.WriteFile(second, []byte("two\n"), 0o644); err != nil {
@@ -310,8 +318,12 @@ func TestTabCloseRefusesDeletedFileWithEdits(t *testing.T) {
 	if len(c.tabs) != 2 {
 		t.Fatal("a deleted tab with unsaved edits was closed by its × button")
 	}
-	if msg, isErr := c.Message(); !isErr || !strings.Contains(msg, "unsaved changes") {
-		t.Fatalf("message %q, isErr=%v", msg, isErr)
+	if !c.ClosePromptActive() {
+		t.Fatal("× on a deleted dirty tab did not open the close prompt")
+	}
+	g := renderCoreGrid(c)
+	if got := gridText(g); !strings.Contains(got, "deleted on disk") {
+		t.Fatalf("close prompt does not mention the deletion:\n%s", got)
 	}
 }
 

@@ -56,6 +56,10 @@ func (c *Core) Mouse(m Mouse) {
 		c.scrollPromptMouse(m)
 		return
 	}
+	if c.closePrompt.active {
+		c.closePromptMouse(m)
+		return
+	}
 	if m.Action == Press {
 		// A click ends a half-typed key prefix (g, Ctrl-w, Space, Ctrl-q).
 		c.gPrefix = false

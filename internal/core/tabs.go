@@ -120,15 +120,16 @@ func (c *Core) closeTab(bang bool) {
 	c.closeTabIndex(c.activeTab, bang)
 }
 
-// closeTabIndex closes one tab by index. A dirty buffer refuses unless bang is
-// set, so a stray click cannot lose edits; a file deleted on disk with no
-// user edits is the exception and closes right away.
+// closeTabIndex closes one tab by index. A dirty buffer opens the
+// save/discard/cancel prompt unless bang is set, so a stray click cannot
+// lose edits; a file deleted on disk with no user edits is the exception
+// and closes right away.
 func (c *Core) closeTabIndex(index int, bang bool) {
 	if index < 0 || index >= len(c.tabs) {
 		return
 	}
 	if c.tabs[index].doc.Dirty() && !bang && !c.tabs[index].doc.deletable() {
-		c.fail("unsaved changes: :w saves, :tabclose! discards them")
+		c.openClosePrompt(index)
 		return
 	}
 	if len(c.tabs) == 1 {

@@ -119,6 +119,7 @@ type Core struct {
 	scrollPrompt     scrollPromptState
 	scrollSaveSet    bool
 	scrollSaveVal    string
+	closePrompt      closePromptState
 	freeScrollActive bool
 
 	cmd    []rune // the : command being typed
@@ -296,6 +297,10 @@ func (c *Core) Key(k string) {
 	}
 	if c.scrollPrompt.active {
 		c.scrollPromptKey(k)
+		return
+	}
+	if c.closePrompt.active {
+		c.closePromptKey(k)
 		return
 	}
 	if c.approval.active {
@@ -620,7 +625,7 @@ func (c *Core) PasteText(text string) {
 		c.questionPaste(text)
 		return
 	}
-	if c.approval.active || c.wrapPrompt.active || c.merge.active {
+	if c.approval.active || c.wrapPrompt.active || c.merge.active || c.closePrompt.active {
 		return
 	}
 	if c.inCmd {
