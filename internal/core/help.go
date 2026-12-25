@@ -352,6 +352,7 @@ never through a shell. Connections live in config.toml under
 environment variables or the CLI's own credential files.
 
   :db                 open the database tile
+  :db list            list configured connections
   :db use <name>      connect to a configured database
   :db query <sql>     run a query
   :db schema          list tables and columns (r refreshes)
@@ -359,13 +360,23 @@ environment variables or the CLI's own credential files.
   :db cancel          kill a running query (Ctrl-c in the tile)
   :db help            this section (? in the tile works too)
 
+Any number of connections may share a driver — each [databases.<name>]
+section is independent; switch with :db use <name> or Enter in the
+Connections tab.
+
 Postgres runs through psql; connect with a URL or libpq settings:
 
   [databases.dev]
   driver = "postgres"
   url_env = "DEV_DATABASE_URL"   # postgres://user:pass@host:5432/mydb
-  # or without a URL: host / port / user / database map to the PG*
-  # environment; read_only = true and timeout = "30s" are optional
+
+  [databases.prod]
+  driver = "postgres"            # a second postgres, by libpq settings
+  host = "prod.example.com"
+  port = 5432
+  user = "prod"
+  database = "prod"
+  # read_only = true and timeout = "30s" are optional
 
 MySQL runs through mysql with host/port/user/database; the password comes
 from ~/.my.cnf or MYSQL_PWD, never from config.toml:

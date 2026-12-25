@@ -113,6 +113,62 @@ path = "app.db"
 	}
 }
 
+// TestLoadMultipleDatabasesPerDriver checks that any number of named
+// connections may share a driver and keep their own settings.
+func TestLoadMultipleDatabasesPerDriver(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	text := `[databases.dev]
+driver = "postgres"
+url_env = "DEV_DATABASE_URL"
+read_only = true
+
+[databases.prod]
+driver = "postgres"
+host = "prod.example.com"
+port = 6432
+user = "prod"
+database = "prod"
+
+[databases.app]
+driver = "mysql"
+host = "localhost"
+port = 3306
+user = "app"
+database = "app"
+
+[databases.report]
+driver = "mysql"
+host = "report.example.com"
+port = 3307
+user = "report"
+database = "report"
+read_only = true
+`
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Databases) != 4 {
+		t.Fatalf("databases = %+v", c.Databases)
+	}
+	if dev := c.Databases["dev"]; dev.Driver != "postgres" || dev.URLEnv != "DEV_DATABASE_URL" || !dev.ReadOnly {
+		t.Fatalf("dev = %+v", dev)
+	}
+	if prod := c.Databases["prod"]; prod.Driver != "postgres" || prod.Host != "prod.example.com" || prod.Port != 6432 || prod.User != "prod" || prod.Database != "prod" || prod.ReadOnly {
+		t.Fatalf("prod = %+v", prod)
+	}
+	if app := c.Databases["app"]; app.Driver != "mysql" || app.Port != 3306 || app.Database != "app" {
+		t.Fatalf("app = %+v", app)
+	}
+	if rep := c.Databases["report"]; rep.Driver != "mysql" || rep.Port != 3307 || !rep.ReadOnly {
+		t.Fatalf("report = %+v", rep)
+	}
+}
+
 func TestLoadLanguages(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")

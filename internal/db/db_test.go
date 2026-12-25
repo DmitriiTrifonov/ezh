@@ -141,6 +141,46 @@ printf 'id\tname\n1\talice\n2\t\\N\n'`)
 	}
 }
 
+// TestManagerMultiplePostgres checks that several connections of the same
+// driver are kept separate: a URL-based one and a host/port-based one each
+// reach the CLI with their own settings.
+func TestManagerMultiplePostgres(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	t.Setenv("FAKE_ARGS", argsFile)
+	script := writeScript(t, `
+cat >/dev/null
+printf '%s\n' "$@" > "$FAKE_ARGS"
+# Echo the connection identity as the single result row: the -d URL when
+# present, otherwise the libpq environment.
+url=""; prev=""
+for a in "$@"; do if [ "$prev" = "-d" ]; then url="$a"; fi; prev="$a"; done
+if [ -n "$url" ]; then printf 'conn\n%s\n' "$url"; else printf 'conn\n%s@%s:%s/%s\n' "$PGUSER" "$PGHOST" "$PGPORT" "$PGDATABASE"; fi`)
+	m := NewManager([]Conn{
+		{Name: "dev", Driver: Postgres, URL: "postgres://dev@devhost:5432/devdb", Command: []string{script}, Timeout: time.Second},
+		{Name: "prod", Driver: Postgres, Host: "prodhost", Port: 6432, User: "produser", Database: "proddb", Command: []string{script}, Timeout: time.Second},
+		{Name: "analytics", Driver: Postgres, URL: "postgres://an@anhost:5432/anal", Command: []string{script}, Timeout: time.Second},
+	})
+	if infos := m.Infos(); len(infos) != 3 {
+		t.Fatalf("infos = %+v", infos)
+	}
+	for name, want := range map[string]string{
+		"dev":       "postgres://dev@devhost:5432/devdb",
+		"prod":      "produser@prodhost:6432/proddb",
+		"analytics": "postgres://an@anhost:5432/anal",
+	} {
+		res, err := m.Query(context.Background(), name, "SELECT 1")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(res.Rows) != 1 || len(res.Rows[0]) != 1 || res.Rows[0][0].Text != want {
+			t.Fatalf("%s routed to %+v, want %q", name, res.Rows, want)
+		}
+	}
+	if _, err := m.Query(context.Background(), "staging", "SELECT 1"); err == nil {
+		t.Fatal("query on unknown connection succeeded")
+	}
+}
+
 func TestManagerURLEnv(t *testing.T) {
 	argsFile := filepath.Join(t.TempDir(), "args")
 	t.Setenv("FAKE_ARGS", argsFile)

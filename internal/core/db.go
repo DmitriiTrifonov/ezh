@@ -225,6 +225,9 @@ func (c *Core) dbCommand(arg string) {
 	switch f[0] {
 	case "open":
 		c.dbOpenTile()
+	case "list", "ls":
+		c.db.view = dbViewConnections
+		c.showDBPanel(true)
 	case "connect", "use":
 		if len(f) != 2 {
 			c.fail("usage: :db use <name>")
@@ -265,7 +268,7 @@ func (c *Core) dbCommand(arg string) {
 	case "help", "?":
 		c.openHelp("databases")
 	default:
-		c.fail("usage: :db [open|use <name>|query <sql>|schema|history|help|cancel|close]")
+		c.fail("usage: :db [open|list|use <name>|query <sql>|schema|history|help|cancel|close]")
 	}
 }
 
@@ -287,6 +290,17 @@ func (c *Core) dbOpenTile() {
 func (c *Core) dbSelectConn(name string) bool {
 	for i, info := range c.db.infos {
 		if info.Name == name {
+			prev := c.db.active
+			// Switching away from a connection with a running query must
+			// cancel that query and invalidate its response: otherwise
+			// SetDBResult drops it (wrong connection) and busy stays set
+			// forever, blocking every query on the new connection.
+			if c.db.busy && prev != "" && prev != name {
+				c.db.req = &DBRequest{Kind: DBCancel, Conn: prev, Seq: c.db.seq}
+				c.db.seq++
+				c.db.busy = false
+			}
+			c.db.schemaSeq++
 			c.db.active = info.Name
 			c.db.activeDrive = info.Driver
 			c.db.selected = i

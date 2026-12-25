@@ -177,6 +177,76 @@ func TestDBSchemaAndHistoryViews(t *testing.T) {
 	}
 }
 
+func TestDBMultiplePostgresConnections(t *testing.T) {
+	c := newDBCore(t)
+	c.SetDatabases([]db.Info{
+		{Name: "dev", Driver: "postgres"},
+		{Name: "prod", Driver: "postgres"},
+		{Name: "local", Driver: "sqlite"},
+	})
+	// :db use switches between two connections of the same driver and
+	// requests carry the chosen connection name.
+	keys(c, ":db use prod<CR>")
+	if c.db.active != "prod" || c.db.activeDrive != "postgres" {
+		t.Fatalf("active = %q/%q, want prod/postgres", c.db.active, c.db.activeDrive)
+	}
+	c.FocusEditor()
+	keys(c, ":db query SELECT 1<CR>")
+	req, ok := c.TakeDBRequest()
+	if !ok || req.Kind != DBQuery || req.Conn != "prod" || req.SQL != "SELECT 1" {
+		t.Fatalf("prod query request = %+v ok=%v", req, ok)
+	}
+	c.SetDBResult(req.Seq, "prod", db.Result{Columns: []string{"n"}, Rows: [][]db.Cell{{{Text: "1"}}}}, nil)
+	if c.db.busy || !c.db.haveResult {
+		t.Fatalf("prod result state busy=%v have=%v", c.db.busy, c.db.haveResult)
+	}
+	// :db list shows every connection, several per driver included.
+	c.FocusEditor()
+	keys(c, ":db list<CR>")
+	if c.db.view != dbViewConnections {
+		t.Fatalf(":db list view = %v, want connections", c.db.view)
+	}
+	if len(c.db.connLines) != 3 {
+		t.Fatalf("connection lines = %v", c.db.connLines)
+	}
+}
+
+func TestDBSwitchWhileQueryRunning(t *testing.T) {
+	c := newDBCore(t)
+	c.SetDatabases([]db.Info{
+		{Name: "dev", Driver: "postgres"},
+		{Name: "prod", Driver: "postgres"},
+	})
+	keys(c, ":db query SELECT pg_sleep(5)<CR>")
+	req, ok := c.TakeDBRequest()
+	if !ok || !c.db.busy {
+		t.Fatalf("query request = %+v ok=%v busy=%v", req, ok, c.db.busy)
+	}
+	// Switching to another postgres must cancel the old query instead of
+	// leaving busy set forever when its (dropped) result arrives.
+	c.FocusEditor()
+	keys(c, ":db use prod<CR>")
+	if c.db.busy {
+		t.Fatal("busy still set after switching connections")
+	}
+	cancel, ok := c.TakeDBRequest()
+	if !ok || cancel.Kind != DBCancel || cancel.Conn != "dev" {
+		t.Fatalf("cancel request = %+v ok=%v, want DBCancel for dev", cancel, ok)
+	}
+	// The late result for the old connection is dropped by sequence.
+	c.SetDBResult(req.Seq, "dev", db.Result{Columns: []string{"stale"}}, nil)
+	if c.db.haveResult || c.db.busy {
+		t.Fatalf("stale result applied: have=%v busy=%v", c.db.haveResult, c.db.busy)
+	}
+	// A query on the new connection is accepted immediately.
+	c.FocusEditor()
+	keys(c, ":db query SELECT 2<CR>")
+	next, ok := c.TakeDBRequest()
+	if !ok || next.Kind != DBQuery || next.Conn != "prod" || next.SQL != "SELECT 2" {
+		t.Fatalf("prod query request = %+v ok=%v", next, ok)
+	}
+}
+
 func TestDBHelpOpensDatabasesSection(t *testing.T) {
 	c := newDBCore(t)
 	keys(c, ":db help<CR>")

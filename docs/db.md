@@ -13,14 +13,28 @@ Connections live in `config.toml` under `[databases.<name>]`. Passwords are
 never stored there: use `url_env`, environment variables or the CLI's own
 credential files. Unknown keys are an error, so a typo cannot pass silently.
 
+Any number of connections may share a driver — each `[databases.<name>]`
+section is independent, so you can have several Postgres, MySQL or SQLite
+connections at once. Switch between them with `:db use <name>` or Enter in
+the Connections tab; switching cancels a query still running on the
+previous connection.
+
 Postgres runs through `psql`; connect with a URL or libpq settings:
 
 ```toml
 [databases.dev]
 driver = "postgres"
 url_env = "DEV_DATABASE_URL"   # postgres://user:pass@host:5432/mydb
-# or without a URL: host / port / user / database map to the PG*
-# environment variables (PGHOST, PGPORT, PGUSER, PGDATABASE)
+
+[databases.prod]
+driver = "postgres"            # a second postgres, by libpq settings
+# host / port / user / database map to the PG* environment variables
+# (PGHOST, PGPORT, PGUSER, PGDATABASE)
+host = "prod.example.com"
+port = 5432
+user = "prod"
+database = "prod"
+read_only = true
 ```
 
 MySQL runs through `mysql`; the password comes from `~/.my.cnf` or
@@ -64,6 +78,7 @@ Every connection accepts these keys:
 
 ```text
 :db                 open the database tile
+:db list            list configured connections
 :db use <name>      connect to a configured database
 :db query <sql>     run a query
 :db schema          list tables and columns (r refreshes)
