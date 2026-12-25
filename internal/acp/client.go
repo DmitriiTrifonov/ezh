@@ -508,10 +508,13 @@ func (s *Session) readLoop(stdout io.Reader) {
 func (s *Session) waitLoop() {
 	err := s.cmd.Wait()
 	s.failAll(err)
-	close(s.done)
+	// Run OnExit before signalling done: handlers close log files and
+	// append to the journal, and Close waits on done. Signalling first
+	// let that work race with session shutdown and TempDir cleanup.
 	if s.opt.OnExit != nil {
 		s.opt.OnExit(err)
 	}
+	close(s.done)
 }
 
 // lockedWriter serializes writes from the child stderr copy goroutine
