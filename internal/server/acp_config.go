@@ -319,6 +319,16 @@ func (a *acpAgent) handleConfigCommand(text string) {
 		return
 	}
 
+	// Clear busy before writing the result line: the frame showing
+	// the line can reach the client before the deferred reset runs,
+	// and the core drops config commands submitted while busy.
+	a.mu.Lock()
+	a.busy = false
+	a.usage.activeTask = ""
+	a.mu.Unlock()
+	a.s.run(func(c *core.Core) { c.SetChatBusy(a.id, false, "") })
+	a.s.invalidateClients()
+
 	a.resetMessage()
 	if rpcErr != nil {
 		a.line(fmt.Sprintf("error: %s: %v", kind, rpcErr))

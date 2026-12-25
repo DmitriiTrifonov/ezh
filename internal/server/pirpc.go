@@ -733,6 +733,18 @@ func (r *piRPCAgent) handleConfigCommand(text string) {
 	}
 }
 
+// endConfig clears busy before a result line is written: the frame
+// showing the line can reach the client before the deferred reset
+// runs, and the core drops config commands submitted while busy.
+func (r *piRPCAgent) endConfig() {
+	r.mu.Lock()
+	r.busy = false
+	r.usage.activeTask = ""
+	r.mu.Unlock()
+	r.s.run(func(c *core.Core) { c.SetChatBusy(r.id, false, "") })
+	r.s.invalidateClients()
+}
+
 func (r *piRPCAgent) handleModelCommand(arg string) {
 	ctx, cancel := context.WithTimeout(r.parentCtx(), 10*time.Second)
 	models, err := r.cli.GetAvailableModels(ctx)
@@ -750,6 +762,7 @@ func (r *piRPCAgent) handleModelCommand(arg string) {
 	r.mu.Unlock()
 
 	if len(models) == 0 {
+		r.endConfig()
 		r.resetMessage()
 		r.line("model: no models available")
 		return
@@ -760,6 +773,7 @@ func (r *piRPCAgent) handleModelCommand(arg string) {
 	if arg != "" {
 		matched, exact := matchPiModels(models, arg)
 		if len(matched) == 0 {
+			r.endConfig()
 			r.resetMessage()
 			r.line(fmt.Sprintf("model: unknown %q", arg))
 			return
@@ -843,6 +857,7 @@ func (r *piRPCAgent) handleModelCommand(arg string) {
 		return
 	}
 
+	r.endConfig()
 	r.resetMessage()
 	if rpcErr != nil {
 		r.line("error: model: " + rpcErr.Error())
@@ -871,6 +886,7 @@ func (r *piRPCAgent) handleEffortCommand(arg string) {
 	r.mu.Unlock()
 
 	if len(levels) == 0 || (len(levels) == 1 && levels[0] == "off") {
+		r.endConfig()
 		r.resetMessage()
 		r.line("effort: not supported by this model")
 		return
@@ -881,6 +897,7 @@ func (r *piRPCAgent) handleEffortCommand(arg string) {
 	if arg != "" {
 		matched, exact := matchStrings(levels, arg)
 		if len(matched) == 0 {
+			r.endConfig()
 			r.resetMessage()
 			r.line(fmt.Sprintf("effort: unknown %q (available: %s)", arg, strings.Join(levels, ", ")))
 			return
@@ -929,6 +946,7 @@ func (r *piRPCAgent) handleEffortCommand(arg string) {
 		return
 	}
 
+	r.endConfig()
 	r.resetMessage()
 	if rpcErr != nil {
 		r.line("error: effort: " + rpcErr.Error())
