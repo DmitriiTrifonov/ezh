@@ -324,7 +324,13 @@ func Start(opt Options) (*Session, error) {
 	if log == nil {
 		log = io.Discard
 	}
-	cmd.Stderr = log
+	// The child process's stderr is copied into log by the exec package
+	// from its own goroutine, while logf writes protocol traffic from
+	// request and readLoop goroutines. Serialize both through one
+	// locked writer so the destination (e.g. a bytes.Buffer) is never
+	// written concurrently.
+	locked := &lockedWriter{w: log}
+	cmd.Stderr = locked
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -332,7 +338,7 @@ func Start(opt Options) (*Session, error) {
 		cmd:     cmd,
 		stdin:   stdin,
 		opt:     opt,
-		log:     log,
+		log:     locked,
 		pending: make(map[string]chan callResult),
 		done:    make(chan struct{}),
 	}
@@ -506,6 +512,19 @@ func (s *Session) waitLoop() {
 	if s.opt.OnExit != nil {
 		s.opt.OnExit(err)
 	}
+}
+
+// lockedWriter serializes writes from the child stderr copy goroutine
+// and from Session.logf.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 func (s *Session) logf(format string, args ...any) {

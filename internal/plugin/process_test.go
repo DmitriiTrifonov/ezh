@@ -35,16 +35,22 @@ exec sleep 30
 		t.Fatal(err)
 	}
 	env := filepath.Join(p.PluginData("worker"), "env")
+	want := []string{"worker", "proj", "plugin", "/tmp/ezh.sock", p.PluginData("worker")}
+	// Wait for the complete line, not just the file: the shell creates
+	// the file before printf writes into it, so existence alone races
+	// with an empty read.
 	waitFor(t, "process environment", func() bool {
-		_, err := os.Stat(env)
-		return err == nil
+		data, err := os.ReadFile(env)
+		if err != nil {
+			return false
+		}
+		return len(strings.Split(strings.TrimSpace(string(data)), "|")) == len(want)
 	})
 	data, err := os.ReadFile(env)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fields := strings.Split(strings.TrimSpace(string(data)), "|")
-	want := []string{"worker", "proj", "plugin", "/tmp/ezh.sock", p.PluginData("worker")}
 	if len(fields) != len(want) {
 		t.Fatalf("environment: %q", data)
 	}
