@@ -72,12 +72,18 @@ func TestProcessResizeKeepsPositiveSize(t *testing.T) {
 func waitForText(t *testing.T, p *Process, output <-chan struct{}, want string) {
 	t.Helper()
 	deadline := time.After(3 * time.Second)
+	// Poll on a timer as well: output is a best-effort hint (the
+	// buffered channel drops signals), so waiting only on it can
+	// sleep until the deadline even after the text is on screen.
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		if strings.Contains(p.Snapshot().String(), want) {
 			return
 		}
 		select {
 		case <-output:
+		case <-tick.C:
 		case <-deadline:
 			t.Fatalf("no %q on terminal screen:\n%s", want, p.Snapshot().String())
 		}
