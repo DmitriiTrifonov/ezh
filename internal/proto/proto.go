@@ -96,6 +96,7 @@ const (
 	MethodAgentSend        = "agent.send"
 	MethodAgentWait        = "agent.wait"
 	MethodAgentStatus      = "agent.status"
+	MethodAgentTranscript  = "agent.transcript"
 
 	MethodTaskList     = "task.list"
 	MethodTaskRun      = "task.run"
@@ -416,6 +417,19 @@ type AgentSendResult struct {
 type AgentWaitParams struct {
 	ID        string `json:"id"`
 	TimeoutMS int64  `json:"timeout_ms,omitempty"`
+}
+
+// AgentTranscriptParams asks for the recorded chat lines of an ACP or RPC agent.
+type AgentTranscriptParams struct {
+	ID   string `json:"id"`
+	Tail int    `json:"tail,omitempty"`
+}
+
+// AgentTranscriptResult contains the recorded chat transcript lines.
+type AgentTranscriptResult struct {
+	ID    string   `json:"id"`
+	Kind  string   `json:"kind"`
+	Lines []string `json:"lines"`
 }
 
 // AgentStatusResult is a structured non-blocking snapshot of an agent's state.

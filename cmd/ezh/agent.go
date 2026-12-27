@@ -40,6 +40,8 @@ func agentCmd(args []string, stdout, stderr io.Writer) int {
 		return agentWaitCmd(args[1:], stdout, stderr)
 	case "status":
 		return agentStatusCmd(args[1:], stdout, stderr)
+	case "transcript":
+		return agentTranscriptCmd(args[1:], stdout, stderr)
 	case "list":
 		return agentListCmd(args[1:], stdout, stderr)
 	case "show":
@@ -476,6 +478,48 @@ func printAgentStatus(stdout, stderr io.Writer, label string, res proto.AgentSta
 	return 0
 }
 
+func agentTranscriptCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("agent transcript", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
+	tailFlag := fs.Int("tail", 0, "return only the last N lines (0 = all)")
+	jsonFlag := fs.Bool("json", false, "print JSON output")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "usage: ezh agent transcript [--session <s>] [--tail N] [--json] <agent>")
+		return 2
+	}
+	_, cli, err := connectAgent(*nameFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent transcript:", err)
+		return 1
+	}
+	defer cli.Close()
+	var res proto.AgentTranscriptResult
+	if err := agentCall(cli, proto.MethodAgentTranscript, proto.AgentTranscriptParams{
+		ID:   fs.Arg(0),
+		Tail: *tailFlag,
+	}, &res); err != nil {
+		fmt.Fprintln(stderr, "ezh agent transcript:", err)
+		return 1
+	}
+	if *jsonFlag {
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(res); err != nil {
+			fmt.Fprintln(stderr, "ezh agent transcript:", err)
+			return 1
+		}
+		return 0
+	}
+	for _, line := range res.Lines {
+		fmt.Fprintln(stdout, line)
+	}
+	return 0
+}
+
 func connectAgent(nameFlag string) (string, *rpc.Client, error) {
 	name, err := namedSession(nameFlag)
 	if err != nil {
@@ -545,5 +589,6 @@ func agentUsage(w io.Writer) {
   ezh agent send [--session <s>] [--file <path>] [--json] <agent> [text...]
   ezh agent wait [--session <s>] [--timeout <dur>] [--json] <agent>
   ezh agent status [--session <s>] [--json] <agent>
+  ezh agent transcript [--session <s>] [--tail N] [--json] <agent>
 `)
 }

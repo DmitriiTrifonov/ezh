@@ -180,6 +180,18 @@ func (s *Session) registerAgents(m *rpc.Mux) {
 		}
 		return res, nil
 	})
+
+	m.Handle(proto.MethodAgentTranscript, func(_ context.Context, data json.RawMessage) (any, *rpc.Error) {
+		var in proto.AgentTranscriptParams
+		if err := json.Unmarshal(data, &in); err != nil {
+			return nil, rpc.InvalidParams(err)
+		}
+		res, err := s.agentTranscript(in.ID, in.Tail)
+		if err != nil {
+			return nil, rpc.InvalidParams(errors.New(rpcText(err)))
+		}
+		return res, nil
+	})
 }
 
 // startAgent launches a command in the session root and shows its screen

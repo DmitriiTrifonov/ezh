@@ -213,6 +213,31 @@ func (s *Session) sendAgentPrompt(id, text string) (proto.AgentSendResult, error
 	return proto.AgentSendResult{}, fmt.Errorf("unknown agent %s", id)
 }
 
+func (s *Session) agentTranscript(id string, tail int) (proto.AgentTranscriptResult, error) {
+	if a := s.acpAgent(id); a != nil {
+		a.mu.Lock()
+		lines := append([]string(nil), a.lines...)
+		a.mu.Unlock()
+		if tail > 0 && len(lines) > tail {
+			lines = lines[len(lines)-tail:]
+		}
+		return proto.AgentTranscriptResult{ID: id, Kind: "acp", Lines: lines}, nil
+	}
+	if r := s.rpcAgent(id); r != nil {
+		r.mu.Lock()
+		lines := append([]string(nil), r.lines...)
+		r.mu.Unlock()
+		if tail > 0 && len(lines) > tail {
+			lines = lines[len(lines)-tail:]
+		}
+		return proto.AgentTranscriptResult{ID: id, Kind: "rpc", Lines: lines}, nil
+	}
+	if _, _, ok := s.agents.Get(id); ok {
+		return proto.AgentTranscriptResult{}, fmt.Errorf("agent %s is a PTY agent; transcript supports only acp and rpc", id)
+	}
+	return proto.AgentTranscriptResult{}, fmt.Errorf("unknown agent %s", id)
+}
+
 func (s *Session) waitAgentIdle(ctx context.Context, id string, timeout time.Duration) (proto.AgentStatusResult, error) {
 	if _, err := s.agentStatus(id); err != nil {
 		return proto.AgentStatusResult{}, err
