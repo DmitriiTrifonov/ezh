@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -32,6 +34,12 @@ func agentCmd(args []string, stdout, stderr io.Writer) int {
 		return agentRPCCmd(args[1:], stdout, stderr)
 	case "permissions", "permission", "perms":
 		return agentPermissionsCmd(args[1:], stdout, stderr)
+	case "send":
+		return agentSendCmd(args[1:], stdout, stderr)
+	case "wait":
+		return agentWaitCmd(args[1:], stdout, stderr)
+	case "status":
+		return agentStatusCmd(args[1:], stdout, stderr)
 	case "list":
 		return agentListCmd(args[1:], stdout, stderr)
 	case "show":
@@ -334,6 +342,140 @@ func agentCloseCmd(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func agentSendCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("agent send", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
+	fileFlag := fs.String("file", "", "read prompt text from a file")
+	jsonFlag := fs.Bool("json", false, "print JSON output")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	rest := fs.Args()
+	if len(rest) < 1 {
+		fmt.Fprintln(stderr, "usage: ezh agent send [--session <s>] [--file <path>] [--json] <agent> [text...]")
+		return 2
+	}
+	id := rest[0]
+	var text string
+	switch {
+	case *fileFlag != "":
+		data, err := os.ReadFile(*fileFlag)
+		if err != nil {
+			fmt.Fprintln(stderr, "ezh agent send:", err)
+			return 1
+		}
+		text = string(data)
+	case len(rest) > 1:
+		text = strings.Join(rest[1:], " ")
+	default:
+		data, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			fmt.Fprintln(stderr, "ezh agent send:", err)
+			return 1
+		}
+		text = string(data)
+	}
+	_, cli, err := connectAgent(*nameFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent send:", err)
+		return 1
+	}
+	defer cli.Close()
+	var res proto.AgentSendResult
+	if err := agentCall(cli, proto.MethodAgentSend, proto.AgentSendParams{ID: id, Text: text}, &res); err != nil {
+		fmt.Fprintln(stderr, "ezh agent send:", err)
+		return 1
+	}
+	if *jsonFlag {
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(res); err != nil {
+			fmt.Fprintln(stderr, "ezh agent send:", err)
+			return 1
+		}
+		return 0
+	}
+	fmt.Fprintf(stdout, "%s: %s\n", res.ID, res.Status)
+	return 0
+}
+
+func agentWaitCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("agent wait", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
+	timeoutFlag := fs.Duration("timeout", 10*time.Minute, "maximum time to wait (e.g. 5m, 30s)")
+	jsonFlag := fs.Bool("json", false, "print JSON output")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "usage: ezh agent wait [--session <s>] [--timeout <dur>] [--json] <agent>")
+		return 2
+	}
+	_, cli, err := connectAgent(*nameFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent wait:", err)
+		return 1
+	}
+	defer cli.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), *timeoutFlag+10*time.Second)
+	defer cancel()
+	var res proto.AgentStatusResult
+	if err := cli.Call(ctx, proto.MethodAgentWait, proto.AgentWaitParams{
+		ID:        fs.Arg(0),
+		TimeoutMS: timeoutFlag.Milliseconds(),
+	}, &res); err != nil {
+		fmt.Fprintln(stderr, "ezh agent wait:", err)
+		return 1
+	}
+	return printAgentStatus(stdout, stderr, "ezh agent wait", res, *jsonFlag)
+}
+
+func agentStatusCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("agent status", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
+	jsonFlag := fs.Bool("json", false, "print JSON output")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "usage: ezh agent status [--session <s>] [--json] <agent>")
+		return 2
+	}
+	_, cli, err := connectAgent(*nameFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh agent status:", err)
+		return 1
+	}
+	defer cli.Close()
+	var res proto.AgentStatusResult
+	if err := agentCall(cli, proto.MethodAgentStatus, proto.AgentParams{ID: fs.Arg(0)}, &res); err != nil {
+		fmt.Fprintln(stderr, "ezh agent status:", err)
+		return 1
+	}
+	return printAgentStatus(stdout, stderr, "ezh agent status", res, *jsonFlag)
+}
+
+func printAgentStatus(stdout, stderr io.Writer, label string, res proto.AgentStatusResult, asJSON bool) int {
+	if asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(res); err != nil {
+			fmt.Fprintln(stderr, label+":", err)
+			return 1
+		}
+		return 0
+	}
+	fmt.Fprintf(stdout, "%s (%s): state=%s turns=%d in=%d out=%d cached=%d last_stop=%s last_turn_ms=%d\n",
+		res.ID, res.Kind, res.State, res.Turns, res.InputTokens, res.OutputTokens, res.CachedRead, res.LastStop, res.LastTurnMS)
+	if res.LastError != "" {
+		fmt.Fprintf(stdout, "error: %s\n", res.LastError)
+	}
+	return 0
+}
+
 func connectAgent(nameFlag string) (string, *rpc.Client, error) {
 	name, err := namedSession(nameFlag)
 	if err != nil {
@@ -400,5 +542,8 @@ func agentUsage(w io.Writer) {
   ezh agent show [--session <s>] <agent>
   ezh agent close [--session <s>] <agent>
   ezh agent permissions [--session <s>] <agent> ask|semi|auto
+  ezh agent send [--session <s>] [--file <path>] [--json] <agent> [text...]
+  ezh agent wait [--session <s>] [--timeout <dur>] [--json] <agent>
+  ezh agent status [--session <s>] [--json] <agent>
 `)
 }

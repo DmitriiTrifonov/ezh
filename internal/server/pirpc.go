@@ -45,8 +45,11 @@ type piRPCAgent struct {
 	cfgMu            sync.Mutex
 	lines            []string
 	busy             bool
+	dispatching      bool
 	closed           bool
 	exitCode         int
+	lastStop         string
+	lastTurnDur      time.Duration
 	messageKey       string
 	msgSeq           int
 	blockStreamed    map[string]bool
@@ -428,6 +431,16 @@ func (r *piRPCAgent) prompt(text string) {
 func (r *piRPCAgent) finishTurn(stopReason string, err error) {
 	r.mu.Lock()
 	r.busy = false
+	r.lastTurnDur = time.Since(r.usage.turnStartedAt)
+	if r.usage.turnStartedAt.IsZero() {
+		r.lastTurnDur = 0
+	}
+	if err != nil {
+		r.lastStop = "error"
+		r.lastAssistantErr = err.Error()
+	} else if stopReason != "" {
+		r.lastStop = stopReason
+	}
 	r.usage.activeTask = ""
 	r.usage.turnStartedAt = time.Time{}
 	r.settledCh = nil
@@ -482,6 +495,16 @@ func (r *piRPCAgent) compactSession(instructions string) {
 
 	r.mu.Lock()
 	r.busy = false
+	r.lastTurnDur = time.Since(r.usage.turnStartedAt)
+	if r.usage.turnStartedAt.IsZero() {
+		r.lastTurnDur = 0
+	}
+	if err != nil {
+		r.lastStop = "error"
+		r.lastAssistantErr = err.Error()
+	} else {
+		r.lastStop = "compacted"
+	}
 	r.usage.activeTask = ""
 	r.usage.turnStartedAt = time.Time{}
 	if err == nil {

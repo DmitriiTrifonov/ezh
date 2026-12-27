@@ -140,6 +140,46 @@ func (s *Session) registerAgents(m *rpc.Mux) {
 		}
 		return true, nil
 	})
+
+	m.Handle(proto.MethodAgentSend, func(_ context.Context, data json.RawMessage) (any, *rpc.Error) {
+		var in proto.AgentSendParams
+		if err := json.Unmarshal(data, &in); err != nil {
+			return nil, rpc.InvalidParams(err)
+		}
+		res, err := s.sendAgentPrompt(in.ID, in.Text)
+		if err != nil {
+			return nil, rpc.InvalidParams(errors.New(rpcText(err)))
+		}
+		return res, nil
+	})
+
+	m.Handle(proto.MethodAgentWait, func(ctx context.Context, data json.RawMessage) (any, *rpc.Error) {
+		var in proto.AgentWaitParams
+		if err := json.Unmarshal(data, &in); err != nil {
+			return nil, rpc.InvalidParams(err)
+		}
+		timeout := time.Duration(in.TimeoutMS) * time.Millisecond
+		res, err := s.waitAgentIdle(ctx, in.ID, timeout)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return nil, rpc.Internal(fmt.Errorf("timed out waiting for agent %s", in.ID))
+			}
+			return nil, rpc.InvalidParams(errors.New(rpcText(err)))
+		}
+		return res, nil
+	})
+
+	m.Handle(proto.MethodAgentStatus, func(_ context.Context, data json.RawMessage) (any, *rpc.Error) {
+		var in proto.AgentParams
+		if err := json.Unmarshal(data, &in); err != nil {
+			return nil, rpc.InvalidParams(err)
+		}
+		res, err := s.agentStatus(in.ID)
+		if err != nil {
+			return nil, rpc.InvalidParams(errors.New(rpcText(err)))
+		}
+		return res, nil
+	})
 }
 
 // startAgent launches a command in the session root and shows its screen

@@ -62,8 +62,12 @@ type acpAgent struct {
 	cfgMu             sync.Mutex
 	lines             []string
 	busy              bool
+	dispatching       bool
 	closed            bool
 	exitCode          int
+	lastStop          string
+	lastErr           string
+	lastTurnDur       time.Duration
 	messageKey        string
 	availableCommands []acp.AvailableCommand
 	configOptions     []acp.ConfigOption
@@ -617,6 +621,17 @@ func (a *acpAgent) promptWithEcho(text string, echoToCore bool) {
 
 	a.mu.Lock()
 	a.busy = false
+	a.lastTurnDur = time.Since(a.usage.turnStartedAt)
+	if a.usage.turnStartedAt.IsZero() {
+		a.lastTurnDur = 0
+	}
+	if err != nil {
+		a.lastErr = err.Error()
+		a.lastStop = "error"
+	} else {
+		a.lastErr = ""
+		a.lastStop = string(res.StopReason)
+	}
 	a.usage.activeTask = ""
 	a.usage.turnStartedAt = time.Time{}
 	followUp := a.pendingFollowUp

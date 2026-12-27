@@ -93,6 +93,9 @@ const (
 	MethodAgentClose       = "agent.close"
 	MethodAgentLog         = "agent.log"
 	MethodAgentPermissions = "agent.permissions"
+	MethodAgentSend        = "agent.send"
+	MethodAgentWait        = "agent.wait"
+	MethodAgentStatus      = "agent.status"
 
 	MethodTaskList     = "task.list"
 	MethodTaskRun      = "task.run"
@@ -393,6 +396,59 @@ type AgentPermissionsParams struct {
 type AgentLogResult struct {
 	Agent string `json:"agent"`
 	Text  string `json:"text"`
+}
+
+// AgentSendParams submits a prompt or slash command to a running ACP or RPC agent.
+type AgentSendParams struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
+
+// AgentSendResult acknowledges that a prompt was dispatched to the agent.
+type AgentSendResult struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Turns  int    `json:"turns"`
+	Status string `json:"status"`
+}
+
+// AgentWaitParams waits until an ACP or RPC agent becomes idle or exits.
+type AgentWaitParams struct {
+	ID        string `json:"id"`
+	TimeoutMS int64  `json:"timeout_ms,omitempty"`
+}
+
+// AgentStatusResult is a structured non-blocking snapshot of an agent's state.
+type AgentStatusResult struct {
+	ID            string   `json:"id"`
+	Kind          string   `json:"kind"`
+	Command       []string `json:"command"`
+	Dir           string   `json:"dir,omitempty"`
+	Worktree      string   `json:"worktree,omitempty"`
+	Permissions   string   `json:"permissions,omitempty"`
+	PID           int      `json:"pid"`
+	Running       bool     `json:"running"`
+	ExitCode      int      `json:"exit_code"`
+	Busy          bool     `json:"busy"`
+	State         string   `json:"state"`
+	Model         string   `json:"model,omitempty"`
+	Effort        string   `json:"effort,omitempty"`
+	Turns         int      `json:"turns"`
+	Compactions   int      `json:"compactions"`
+	ContextUsed   int64    `json:"context_used,omitempty"`
+	ContextSize   int64    `json:"context_size,omitempty"`
+	InputTokens   int64    `json:"input_tokens"`
+	OutputTokens  int64    `json:"output_tokens"`
+	ThoughtTokens int64    `json:"thought_tokens,omitempty"`
+	CachedRead    int64    `json:"cached_read"`
+	CachedWrite   int64    `json:"cached_write,omitempty"`
+	TotalTokens   int64    `json:"total_tokens"`
+	CostAmount    float64  `json:"cost_amount,omitempty"`
+	CostCurrency  string   `json:"cost_currency,omitempty"`
+	LastStop      string   `json:"last_stop,omitempty"`
+	LastError     string   `json:"last_error,omitempty"`
+	LastTurnMS    int64    `json:"last_turn_ms,omitempty"`
+	Log           string   `json:"log,omitempty"`
 }
 
 // TaskInfo describes a configured task or one of its runs.
