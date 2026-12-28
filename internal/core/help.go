@@ -30,6 +30,7 @@ var quickHelp = []paletteItem{
 	{label: "Ctrl-w h l / c", detail: "switch / close vertical split"},
 	{label: "gt gT / :tabnew :tabclose", detail: "next / previous, open / close tab"},
 	{label: "Space e", detail: "project tree"},
+	{label: "Space 1..9", detail: "toggle/focus tool windows"},
 	{label: "Space Space / Space a", detail: "Search Everywhere / Find Action"},
 	{label: "Ctrl-Space / Tab", detail: "complete / accept"},
 	{label: "K / Space d / Space r", detail: "hover / definition / references"},
@@ -145,6 +146,8 @@ func helpSection(topic string) string {
 		return "Debugging"
 	case "test", "tests":
 		return "Testing"
+	case "tool", "tools", "window", "windows", "tile", "tiles":
+		return "Tool windows"
 	case "db", "database", "databases", "connection", "connections", "sql":
 		return "Databases"
 	case "plugin", "plugins":
@@ -225,6 +228,27 @@ to restart and reconnect attached clients. Save unsaved files before restarting.
   Space a            Find Action
 
 Tabs, the project tree, palettes and split borders work with the mouse too.
+
+## Tool windows
+--------------
+Tool windows dock beside the editor IDEA-style. Space 1..9 toggles them:
+hidden opens and focuses the window, visible-but-unfocused focuses it, and
+focused hides it back into the status bar (the digit again reopens it).
+
+  Space 1   project tree     (same as Space e)
+  Space 2   structure        (planned; Space o opens the outline)
+  Space 3   problems         (same as Space p)
+  Space 4   git              (same as Space g l)
+  Space 5   commit           (same as Space g c)
+  Space 6   debug            (same as Space b)
+  Space 7   tests            (:tile test)
+  Space 8   database         (:tile db)
+  Space 9   chat, else cycle the visible panels
+  :tile <component> [side]   dock, close or list tiles
+
+Inside the project, problems, tests, git and database tiles Space <n> works
+too; the commit, debug and chat tiles keep Space for themselves, so Esc, q,
+Ctrl-q a or × hide them instead.
 
 ## Markdown
 ---------

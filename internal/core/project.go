@@ -739,6 +739,8 @@ func (c *Core) leaderKey(key string) {
 		c.documentSymbols()
 	case "s", "S", "ы", "Ы":
 		c.inCmd, c.cmd = true, append(c.cmd[:0], []rune("symbols ")...)
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		c.toolSlot(key)
 	case "?", "/":
 		c.openQuickHelp()
 	default:

@@ -96,6 +96,7 @@ type Core struct {
 	agentsStatusEnd        int
 	terminalMouseReq       *TerminalMouse
 	leader                 bool
+	toolPrefix             bool // Space was pressed in a tool window, waiting for 1..9
 	gitPrefix              bool
 	bracketDir             int // ] or [ was pressed, waiting for c
 	git                    gitState
@@ -315,6 +316,7 @@ func (c *Core) Key(k string) {
 		c.gitPrefix = false
 		c.bracketDir = 0
 		c.leader = false
+		c.toolPrefix = false
 		c.gPrefix = false
 		c.windowPrefix = false
 		c.detachPrefix = false
@@ -477,7 +479,7 @@ func (c *Core) Key(k string) {
 	}
 	if (k == " " || k == "<Space>") && c.km.Mode() == vim.Normal && !c.km.Pending() {
 		c.leader = true
-		c.info("leader: Space search · a actions · e project · i agents · d definition · h hover · p problems · o outline · s symbols")
+		c.info("leader: Space search · a actions · 1-9 tool windows · e project · i agents · d definition · h hover · p problems · o outline · s symbols")
 		return
 	}
 	if k == "<C-Space>" || k == "<C-@>" || k == "<C-x>" {

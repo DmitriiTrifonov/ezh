@@ -173,6 +173,7 @@ func (c *Core) showPanel(state terminalState) {
 		c.terminalLayoutDirty = true
 	}
 	c.collapsed = removeCollapsed(c.collapsed, state.id)
+	c.toolPrefix = false
 	c.terminal = state
 	c.lastTerminalID = state.id
 	c.detachPrefix = false
@@ -231,6 +232,7 @@ func (c *Core) collapseTerminal(id string) bool {
 	panel := c.terminals[index]
 	c.collapsed = removeCollapsed(c.collapsed, panel.id)
 	c.collapsed = append(c.collapsed, collapsedPanel{id: panel.id, title: panel.title})
+	c.toolPrefix = false
 	if panel.kind == panelChat && c.chat.id == id {
 		c.chat.active = false
 	}
@@ -265,6 +267,7 @@ func removeCollapsed(list []collapsedPanel, id string) []collapsedPanel {
 func (c *Core) CloseTerminal(id string) bool {
 	c.clearAgentSessionAuto(id)
 	c.collapsed = removeCollapsed(c.collapsed, id)
+	c.toolPrefix = false
 	delete(c.chatSnapshots, id)
 	if c.chat.id == id {
 		c.chat.active = false
@@ -294,6 +297,7 @@ func (c *Core) CloseTerminal(id string) bool {
 // A full-screen panel shrinks back into the tiled layout.
 func (c *Core) FocusEditor() {
 	c.terminal.id = ""
+	c.toolPrefix = false
 	if c.terminalFull {
 		c.terminalFull = false
 		c.terminalLayoutDirty = true
@@ -319,6 +323,7 @@ func (c *Core) FocusTerminal(id string) {
 	}
 	c.terminal = panel
 	c.lastTerminalID = id
+	c.toolPrefix = false
 	if c.terminalFull || panel.tabbed {
 		c.terminalLayoutDirty = true
 	}
@@ -1066,8 +1071,12 @@ func (c *Core) tileSummary() string {
 	return b.String()
 }
 
-// componentKey forwards a key to the focused IDE component.
+// componentKey forwards a key to the focused IDE component. Space 1..9 tool
+// window shortcuts are handled first: Space arms the prefix, the digit toggles.
 func (c *Core) componentKey(key string) {
+	if c.toolPrefixKey(key) {
+		return
+	}
 	switch c.terminal.kind {
 	case panelProject:
 		c.projectKey(key)

@@ -1,6 +1,6 @@
 # 15 — Tool Window Quick Shortcuts (`Space 1..9`)
 
-- **Status:** todo
+- **Status:** done
 - **Priority:** low
 - **Area:** UX / Layout
 - **Related:** None
@@ -24,11 +24,30 @@ Add IntelliJ-style `Space 1..9` keybindings to toggle and focus docked tool wind
 
 ## Acceptance Criteria
 
-- [ ] `Space 1..9` toggles/focuses/hides the mapped tool windows reliably.
-- [ ] Works identically in both `vim` and `select` keymaps.
-- [ ] Shortcuts appear in `F1` quick reference and `:help`.
-- [ ] Tests cover hidden → focused → hidden transitions; `make check` and `gofmt -l .` pass.
+- [x] `Space 1..9` toggles/focuses/hides the mapped tool windows reliably.
+- [x] Works identically in both `vim` and `select` keymaps.
+- [x] Shortcuts appear in `F1` quick reference and `:help`.
+- [x] Tests cover hidden → focused → hidden transitions; `make check` and `gofmt -l .` pass.
 
 ## Progress Log
 
-- _Not started._
+- Implemented `Space 1..9` tool window shortcuts (task 15).
+  - Slot map: 1 project · 2 structure (not implemented yet, points at `Space o`) ·
+    3 problems · 4 git · 5 commit · 6 debug · 7 tests · 8 database · 9 chat (falls back
+    to cycling visible panels like `Space i`).
+  - `internal/core/tile_shortcuts.go`: `toolSlot`/`toggleToolTile` reuse the existing
+    open/focus/hide helpers (`showPanel`, `FocusTerminal`, `collapseTerminal`,
+    `reopenCollapsed`): hidden opens and focuses, visible-but-unfocused focuses,
+    focused collapses into the status bar, collapsed reopens.
+  - `leaderKey` (`internal/core/project.go`) handles the digits from the editor; a
+    focused tool window consumes keys via `componentKey`, so `Space` also arms the
+    same digits inside tiles that do not use Space themselves (project, problems,
+    tests, git without the branch form, database outside editing); commit, debug
+    and chat keep their own Space semantics.
+  - Shortcuts listed in the `F1` quick reference, the `:help` manual (new
+    "Tool windows" section) and the `Find Action`/Search Everywhere entries
+    (`internal/core/palette.go`).
+  - Tests in `internal/core/tile_shortcuts_test.go` cover the hidden → focused →
+    hidden cycle, reopen from the collapsed bar, focus-when-visible, the prefix
+    guards per tile kind, the unimplemented slot and both keymaps.
+  - Docs: `docs/ARCHITECTURE.md` (section 7 and 7.1) and `docs/ide.md` updated.
