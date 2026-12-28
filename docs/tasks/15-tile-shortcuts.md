@@ -1,6 +1,6 @@
 # 15 — Tool Window Quick Shortcuts (`Space 1..9`)
 
-- **Status:** todo
+- **Status:** done
 - **Priority:** low
 - **Area:** UX / Layout
 - **Related:** None
@@ -24,11 +24,17 @@ Add IntelliJ-style `Space 1..9` keybindings to toggle and focus docked tool wind
 
 ## Acceptance Criteria
 
-- [ ] `Space 1..9` toggles/focuses/hides the mapped tool windows reliably.
-- [ ] Works identically in both `vim` and `select` keymaps.
-- [ ] Shortcuts appear in `F1` quick reference and `:help`.
-- [ ] Tests cover hidden → focused → hidden transitions; `make check` and `gofmt -l .` pass.
+- [x] `Space 1..9` toggles/focuses/hides the mapped tool windows reliably.
+- [x] Works identically in both `vim` and `select` keymaps.
+- [x] Shortcuts appear in `F1` quick reference and `:help`.
+- [x] Tests cover hidden → focused → hidden transitions; `make check` and `gofmt -l .` pass.
 
 ## Progress Log
 
 - _Not started._
+
+## Implementation
+
+- `internal/core/tile_shortcuts.go`: fixed `Space 1..9` mapping (1 project, 2 Structure — unimplemented, reports that and opens nothing, 3 problems, 4 git, 5 commit, 6 debug, 7 tests, 8 database, 9 agent/chat). Hidden opens and focuses, visible unfocused focuses, focused collapses, via the existing show/collapse helpers. In focused project/problems/debug/test tiles `Space` + digit works too; git/commit/chat/db keep their own digit/input bindings and use the leader from the editor.
+- Digits shown dimly next to tool-strip icons; listed in `F1`/`:help` and Find Action details.
+- Tests: `internal/core/tile_shortcuts_test.go` covers hidden → focused → hidden for every slot, Structure no-op, agent without agent, both keymaps, help/Find Action entries.
