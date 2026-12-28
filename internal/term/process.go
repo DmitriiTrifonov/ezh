@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
 	"github.com/creack/pty"
@@ -42,6 +43,7 @@ type Process struct {
 	onOutput func()
 	onExit   func(error)
 	done     chan struct{}
+	readDone chan struct{}
 	close    sync.Once
 	waitOnce sync.Once
 	writeMu  sync.Mutex
@@ -83,6 +85,7 @@ func Start(opt Options) (*Process, error) {
 		onOutput: opt.OnOutput,
 		onExit:   opt.OnExit,
 		done:     make(chan struct{}),
+		readDone: make(chan struct{}),
 	}
 	var reader io.Reader = file
 	if opt.Log != nil {
@@ -94,6 +97,7 @@ func Start(opt Options) (*Process, error) {
 }
 
 func (p *Process) read(r *bufio.Reader) {
+	defer close(p.readDone)
 	for {
 		if err := p.parseAvailable(r); err != nil {
 			return
@@ -107,6 +111,15 @@ func (p *Process) read(r *bufio.Reader) {
 func (p *Process) wait() {
 	err := p.cmd.Wait()
 	p.waitOnce.Do(func() { p.waitErr = err })
+	// Let the reader drain output the process wrote just before exiting.
+	// Closing the PTY master first can discard bytes still queued on the
+	// slave, and would also race with the reader's TeeWriter log write.
+	select {
+	case <-p.readDone:
+	case <-time.After(100 * time.Millisecond):
+		_ = p.file.Close()
+		<-p.readDone
+	}
 	_ = p.file.Close()
 	if p.log != nil {
 		_ = p.log.Close()
