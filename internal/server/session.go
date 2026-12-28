@@ -319,9 +319,10 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 		}
 		_ = s.ln.Close()
 		s.wg.Wait()
-		if restarting {
-			s.closeClients()
-		}
+		// Close clients once more after the accept loop has stopped: a
+		// connection accepted while the earlier closeClients ran would
+		// otherwise stay blocked in Read and wedge clientsW.Wait.
+		s.closeClients()
 		s.clientsW.Wait()
 		s.w.close()
 		s.sock.close()
