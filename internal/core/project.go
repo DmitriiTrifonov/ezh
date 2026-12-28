@@ -742,6 +742,10 @@ func (c *Core) leaderKey(key string) {
 	case "?", "/":
 		c.openQuickHelp()
 	default:
+		if isTileSlotDigit(key) {
+			c.tileSlotKey(key)
+			return
+		}
 		c.fail("unknown leader key " + key)
 	}
 }

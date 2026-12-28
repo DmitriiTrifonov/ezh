@@ -123,7 +123,7 @@ func (c *Core) markdownPreviewKey(k string) {
 	switch k {
 	case " ", "<Space>":
 		c.leader = true
-		c.info("leader: m Markdown source")
+		c.info("leader: m Markdown source · 1-9 tool windows")
 	case "<Esc>", "q":
 		c.toggleMarkdownPreview()
 	case "<Up>", "k":

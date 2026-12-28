@@ -30,6 +30,7 @@ var quickHelp = []paletteItem{
 	{label: "Ctrl-w h l / c", detail: "switch / close vertical split"},
 	{label: "gt gT / :tabnew :tabclose", detail: "next / previous, open / close tab"},
 	{label: "Space e", detail: "project tree"},
+	{label: "Space 1-9", detail: "toggle tool windows: 1 project · 3 problems · 4 git · 5 commit · 6 debug · 7 tests · 8 db · 9 chat"},
 	{label: "Space Space / Space a", detail: "Search Everywhere / Find Action"},
 	{label: "Ctrl-Space / Tab", detail: "complete / accept"},
 	{label: "K / Space d / Space r", detail: "hover / definition / references"},
@@ -221,6 +222,9 @@ to restart and reconnect attached clients. Save unsaved files before restarting.
   :vsplit [file]     open a vertical split
   :only              close the split
   Space e            toggle the project tree
+  Space 1..9         toggle tool windows: 1 project · 3 problems · 4 git
+                     5 commit · 6 debug · 7 tests · 8 db · 9 chat
+                     (hidden opens and focuses, focused collapses)
   Space Space        Search Everywhere (files and actions)
   Space a            Find Action
 
