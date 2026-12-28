@@ -8,11 +8,11 @@ Master index for planned post-M12 features and improvements. Each task has its o
 
 ## Summary
 
-- **Total tasks:** 18
-- **Done:** 0 / 18
+- **Total tasks:** 19
+- **Done:** 0 / 19
 - **In progress:** 0
 - **High priority:** 4 (`01`, `02`, `03`, `09`)
-- **Medium priority:** 7 (`04`, `05`, `06`, `07`, `11`, `12`, `16`)
+- **Medium priority:** 8 (`04`, `05`, `06`, `07`, `11`, `12`, `16`, `19`)
 - **Low priority:** 7 (`08`, `10`, `13`, `14`, `15`, `17`, `18`)
 
 ## Task Board
@@ -41,7 +41,8 @@ Master index for planned post-M12 features and improvements. Each task has its o
 | :---: | :---: | :--- | :---: | :--- | :---: | :--- |
 | [ ] | 09 | [Core API & MCP Parity](09-mcp-core-api-parity.md) | high | Agents / MCP / Core API | `todo` | `search_text` uses `01` |
 | [ ] | 10 | [Per-Client UI State (True Multi-Client)](10-multi-client-ui.md) | low | Server / Client / Core | `todo` | — |
-| [ ] | 11 | [Git Commit Graph, Agent Session History & Worktree Review Hub](11-git-graph-agent-history.md) | medium | Git / Agents / Chat | `todo` | related `09`, `16` |
+| [ ] | 11 | [Git Commit Graph, Agent Session History & Worktree Review Hub](11-git-graph-agent-history.md) | medium | Git / Agents / Chat | `todo` | related `09`, `16`, `19` |
+| [ ] | 19 | [Multi-Agent Workspace, Handoffs & Optional Delegation](19-multi-agent-workspace.md) | medium | Agents / MCP / Core API / UI | `todo` | related `09`, `11`, `16`; skip for local model benchmarks |
 
 ### 4. Extensibility & Ecosystem
 
@@ -63,7 +64,7 @@ Master index for planned post-M12 features and improvements. Each task has its o
 ## Recommended Execution Order
 
 1. **Quick high-value wins:** `01` (live grep + search worker) → `09` (MCP parity for DB, search, git, LSP) → `02` (themes) → `03` (Structure tile & breadcrumbs).
-2. **Core workflow depth:** `16` (general diff view) → `11` (git graph, chat history, worktree hub) → `06` (vim features & agent undo groups) → `05` (persistent undo tree).
+2. **Core workflow depth:** `16` (general diff view) → `11` (git graph, chat history, worktree hub) → `19` (multi-agent workspace, handoffs & optional delegation) → `06` (vim features & agent undo groups) → `05` (persistent undo tree).
 3. **Syntax & layout:** `04` (horizontal splits, folding, sticky headers) → `07` (tree-sitter text objects).
 4. **Extensibility & polish:** `12` (Lua plugin API) → `08` (editor QoL) → `15` (`Space 1..9`) → `17` (settings UI) → `18` (crash recovery) → `13` (HTTP client).
 5. **Longer-term / conditional:** `10` (multi-client UI state) and `14` (WASM plugins, only if demand arises).
