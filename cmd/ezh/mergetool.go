@@ -100,6 +100,7 @@ func mergetoolCmd(args []string, _ io.Writer, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "ezh mergetool:", err)
 		return 1
 	}
+	defer tui.Close()
 	done := make(chan struct{})
 	stop := make(chan struct{})
 	go watchMergeResolved(abs, done, stop)
@@ -148,12 +149,11 @@ func watchMergeResolved(path string, done chan<- struct{}, stop <-chan struct{})
 		resolved, err := merge.Resolved(path)
 		return err == nil && resolved
 	}
-	if check() {
-		close(done)
-		return
-	}
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
+		if check() {
+			close(done)
+		}
 		return
 	}
 	defer w.Close()
@@ -163,6 +163,15 @@ func watchMergeResolved(path string, done chan<- struct{}, stop <-chan struct{})
 	}
 	watchPath = filepath.Clean(watchPath)
 	if err := w.Add(filepath.Dir(watchPath)); err != nil {
+		if check() {
+			close(done)
+		}
+		return
+	}
+	// Check after the watch is in place: a write that landed between the
+	// first check and w.Add would otherwise never emit an event.
+	if check() {
+		close(done)
 		return
 	}
 	var timer *time.Timer
