@@ -741,6 +741,10 @@ func (c *Core) leaderKey(key string) {
 		c.inCmd, c.cmd = true, append(c.cmd[:0], []rune("symbols ")...)
 	case "?", "/":
 		c.openQuickHelp()
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		if n, ok := tileSlotDigit(key); ok {
+			c.toggleTileSlot(n)
+		}
 	default:
 		c.fail("unknown leader key " + key)
 	}

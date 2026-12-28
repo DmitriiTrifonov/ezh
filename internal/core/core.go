@@ -358,6 +358,21 @@ func (c *Core) Key(k string) {
 		return
 	}
 	if c.terminal.id != "" && c.terminal.kind != panelTerminal {
+		// The Space 1..9 tool window shortcuts also work from a focused
+		// component tile: Space arms the leader in tiles that do not use it
+		// for their own input, the digit toggles the mapped tile.
+		if c.leader {
+			c.leader = false
+			if n, ok := tileSlotDigit(k); ok {
+				c.toggleTileSlot(n)
+				return
+			}
+			// Any other key falls through to the component.
+		} else if (k == " " || k == "<Space>") && !c.componentUsesSpace() {
+			c.leader = true
+			c.info(tileLeaderHint)
+			return
+		}
 		c.componentKey(k)
 		return
 	}
@@ -477,7 +492,7 @@ func (c *Core) Key(k string) {
 	}
 	if (k == " " || k == "<Space>") && c.km.Mode() == vim.Normal && !c.km.Pending() {
 		c.leader = true
-		c.info("leader: Space search · a actions · e project · i agents · d definition · h hover · p problems · o outline · s symbols")
+		c.info("leader: Space search · a actions · e project · i agents · d definition · h hover · p problems · o outline · s symbols · 1..9 tool windows")
 		return
 	}
 	if k == "<C-Space>" || k == "<C-@>" || k == "<C-x>" {

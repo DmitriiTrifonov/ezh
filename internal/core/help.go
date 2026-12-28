@@ -30,6 +30,7 @@ var quickHelp = []paletteItem{
 	{label: "Ctrl-w h l / c", detail: "switch / close vertical split"},
 	{label: "gt gT / :tabnew :tabclose", detail: "next / previous, open / close tab"},
 	{label: "Space e", detail: "project tree"},
+	{label: "Space 1..9", detail: "toggle/focus/hide tool windows"},
 	{label: "Space Space / Space a", detail: "Search Everywhere / Find Action"},
 	{label: "Ctrl-Space / Tab", detail: "complete / accept"},
 	{label: "K / Space d / Space r", detail: "hover / definition / references"},
@@ -137,6 +138,8 @@ func helpSection(topic string) string {
 		return "Editing"
 	case "project", "tabs", "split", "splits", "files":
 		return "Project and tabs"
+	case "tool", "tiles", "tile", "windows", "toolwindow":
+		return "Tool windows"
 	case "mouse":
 		return "Mouse"
 	case "git", "diff", "commit", "blame", "log":
@@ -225,6 +228,21 @@ to restart and reconnect attached clients. Save unsaved files before restarting.
   Space a            Find Action
 
 Tabs, the project tree, palettes and split borders work with the mouse too.
+
+## Tool windows
+---------------
+Space 1..9 toggles the docked tool windows in the spirit of IDEA: a hidden
+window opens and focuses, a visible one focuses, the focused one hides. The
+digits also work from a focused tile that does not use Space for input.
+
+  Space 1   Project tree        Space 6   Debug panel
+  Space 3   Problems            Space 7   Tests panel
+  Space 4   Git log             Space 8   Database
+  Space 5   Commit              Space 9   Agent chat / terminal
+
+Slot 2 is reserved for the Structure tile (not implemented yet). The windows
+keep their older shortcuts too: Space e, Space p, Space g l, Space g c,
+Space b, :tile test and :db.
 
 ## Markdown
 ---------

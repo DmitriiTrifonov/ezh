@@ -9,7 +9,7 @@ Master index for planned post-M12 features and improvements. Each task has its o
 ## Summary
 
 - **Total tasks:** 19
-- **Done:** 0 / 19
+- **Done:** 1 / 19
 - **In progress:** 0
 - **High priority:** 4 (`01`, `02`, `03`, `09`)
 - **Medium priority:** 8 (`04`, `05`, `06`, `07`, `11`, `12`, `16`, `19`)
@@ -56,7 +56,7 @@ Master index for planned post-M12 features and improvements. Each task has its o
 
 | Done | ID | Task | Priority | Area | Status | Depends / Related |
 | :---: | :---: | :--- | :---: | :--- | :---: | :--- |
-| [ ] | 15 | [Tool Window Quick Shortcuts (`Space 1..9`)](15-tile-shortcuts.md) | low | UX / Layout | `todo` | — |
+| [x] | 15 | [Tool Window Quick Shortcuts (`Space 1..9`)](15-tile-shortcuts.md) | low | UX / Layout | `done` | — |
 | [ ] | 16 | [General Diff View (Files & Branches)](16-general-diff-view.md) | medium | UX / Git / Editor | `todo` | related `11` |
 | [ ] | 17 | [Settings UI & Config Quick Toggles](17-settings-ui.md) | low | UX / Config | `todo` | related `02`, `08` |
 | [ ] | 18 | [Crash Recovery UI](18-crash-recovery.md) | low | UX / Server / Buffer | `todo` | related `05`, `16` |
