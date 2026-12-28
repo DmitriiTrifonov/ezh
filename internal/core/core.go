@@ -358,6 +358,16 @@ func (c *Core) Key(k string) {
 		return
 	}
 	if c.terminal.id != "" && c.terminal.kind != panelTerminal {
+		if c.leader {
+			c.leader = false
+			if c.componentLeaderKey(k) {
+				return
+			}
+		} else if (k == " " || k == "<Space>") && componentTileLeader(c) {
+			c.leader = true
+			c.info("leader: 1-9 tool windows")
+			return
+		}
 		c.componentKey(k)
 		return
 	}
@@ -477,7 +487,7 @@ func (c *Core) Key(k string) {
 	}
 	if (k == " " || k == "<Space>") && c.km.Mode() == vim.Normal && !c.km.Pending() {
 		c.leader = true
-		c.info("leader: Space search · a actions · e project · i agents · d definition · h hover · p problems · o outline · s symbols")
+		c.info("leader: Space search · a actions · e project · i agents · d definition · h hover · p problems · o outline · s symbols · 1-9 tool windows")
 		return
 	}
 	if k == "<C-Space>" || k == "<C-@>" || k == "<C-x>" {

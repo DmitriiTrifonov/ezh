@@ -30,6 +30,7 @@ var quickHelp = []paletteItem{
 	{label: "Ctrl-w h l / c", detail: "switch / close vertical split"},
 	{label: "gt gT / :tabnew :tabclose", detail: "next / previous, open / close tab"},
 	{label: "Space e", detail: "project tree"},
+	{label: "Space 1..9", detail: "toggle tool windows: 1 project · 3 problems · 4 git · 5 commit · 6 debug · 7 tests · 8 db · 9 chat"},
 	{label: "Space Space / Space a", detail: "Search Everywhere / Find Action"},
 	{label: "Ctrl-Space / Tab", detail: "complete / accept"},
 	{label: "K / Space d / Space r", detail: "hover / definition / references"},
@@ -173,6 +174,7 @@ reference; :shortcuts does the same.
   :help                 this manual
   :help lsp|agents|keys jump to a section
   :q                    close this buffer (or quit when it is the only one)
+  Space 1..9            toggle tool windows (see Tool windows below)
 
 ## Editing
 ---------
@@ -225,6 +227,19 @@ to restart and reconnect attached clients. Save unsaved files before restarting.
   Space a            Find Action
 
 Tabs, the project tree, palettes and split borders work with the mouse too.
+
+## Tool windows
+--------------
+  Space 1..9          IntelliJ-style tool window slots. A hidden window opens
+                      and takes focus; a visible one takes focus; the focused
+                      one collapses back into the tool strip.
+
+  1 project · 3 problems · 4 git · 5 commit · 6 debug · 7 tests · 8 db · 9 chat
+  (slot 2 is reserved for a structure view)
+
+Inside a focused window Space <digit> works too (except in the chat and
+commit windows, where Space types/checkboxes). q/Esc/×/Ctrl-q a also close
+or hide windows; the left tool strip toggles them with the mouse.
 
 ## Markdown
 ---------

@@ -324,6 +324,134 @@ func (c *Core) FocusTerminal(id string) {
 	}
 }
 
+// toggleComponentTile implements the IDEA-style tool window cycle: a hidden
+// tile opens through open, a visible tile takes focus, and the focused tile
+// collapses back into the bar.
+func (c *Core) toggleComponentTile(id string, open func()) {
+	if c.terminalIndex(id) >= 0 {
+		if c.terminal.id == id {
+			c.collapseTerminal(id)
+		} else {
+			c.FocusTerminal(id)
+		}
+		return
+	}
+	open()
+}
+
+// toggleTileSlot runs the Space 1..9 leader: 1 project, 2 structure (not
+// implemented yet), 3 problems, 4 git, 5 commit, 6 debug, 7 tests, 8 database
+// and 9 the chat/agent terminal tile.
+func (c *Core) toggleTileSlot(digit int) {
+	switch digit {
+	case 1:
+		c.toggleProject()
+	case 2:
+		// The structure view is not a tile yet; skip the slot gracefully.
+		c.info("Space 2: no structure view yet")
+	case 3:
+		c.toggleComponentTile(problemsPanelID, c.openProblems)
+	case 4:
+		c.toggleComponentTile(gitPanelID, func() { c.openGitLog("") })
+	case 5:
+		c.toggleComponentTile(commitPanelID, func() { c.openCommit("") })
+	case 6:
+		c.toggleDebugPanel()
+	case 7:
+		c.toggleComponentTile(testPanelID, func() { c.showTestPanel(true) })
+	case 8:
+		c.toggleComponentTile(dbPanelID, c.dbOpenTile)
+	case 9:
+		c.toggleAgentTile()
+	}
+}
+
+// toggleAgentTile focuses, collapses or reopens the chat/agent terminal tile
+// without starting an agent when none exists.
+func (c *Core) toggleAgentTile() {
+	if c.chat.id != "" {
+		if c.terminalIndex(c.chat.id) >= 0 {
+			if c.chatFocused() {
+				c.collapseTerminal(c.chat.id)
+			} else {
+				c.FocusTerminal(c.chat.id)
+			}
+			return
+		}
+		if !c.chat.closed {
+			c.agentReq = &AgentRequest{Action: AgentShow, ID: c.chat.id}
+			return
+		}
+	}
+	for _, p := range c.terminals {
+		if p.kind == panelTerminal {
+			if c.terminal.id == p.id {
+				c.collapseTerminal(p.id)
+			} else {
+				c.FocusTerminal(p.id)
+			}
+			return
+		}
+	}
+	for _, p := range c.collapsed {
+		if !isComponentPanelID(p.id) {
+			c.reopenCollapsed(p.id)
+			return
+		}
+	}
+	c.info("no chat or terminal panel; start an agent with :agent run")
+}
+
+// tileSlotDigit maps a key to its Space leader tool window digit.
+func tileSlotDigit(key string) (int, bool) {
+	switch key {
+	case "1":
+		return 1, true
+	case "2":
+		return 2, true
+	case "3":
+		return 3, true
+	case "4":
+		return 4, true
+	case "5":
+		return 5, true
+	case "6":
+		return 6, true
+	case "7":
+		return 7, true
+	case "8":
+		return 8, true
+	case "9":
+		return 9, true
+	}
+	return 0, false
+}
+
+// componentTileLeader reports whether a focused component tile uses Space as
+// a leader key. Tiles with text input (chat, commit, the db query editor and
+// the git branch form) need the real Space key, so those keep it.
+func componentTileLeader(c *Core) bool {
+	switch c.terminal.kind {
+	case panelChat, panelCommit:
+		return false
+	case panelDB:
+		return !c.db.editing
+	case panelGit:
+		return !c.git.branchForm.active
+	}
+	return true
+}
+
+// componentLeaderKey consumes the digit of a Space leader pressed inside a
+// focused component tile and reports whether the key was handled.
+func (c *Core) componentLeaderKey(key string) bool {
+	if digit, ok := tileSlotDigit(key); ok {
+		c.toggleTileSlot(digit)
+		return true
+	}
+	return false
+}
+
 // FocusNextTerminal cycles through visible panels.
 func (c *Core) FocusNextTerminal() bool {
 	current := c.terminalIndex(c.terminal.id)
