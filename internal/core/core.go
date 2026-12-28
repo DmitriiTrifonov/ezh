@@ -477,7 +477,7 @@ func (c *Core) Key(k string) {
 	}
 	if (k == " " || k == "<Space>") && c.km.Mode() == vim.Normal && !c.km.Pending() {
 		c.leader = true
-		c.info("leader: Space search · a actions · e project · i agents · d definition · h hover · p problems · o outline · s symbols")
+		c.info("leader: Space search · a actions · 1..9 tiles · e project · i agents · d definition · h hover · p problems · o outline · s symbols")
 		return
 	}
 	if k == "<C-Space>" || k == "<C-@>" || k == "<C-x>" {

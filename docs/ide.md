@@ -19,7 +19,7 @@ The command line accepts one initial file; open more inside the session:
 
 `gt` and `gT` switch to the next and previous tab from Normal mode.
 
-`Space e` toggles the project tree, `Space Space` opens Search Everywhere, and `Space a` opens Find Action. `Ctrl-w h/l/w/c` switches or closes editor splits. Tabs, the tree, palettes and split borders also work with the mouse; right-click opens a context menu. `F1` or `Space ?` opens a filterable quick reference, and `:help [topic]` opens the full manual in a scratch tab (`:q` closes it).
+`Space 1..9` toggles/focuses tiles (1 Project · 2 Problems · 3 Git · 4 Commit · 5 Debug · 6 Tests · 7 Database · 8 Chat · 9 Agent), `Space e` toggles the project tree, `Space Space` opens Search Everywhere, and `Space a` opens Find Action. `Ctrl-w h/l/w/c` switches or closes editor splits. Tabs, the tree, palettes and split borders also work with the mouse; right-click opens a context menu. `F1` or `Space ?` opens a filterable quick reference, and `:help [topic]` opens the full manual in a scratch tab (`:q` closes it).
 
 ## Tree-sitter grammars
 

@@ -703,6 +703,10 @@ func (c *Core) projectTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 }
 
 func (c *Core) leaderKey(key string) {
+	if len(key) == 1 && key[0] >= '1' && key[0] <= '9' {
+		c.toggleTileSlot(int(key[0] - '0'))
+		return
+	}
 	switch key {
 	case " ", "<Space>":
 		c.openSearch()

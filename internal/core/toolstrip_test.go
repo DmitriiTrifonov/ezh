@@ -152,8 +152,8 @@ func TestToolStripIconsSingleWidthAndFocusedStyle(t *testing.T) {
 	icon := g.At(toolStripIconX, projY)
 	rightPad := g.At(2, projY)
 	border := g.At(3, projY)
-	if bar.Ch != '▎' || icon.Ch != toolStripItems[0].icon || rightPad.Ch != ' ' || border.Ch != '│' {
-		t.Fatalf("focused tool strip cells = %q %q %q %q, want '▎' %q ' ' '│'", bar.Ch, icon.Ch, rightPad.Ch, border.Ch, toolStripItems[0].icon)
+	if bar.Ch != '▎' || icon.Ch != toolStripItems[0].icon || rightPad.Ch != toolStripItems[0].digit || border.Ch != '│' {
+		t.Fatalf("focused tool strip cells = %q %q %q %q, want '▎' %q %q '│'", bar.Ch, icon.Ch, rightPad.Ch, border.Ch, toolStripItems[0].icon, toolStripItems[0].digit)
 	}
 	if bar.Style.Bg != c.theme.Status.Bg || icon.Style.Bg != c.theme.Status.Bg || rightPad.Style.Bg != c.theme.Status.Bg {
 		t.Fatalf("focused tool strip bg = (%v, %v, %v), want strip bg %v", bar.Style.Bg, icon.Style.Bg, rightPad.Style.Bg, c.theme.Status.Bg)
@@ -168,8 +168,8 @@ func TestToolStripIconsSingleWidthAndFocusedStyle(t *testing.T) {
 	dot := g.At(toolStripIndicatorX, projY)
 	icon = g.At(toolStripIconX, projY)
 	rightPad = g.At(2, projY)
-	if dot.Ch != '·' || icon.Ch != toolStripItems[0].icon || rightPad.Ch != ' ' {
-		t.Fatalf("collapsed tool strip cells = %q %q %q, want '·' %q ' '", dot.Ch, icon.Ch, rightPad.Ch, toolStripItems[0].icon)
+	if dot.Ch != '·' || icon.Ch != toolStripItems[0].icon || rightPad.Ch != toolStripItems[0].digit {
+		t.Fatalf("collapsed tool strip cells = %q %q %q, want '·' %q %q", dot.Ch, icon.Ch, rightPad.Ch, toolStripItems[0].icon, toolStripItems[0].digit)
 	}
 }
 

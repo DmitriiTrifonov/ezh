@@ -10,22 +10,23 @@ const (
 )
 
 type toolStripItem struct {
-	name string
-	icon rune
-	kind panelKind
-	id   string
+	name  string
+	icon  rune
+	kind  panelKind
+	id    string
+	digit rune // Space <digit> shortcut, 0 if none
 }
 
 // toolStripItems uses non-emoji BMP runes. The project sandwich is the sole
 // East Asian Ambiguous exception; ezh measures it as one cell.
 var toolStripItems = [toolStripCount]toolStripItem{
-	{name: "project", icon: '≡', kind: panelProject, id: projectPanelID},
-	{name: "commit", icon: '✔', kind: panelCommit, id: commitPanelID},
-	{name: "git", icon: '⇅', kind: panelGit, id: gitPanelID},
-	{name: "problems", icon: '⊗', kind: panelProblems, id: problemsPanelID},
-	{name: "debug", icon: '►', kind: panelDebug, id: debugPanelID},
-	{name: "agent", icon: '✦', kind: panelChat},
-	{name: "db", icon: '⌸', kind: panelDB, id: dbPanelID},
+	{name: "project", icon: '≡', kind: panelProject, id: projectPanelID, digit: '1'},
+	{name: "commit", icon: '✔', kind: panelCommit, id: commitPanelID, digit: '4'},
+	{name: "git", icon: '⇅', kind: panelGit, id: gitPanelID, digit: '3'},
+	{name: "problems", icon: '⊗', kind: panelProblems, id: problemsPanelID, digit: '2'},
+	{name: "debug", icon: '►', kind: panelDebug, id: debugPanelID, digit: '5'},
+	{name: "agent", icon: '✦', kind: panelChat, digit: '9'},
+	{name: "db", icon: '⌸', kind: panelDB, id: dbPanelID, digit: '7'},
 }
 
 func (c *Core) toolStripWidth() int {
@@ -86,6 +87,9 @@ func (c *Core) renderToolStrip(g *ui.Grid) {
 			g.Set(toolStripIconX, y, item.icon, c.theme.StatusDim)
 		default:
 			g.Set(toolStripIconX, y, item.icon, c.theme.StatusDim)
+		}
+		if item.digit != 0 && w > 3 {
+			g.Set(2, y, item.digit, c.theme.StatusDim)
 		}
 	}
 }

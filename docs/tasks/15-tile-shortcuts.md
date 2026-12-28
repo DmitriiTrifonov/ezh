@@ -1,6 +1,6 @@
 # 15 — Tool Window Quick Shortcuts (`Space 1..9`)
 
-- **Status:** todo
+- **Status:** done
 - **Priority:** low
 - **Area:** UX / Layout
 - **Related:** None
@@ -24,11 +24,11 @@ Add IntelliJ-style `Space 1..9` keybindings to toggle and focus docked tool wind
 
 ## Acceptance Criteria
 
-- [ ] `Space 1..9` toggles/focuses/hides the mapped tool windows reliably.
-- [ ] Works identically in both `vim` and `select` keymaps.
-- [ ] Shortcuts appear in `F1` quick reference and `:help`.
-- [ ] Tests cover hidden → focused → hidden transitions; `make check` and `gofmt -l .` pass.
+- [x] `Space 1..9` toggles/focuses/hides the mapped tool windows reliably.
+- [x] Works identically in both `vim` and `select` keymaps.
+- [x] Shortcuts appear in `F1` quick reference and `:help`.
+- [x] Tests cover hidden → focused → hidden transitions; `make check` and `gofmt -l .` pass.
 
 ## Progress Log
 
-- _Not started._
+- Implemented fixed `Space 1..9` mapping (no Structure tile: 2=Problems) in `internal/core/tile_shortcuts.go`, leader dispatch, tool-strip digits, F1/:help and Find Action entries; tests in `tile_shortcuts_test.go` (vim+select).
