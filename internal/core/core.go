@@ -96,6 +96,7 @@ type Core struct {
 	agentsStatusEnd        int
 	terminalMouseReq       *TerminalMouse
 	leader                 bool
+	tileLeader             bool // Space pressed in a focused non-input tile, waiting for a digit
 	gitPrefix              bool
 	bracketDir             int // ] or [ was pressed, waiting for c
 	git                    gitState
@@ -315,6 +316,7 @@ func (c *Core) Key(k string) {
 		c.gitPrefix = false
 		c.bracketDir = 0
 		c.leader = false
+		c.tileLeader = false
 		c.gPrefix = false
 		c.windowPrefix = false
 		c.detachPrefix = false
@@ -358,6 +360,23 @@ func (c *Core) Key(k string) {
 		return
 	}
 	if c.terminal.id != "" && c.terminal.kind != panelTerminal {
+		if c.tileLeader {
+			c.tileLeader = false
+			if k >= "1" && k <= "9" {
+				c.toggleTileShortcut(k)
+				return
+			}
+		}
+		// In a focused tile with no text input and no digit bindings,
+		// Space starts the same 1..9 shortcut so a focused tile hides.
+		// Git (1/2 switch views), chat, commit and db keep Space for input.
+		switch c.terminal.kind {
+		case panelProject, panelProblems, panelDebug, panelTest:
+			if k == " " || k == "<Space>" {
+				c.tileLeader = true
+				return
+			}
+		}
 		c.componentKey(k)
 		return
 	}
@@ -477,7 +496,7 @@ func (c *Core) Key(k string) {
 	}
 	if (k == " " || k == "<Space>") && c.km.Mode() == vim.Normal && !c.km.Pending() {
 		c.leader = true
-		c.info("leader: Space search · a actions · e project · i agents · d definition · h hover · p problems · o outline · s symbols")
+		c.info("leader: Space search · a actions · e project · i agents · d definition · h hover · p problems · o outline · s symbols · 1..9 tool windows")
 		return
 	}
 	if k == "<C-Space>" || k == "<C-@>" || k == "<C-x>" {

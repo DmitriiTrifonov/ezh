@@ -10,22 +10,23 @@ const (
 )
 
 type toolStripItem struct {
-	name string
-	icon rune
-	kind panelKind
-	id   string
+	name   string
+	icon   rune
+	kind   panelKind
+	id     string
+	hotkey rune // Space digit that toggles this tile, 0 when unmapped
 }
 
 // toolStripItems uses non-emoji BMP runes. The project sandwich is the sole
 // East Asian Ambiguous exception; ezh measures it as one cell.
 var toolStripItems = [toolStripCount]toolStripItem{
-	{name: "project", icon: '≡', kind: panelProject, id: projectPanelID},
-	{name: "commit", icon: '✔', kind: panelCommit, id: commitPanelID},
-	{name: "git", icon: '⇅', kind: panelGit, id: gitPanelID},
-	{name: "problems", icon: '⊗', kind: panelProblems, id: problemsPanelID},
-	{name: "debug", icon: '►', kind: panelDebug, id: debugPanelID},
-	{name: "agent", icon: '✦', kind: panelChat},
-	{name: "db", icon: '⌸', kind: panelDB, id: dbPanelID},
+	{name: "project", icon: '≡', kind: panelProject, id: projectPanelID, hotkey: '1'},
+	{name: "commit", icon: '✔', kind: panelCommit, id: commitPanelID, hotkey: '5'},
+	{name: "git", icon: '⇅', kind: panelGit, id: gitPanelID, hotkey: '4'},
+	{name: "problems", icon: '⊗', kind: panelProblems, id: problemsPanelID, hotkey: '3'},
+	{name: "debug", icon: '►', kind: panelDebug, id: debugPanelID, hotkey: '6'},
+	{name: "agent", icon: '✦', kind: panelChat, hotkey: '9'},
+	{name: "db", icon: '⌸', kind: panelDB, id: dbPanelID, hotkey: '8'},
 }
 
 func (c *Core) toolStripWidth() int {
@@ -86,6 +87,9 @@ func (c *Core) renderToolStrip(g *ui.Grid) {
 			g.Set(toolStripIconX, y, item.icon, c.theme.StatusDim)
 		default:
 			g.Set(toolStripIconX, y, item.icon, c.theme.StatusDim)
+		}
+		if item.hotkey != 0 {
+			g.Set(toolStripIconX+1, y, item.hotkey, c.theme.StatusDim)
 		}
 	}
 }

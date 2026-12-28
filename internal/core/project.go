@@ -704,6 +704,8 @@ func (c *Core) projectTileMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 
 func (c *Core) leaderKey(key string) {
 	switch key {
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		c.toggleTileShortcut(key)
 	case " ", "<Space>":
 		c.openSearch()
 	case "a", "A", "ф", "Ф":
