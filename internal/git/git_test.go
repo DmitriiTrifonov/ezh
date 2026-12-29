@@ -555,3 +555,13 @@ func TestDiffRefs(t *testing.T) {
 		t.Fatalf("worktree diff missing +FOUR:\n%s", out)
 	}
 }
+
+func TestDiffRefsRejectsLeadingDash(t *testing.T) {
+	var r Repo
+	if _, err := r.DiffRefs(context.Background(), "--output=/tmp/pwn", "HEAD", ""); err == nil {
+		t.Fatal("expected error for refA starting with '-'")
+	}
+	if _, err := r.DiffRefs(context.Background(), "HEAD", "-U0", ""); err == nil {
+		t.Fatal("expected error for refB starting with '-'")
+	}
+}

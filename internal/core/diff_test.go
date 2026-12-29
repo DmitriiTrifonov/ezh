@@ -370,3 +370,35 @@ func TestDiffViewKeyboardYieldsNoDecision(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildDiffViewSkipsNoNewlineAndMultiFileMeta(t *testing.T) {
+	var c Core
+	lines := []string{
+		"diff --git a/one.txt b/one.txt",
+		"--- a/one.txt",
+		"+++ b/one.txt",
+		"@@ -1 +1 @@",
+		"-old",
+		`\ No newline at end of file`,
+		"+new",
+		"diff --git a/two.txt b/two.txt",
+		"index 1111111..2222222 100644",
+		"--- a/two.txt",
+		"+++ b/two.txt",
+		"@@ -1 +1 @@",
+		"-a",
+		"+b",
+	}
+	c.buildDiffView(lines)
+	for _, row := range c.review.rows {
+		if row.kind == '+' || row.kind == 'x' {
+			if row.right == "No newline at end of file" ||
+				strings.HasPrefix(row.right, "diff --git") ||
+				strings.HasPrefix(row.right, "index ") ||
+				strings.HasPrefix(row.right, "--- ") ||
+				strings.HasPrefix(row.right, "+++ ") {
+				t.Fatalf("meta/no-newline line misclassified as %q: %+v", row.kind, row)
+			}
+		}
+	}
+}

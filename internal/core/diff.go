@@ -150,6 +150,15 @@ func (c *Core) buildDiffView(lines []string) {
 		i := h.dispStart + 1
 		for i < h.dispEnd {
 			line := lines[i]
+			if strings.HasPrefix(line, `\ `) {
+				i++
+				continue
+			}
+			if isDiffMetaLine(line) {
+				c.review.rows = append(c.review.rows, diffRow{kind: 'f', left: line, right: line})
+				i++
+				continue
+			}
 			if len(line) == 0 || line[0] == ' ' {
 				text := line
 				if len(text) > 0 {
@@ -159,10 +168,15 @@ func (c *Core) buildDiffView(lines []string) {
 				i++
 				continue
 			}
+			if line[0] != '-' && line[0] != '+' {
+				c.review.rows = append(c.review.rows, diffRow{kind: 'f', left: line, right: line})
+				i++
+				continue
+			}
 			// Collect one run of changed lines, then pair the old and new
 			// sides regardless of the order the diff emitted them in.
 			var dels, ins []string
-			for i < h.dispEnd && len(lines[i]) > 0 && lines[i][0] != ' ' {
+			for i < h.dispEnd && len(lines[i]) > 0 && (lines[i][0] == '-' || lines[i][0] == '+') && !isDiffMetaLine(lines[i]) {
 				if lines[i][0] == '-' {
 					dels = append(dels, lines[i][1:])
 				} else {
@@ -406,4 +420,23 @@ func (c *Core) renderDiffRows(g *ui.Grid, y0, rows int) {
 			g.Text(half, yy, 1, "│", sepStyle)
 		}
 	}
+}
+
+func isDiffMetaLine(line string) bool {
+	switch {
+	case strings.HasPrefix(line, "diff --git "),
+		strings.HasPrefix(line, "index "),
+		strings.HasPrefix(line, "--- "),
+		strings.HasPrefix(line, "+++ "),
+		strings.HasPrefix(line, "new file mode "),
+		strings.HasPrefix(line, "deleted file mode "),
+		strings.HasPrefix(line, "old mode "),
+		strings.HasPrefix(line, "new mode "),
+		strings.HasPrefix(line, "similarity index "),
+		strings.HasPrefix(line, "rename from "),
+		strings.HasPrefix(line, "rename to "),
+		strings.HasPrefix(line, "Binary files "):
+		return true
+	}
+	return false
 }

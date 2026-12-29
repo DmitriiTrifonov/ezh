@@ -379,13 +379,11 @@ func (s *Session) Serve(ctx context.Context) (err error) {
 		defer s.extWg.Done()
 		s.serveExternalEdits()
 	}()
-	if s.git != nil {
-		s.gitWg.Add(1)
-		go func() {
-			defer s.gitWg.Done()
-			s.serveGit()
-		}()
-	}
+	s.gitWg.Add(1)
+	go func() {
+		defer s.gitWg.Done()
+		s.serveGit()
+	}()
 	s.dbWg.Add(1)
 	go func() {
 		defer s.dbWg.Done()

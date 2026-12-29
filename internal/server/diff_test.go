@@ -133,3 +133,66 @@ func TestDiffThisEndToEnd(t *testing.T) {
 		t.Fatal(":diffthis saved the buffer to disk")
 	}
 }
+
+func TestDiffFilesOutsideGitRepo(t *testing.T) {
+	opt, sess, _, cleanup := newTestSession(t, "hello\n")
+	defer cleanup()
+	if sess.git != nil {
+		t.Fatal("expected non-git test session (s.git == nil)")
+	}
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+
+	dir := t.TempDir()
+	fileA := filepath.Join(dir, "a.txt")
+	fileB := filepath.Join(dir, "b.txt")
+	if err := os.WriteFile(fileA, []byte("alpha\nold\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileB, []byte("alpha\nnew\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sess.run(func(c *core.Core) { feedCommand(c, "diff "+fileA+" "+fileB) })
+
+	deadline := time.Now().Add(5 * time.Second)
+	var snap diffSnapshot
+	for {
+		value, ok := sess.call(func(c *core.Core) any {
+			title, active := c.ActiveReview()
+			return diffSnapshot{title: title, active: active, screen: renderCoreText(c)}
+		})
+		if ok {
+			snap = value.(diffSnapshot)
+			if snap.active && strings.Contains(snap.title, "a.txt → b.txt") && strings.Contains(snap.screen, "new") {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("non-git diff view never loaded (title %q);\n%s", snap.title, snap.screen)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestReadDiffFileRejectsBinaryAndOversize(t *testing.T) {
+	dir := t.TempDir()
+	binPath := filepath.Join(dir, "bin.dat")
+	if err := os.WriteFile(binPath, []byte("abc\x00def"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readDiffFile(binPath); err == nil {
+		t.Fatal("expected error for binary file")
+	}
+	bigPath := filepath.Join(dir, "big.txt")
+	if err := os.WriteFile(bigPath, make([]byte, maxDiffBytes+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readDiffFile(bigPath); err == nil {
+		t.Fatal("expected error for oversized file")
+	}
+	if _, err := readDiffFile(dir); err == nil {
+		t.Fatal("expected error for non-regular file (directory)")
+	}
+}

@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -295,18 +298,49 @@ func (s *Session) handleGit(req core.GitRequest) {
 	}
 }
 
+const maxDiffBytes = 8 << 20 // 8 MiB safety cap for off-core file diffs
+
+func readDiffFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", filepath.Base(path))
+	}
+	if fi.Size() > maxDiffBytes {
+		return nil, fmt.Errorf("%s: file too large for diff (%d bytes > %d)", filepath.Base(path), fi.Size(), maxDiffBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxDiffBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxDiffBytes {
+		return nil, fmt.Errorf("%s: file too large for diff (> %d bytes)", filepath.Base(path), maxDiffBytes)
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return nil, fmt.Errorf("%s: binary file cannot be diffed", filepath.Base(path))
+	}
+	return data, nil
+}
+
 // loadFileDiff compares two files on disk. The read and the diff run here,
 // off the core goroutine; the core only renders the result.
 func (s *Session) loadFileDiff(req core.GitRequest) {
 	if len(req.Paths) != 2 {
 		return
 	}
-	a, err := os.ReadFile(req.Paths[0])
+	a, err := readDiffFile(req.Paths[0])
 	if err != nil {
 		s.gitError("diff", err)
 		return
 	}
-	b, err := os.ReadFile(req.Paths[1])
+	b, err := readDiffFile(req.Paths[1])
 	if err != nil {
 		s.gitError("diff", err)
 		return
@@ -319,9 +353,13 @@ func (s *Session) loadFileDiff(req core.GitRequest) {
 // loadBufferDiff compares a recorded buffer snapshot with the file on disk.
 // Only the disk side is read here; the buffer is never touched.
 func (s *Session) loadBufferDiff(req core.GitRequest) {
-	data, err := os.ReadFile(req.Path)
+	data, err := readDiffFile(req.Path)
 	if err != nil {
 		s.gitError("diff", err)
+		return
+	}
+	if strings.IndexByte(req.OldText, 0) >= 0 {
+		s.gitError("diff", fmt.Errorf("%s: binary buffer cannot be diffed", filepath.Base(req.Path)))
 		return
 	}
 	name := filepath.Base(req.Path)
