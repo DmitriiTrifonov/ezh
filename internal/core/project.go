@@ -340,6 +340,7 @@ const (
 	projectActionDelete
 	projectActionCopyRelPath
 	projectActionConfirmDelete
+	projectActionDiffHead
 )
 
 func (c *Core) cmdPrompt() string {
@@ -405,6 +406,9 @@ func (c *Core) openProjectContext(x, y int) {
 	c.palette = paletteState{kind: paletteProject, title: title, detail: rel, x: x, y: y, width: width}
 	if !entry.dir {
 		c.palette.all = append(c.palette.all, paletteItem{label: "Open", path: entry.path, action: projectActionOpen})
+		if c.git.root != "" {
+			c.palette.all = append(c.palette.all, paletteItem{label: "Diff with HEAD", path: entry.path, action: projectActionDiffHead})
+		}
 	}
 	c.palette.all = append(c.palette.all,
 		paletteItem{label: "New File…", path: entry.path, action: projectActionNewFile},
@@ -438,6 +442,9 @@ func (c *Core) projectContextAction(item paletteItem) {
 			return
 		}
 		c.FocusEditor()
+	case projectActionDiffHead:
+		c.git.req = &GitRequest{Kind: GitDiffRefs, RefA: "HEAD", Path: item.path}
+		c.info("diffing " + c.projectRelPath(item.path) + " against HEAD")
 	case projectActionNewFile, projectActionNewDirectory:
 		c.project.base = item.path
 		c.project.target = ""

@@ -37,6 +37,7 @@ const (
 	reviewNone reviewKind = iota
 	reviewBlocking
 	reviewChangeset
+	reviewDiff
 )
 
 type reviewState struct {
@@ -57,6 +58,11 @@ type reviewState struct {
 	hunks       []changesetHunk
 	selected    int
 	sessionAuto bool // PTY agent supports session-scoped auto-accept from diff
+
+	// General diff view (reviewDiff).
+	rows       []diffRow // side-by-side display rows
+	side       bool      // side-by-side instead of unified
+	hunkPrefix byte      // pending ']' or '[' of a ]h/[h sequence
 }
 
 // ShowReview opens a unified diff without changing the document.
@@ -79,6 +85,9 @@ func (c *Core) ActiveReview() (string, bool) {
 	}
 	if c.review.kind == reviewChangeset {
 		return "changeset:" + c.review.agent, true
+	}
+	if c.review.kind == reviewDiff {
+		return "diff:" + c.review.title, true
 	}
 	return c.review.id, true
 }
@@ -151,6 +160,9 @@ func (c *Core) ReviewKey(key string) ReviewDecision {
 	if c.review.kind == reviewChangeset {
 		return c.changesetKey(key)
 	}
+	if c.review.kind == reviewDiff {
+		return c.diffViewKey(key)
+	}
 	if c.detachPrefix {
 		c.detachPrefix = false
 		if key == "d" || key == "D" || key == "в" || key == "В" {
@@ -194,6 +206,9 @@ func (c *Core) ReviewMouse(m Mouse) ReviewDecision {
 	case Press:
 	default:
 		return ReviewNone
+	}
+	if c.review.kind == reviewDiff {
+		return ReviewNone // the general diff view has no buttons
 	}
 	if m.Y != height-2 {
 		return ReviewNone
@@ -265,7 +280,10 @@ func (c *Core) reviewFooterRows(width, height int) int {
 	if height < c.tabRows()+4 {
 		return 1
 	}
-	btns := layoutReviewButtons(width, c.reviewHasAuto())
+	if c.review.kind == reviewDiff {
+		return 1 // the button-free diff footer never wraps
+	}
+	btnW := layoutReviewButtons(width, c.reviewHasAuto()).width
 	textW := ui.TextWidth(c.review.status)
 	if len(c.review.options) > 0 {
 		if textW > 0 {
@@ -278,7 +296,7 @@ func (c *Core) reviewFooterRows(width, height int) int {
 			textW += ui.TextWidth(opt)
 		}
 	}
-	if textW > 0 && textW+2+btns.width > width {
+	if textW > 0 && textW+2+btnW > width {
 		return 2
 	}
 	return 1
@@ -302,6 +320,13 @@ func (c *Core) renderReview(g *ui.Grid) ui.Cursor {
 	y0 := c.tabRows()
 	footerRows := c.reviewFooterRows(g.W, g.H)
 	rows := max(g.H-1-footerRows-y0, 1)
+	if c.review.kind == reviewDiff && c.review.side {
+		c.renderDiffRows(g, y0, rows)
+		c.renderReviewFooter(g, footerRows)
+		cur := ui.Cursor{Shape: ui.CursorHidden}
+		c.renderMessage(g, &cur)
+		return cur
+	}
 	for y := 0; y < rows && c.review.top+y < len(c.review.lines); y++ {
 		lineNo := c.review.top + y
 		line := c.review.lines[lineNo]
@@ -313,7 +338,7 @@ func (c *Core) renderReview(g *ui.Grid) ui.Cursor {
 		} else if strings.HasPrefix(line, "@@") {
 			st.Fg = ui.Palette(4)
 		}
-		if c.review.kind == reviewChangeset {
+		if c.review.kind == reviewChangeset || c.review.kind == reviewDiff {
 			if h := c.hunkAtLine(lineNo); h != nil {
 				if c.review.selected >= 0 && c.review.selected < len(c.review.hunks) && h == &c.review.hunks[c.review.selected] {
 					st.Bg = ui.Palette(238)
@@ -336,6 +361,22 @@ func (c *Core) renderReviewFooter(g *ui.Grid, footerRows int) {
 	th := &c.theme
 	statusRow := g.H - 2
 	if statusRow < 0 {
+		return
+	}
+	if c.review.kind == reviewDiff {
+		g.Fill(0, statusRow, g.W, 1, ' ', th.Status)
+		x := g.Text(0, statusRow, g.W, c.review.status, th.Status)
+		for i, opt := range c.review.options {
+			sep := " · "
+			if i == 0 && x > 0 {
+				sep = "  "
+			}
+			if x >= g.W {
+				break
+			}
+			x = g.Text(x, statusRow, g.W, sep, th.Status)
+			x = g.Text(x, statusRow, g.W, opt, th.Status)
+		}
 		return
 	}
 	btns := layoutReviewButtons(g.W, c.reviewHasAuto())

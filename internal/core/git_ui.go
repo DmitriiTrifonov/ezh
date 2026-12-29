@@ -534,6 +534,7 @@ const (
 	gitMenuDeleteSafe
 	gitMenuDeleteForce
 	gitMenuShowCommit
+	gitMenuCompare
 )
 
 func (c *Core) openGitBranchContext(b git.Branch, x, y int) {
@@ -561,6 +562,7 @@ func (c *Core) openGitBranchContext(b git.Branch, x, y int) {
 		c.palette.all = append(c.palette.all,
 			paletteItem{label: "Merge into " + cur, action: gitMenuMerge},
 			paletteItem{label: "Rebase " + cur + " onto " + b.Name, action: gitMenuRebase},
+			paletteItem{label: "Compare with " + cur, action: gitMenuCompare},
 		)
 	}
 	if !b.Current && !b.Remote {
@@ -600,6 +602,13 @@ func (c *Core) gitBranchContextAction(item paletteItem) {
 		c.gitMergeBranch(b.Name)
 	case gitMenuRebase:
 		c.gitRebaseBranch(b.Name)
+	case gitMenuCompare:
+		cur := c.git.branch
+		if cur == "" {
+			cur = "HEAD"
+		}
+		c.git.req = &GitRequest{Kind: GitDiffRefs, RefA: cur, RefB: b.Name}
+		c.info("diffing " + cur + " → " + b.Name)
 	case gitMenuDeletePrompt:
 		c.openGitDeleteBranchConfirm(b, c.palette.x, c.palette.y)
 	case gitMenuDeleteSafe:

@@ -39,6 +39,9 @@ const (
 	GitStashPop
 	GitWorktree
 	GitBranches
+	GitDiffFiles  // compare two files on disk (Paths[0], Paths[1]); no repo needed
+	GitDiffRefs   // compare git refs RefA → RefB (empty RefB means the worktree)
+	GitDiffBuffer // compare the recorded buffer text (OldText) with the file on disk
 )
 
 // GitRequest is one git operation for the session's git worker.
@@ -59,6 +62,9 @@ type GitRequest struct {
 	Staged  bool
 	WantLog bool   // also refresh log commits during GitRefresh
 	LogPath string // optional file path filter when refreshing log
+	OldText string // buffer text for GitDiffBuffer
+	RefA    string // first ref for GitDiffRefs
+	RefB    string // second ref for GitDiffRefs (empty means the worktree)
 }
 
 type gitMark uint8

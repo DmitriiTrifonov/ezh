@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -75,6 +76,27 @@ func (r *Repo) DiffText(ctx context.Context, path string, mode DiffMode) (string
 		if r.HasHead(ctx) {
 			args = append(args, "HEAD")
 		}
+	}
+	if path != "" {
+		args = append(args, "--", path)
+	}
+	out, err := r.output(ctx, args...)
+	return string(out), err
+}
+
+// DiffRefs returns the raw unified diff between two git refs. An empty refB
+// compares refA with the worktree; path limits the diff to one repository-
+// relative file. Refs are passed as separate arguments, never through a shell.
+func (r *Repo) DiffRefs(ctx context.Context, refA, refB, path string) (string, error) {
+	if strings.HasPrefix(refA, "-") || strings.HasPrefix(refB, "-") {
+		return "", errors.New("diff ref must not start with '-'")
+	}
+	args := []string{"diff", "--no-color", "--no-ext-diff", "--unified=3"}
+	if refA != "" {
+		args = append(args, refA)
+	}
+	if refB != "" {
+		args = append(args, refB)
 	}
 	if path != "" {
 		args = append(args, "--", path)

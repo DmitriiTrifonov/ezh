@@ -39,6 +39,7 @@ var quickHelp = []paletteItem{
 	{label: "Space m / :preview", detail: "toggle Markdown preview"},
 	{label: "Space g t / s / r", detail: "git status / stage hunk / revert hunk"},
 	{label: "]c / [c", detail: "next / previous git hunk"},
+	{label: ":diff a b / :diffthis", detail: "diff two files or refs / buffer vs disk"},
 	{label: "Space g c / l / d", detail: "commit window / log / diff"},
 	{label: "Space g m", detail: "3-way merge of conflict markers"},
 	{label: "F5 / F9 / F10 / F11", detail: "debug / breakpoint / step over / step into"},
@@ -344,6 +345,19 @@ gutter column shows the same +, ~ and - signs against the agent's baseline.
   :git worktree add <path> [branch]
   :git commit [message]
   :git merge         open the 3-way merge view for the active file
+
+The general diff view compares any two files, two git refs or the active
+buffer against the file on disk. It never changes the buffer, so it is safe
+during an external-edit conflict.
+
+  :diff <fileA> <fileB>   compare two files on disk
+  :diff <refA> <refB>     compare two git refs/branches (no args: worktree
+                          vs HEAD; one arg: that ref vs the worktree)
+  :diffthis               compare the active buffer with the file on disk
+  ]h / [h (or ] / [)      next / previous hunk
+  Tab / v                 toggle unified and side-by-side
+  j k / PgUp PgDn         scroll
+  q / Esc                 close the diff view
 
 Git commands run in the session, never on the core goroutine. The same
 status, diff, stage and commit operations are available to agents through

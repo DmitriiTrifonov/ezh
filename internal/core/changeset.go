@@ -707,12 +707,14 @@ func lineDiff(oldText, newText string) []diffOp {
 
 // changesetHunk groups adjacent changed lines. oldStart/oldEnd index the
 // baseline lines; newStart/newEnd index the current lines; dispStart/dispEnd
-// index the review display.
+// index the review display; sideStart/sideEnd index the side-by-side display
+// rows (only set by the general diff view).
 type changesetHunk struct {
 	opStart            int
 	oldStart, oldEnd   int
 	newStart, newEnd   int
 	dispStart, dispEnd int
+	sideStart, sideEnd int
 }
 
 // hunkRanges groups adjacent changed lines.
