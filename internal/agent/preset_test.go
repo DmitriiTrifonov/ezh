@@ -115,6 +115,20 @@ func TestRegisterResolvesAndUnregisters(t *testing.T) {
 	}
 }
 
+func TestDisplayCommandUsesExecutableBaseName(t *testing.T) {
+	command := []string{"/opt/tools/demo/bin/myagent", "acp", "--sandbox"}
+	got := DisplayCommand(command)
+	if strings.Join(got, " ") != "myagent acp --sandbox" {
+		t.Fatalf("DisplayCommand = %q, want %q", got, "myagent acp --sandbox")
+	}
+	if command[0] != "/opt/tools/demo/bin/myagent" {
+		t.Fatalf("DisplayCommand mutated input: %q", command)
+	}
+	if got := DisplayCommand(nil); len(got) != 0 {
+		t.Fatalf("DisplayCommand(nil) = %q", got)
+	}
+}
+
 func TestRegisterRejectsDuplicates(t *testing.T) {
 	if err := Register("demo", "myagent", []string{"myagent"}, nil); err != nil {
 		t.Fatalf("first Register: %v", err)

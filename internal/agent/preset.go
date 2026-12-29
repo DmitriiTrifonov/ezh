@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -195,6 +196,19 @@ func OptionsFor(command []string) PresetOptions {
 		return PresetOptions{}
 	}
 	return p.Options
+}
+
+// DisplayCommand returns a copy of command with the executable reduced to its
+// base name. Titles, chat headers and the action journal use it so a command
+// launched through an absolute path still reads like the plain command.
+func DisplayCommand(command []string) []string {
+	if len(command) == 0 {
+		return nil
+	}
+	out := make([]string, len(command))
+	copy(out, command)
+	out[0] = filepath.Base(out[0])
+	return out
 }
 
 // IsPreset reports whether name is a known agent preset.

@@ -82,6 +82,7 @@ func (s *Session) startRPCAgent(command []string, worktree, permissions string) 
 	if len(command) == 0 {
 		return agent.Info{}, errors.New("empty RPC agent command")
 	}
+	display := agent.DisplayCommand(command)
 	if permissions == "" {
 		permissions = s.opts.Agents.RPC.Permissions
 	}
@@ -112,7 +113,7 @@ func (s *Session) startRPCAgent(command []string, worktree, permissions string) 
 		blockStreamed: make(map[string]bool),
 		usage:         acpUsage{sessionStartedAt: time.Now()},
 	}
-	title := strings.Join(command, " ") + " [" + id + "]"
+	title := strings.Join(display, " ") + " [" + id + "]"
 	if worktree != "" {
 		title += " @" + worktree
 	}
@@ -137,7 +138,7 @@ func (s *Session) startRPCAgent(command []string, worktree, permissions string) 
 	dead := r.closed
 	r.mu.Unlock()
 	if dead {
-		return agent.Info{}, fmt.Errorf("RPC agent %s exited during startup", command[0])
+		return agent.Info{}, fmt.Errorf("RPC agent %s exited during startup", display[0])
 	}
 	s.acpMu.Lock()
 	s.rpcSet[id] = r
@@ -149,7 +150,7 @@ func (s *Session) startRPCAgent(command []string, worktree, permissions string) 
 	if err != nil {
 		s.removeRPC(id)
 		_ = cli.Close()
-		return agent.Info{}, fmt.Errorf("RPC agent %s: %w", command[0], err)
+		return agent.Info{}, fmt.Errorf("RPC agent %s: %w", display[0], err)
 	}
 	models, _ := cli.GetAvailableModels(ctx)
 	levels, _ := cli.GetAvailableThinkingLevels(ctx)
@@ -160,7 +161,7 @@ func (s *Session) startRPCAgent(command []string, worktree, permissions string) 
 	r.availableModels = models
 	r.thinkingLevels = levels
 	r.commands = cmds
-	r.lines = append(r.lines, "connected to "+strings.Join(command, " "))
+	r.lines = append(r.lines, "connected to "+strings.Join(display, " "))
 	if banner := formatModelEffortBanner(r.currentModelEffortLocked()); banner != "" {
 		r.lines = append(r.lines, banner)
 	}
@@ -174,7 +175,7 @@ func (s *Session) startRPCAgent(command []string, worktree, permissions string) 
 		r.lines = append(r.lines, "debug log: "+logPath)
 	}
 	r.mu.Unlock()
-	s.journal.Append(agent.Entry{Agent: id, Method: "rpc.session", Detail: strings.Join(command, " "), Result: "ok"})
+	s.journal.Append(agent.Entry{Agent: id, Method: "rpc.session", Detail: strings.Join(display, " "), Result: "ok"})
 	s.showRPCChat(r)
 	s.syncAgentStatus()
 	return r.info(), nil

@@ -172,6 +172,7 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 	if len(command) == 0 {
 		return agent.Info{}, errors.New("empty ACP agent command")
 	}
+	display := agent.DisplayCommand(command)
 	if permissions == "" {
 		permissions = s.opts.Agents.ACP.Permissions
 	}
@@ -201,7 +202,7 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 		permissions: permissions, replyNewline: presetOpts.ReplyNewline, log: logFile,
 		usage: acpUsage{sessionStartedAt: time.Now()},
 	}
-	title := strings.Join(command, " ") + " [" + id + "]"
+	title := strings.Join(display, " ") + " [" + id + "]"
 	if worktree != "" {
 		title += " @" + worktree
 	}
@@ -227,7 +228,7 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 	dead := a.closed
 	a.mu.Unlock()
 	if dead {
-		return agent.Info{}, fmt.Errorf("ACP agent %s exited during startup", command[0])
+		return agent.Info{}, fmt.Errorf("ACP agent %s exited during startup", display[0])
 	}
 	s.acpMu.Lock()
 	s.acpSet[id] = a
@@ -247,12 +248,12 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 		if acp.IsAuthRequired(err) {
 			hint = acpAuthHint(command)
 		}
-		return agent.Info{}, fmt.Errorf("ACP agent %s: %w%s", command[0], err, hint)
+		return agent.Info{}, fmt.Errorf("ACP agent %s: %w%s", display[0], err, hint)
 	}
 
 	a.mu.Lock()
 	a.setSessionMetaLocked(sess)
-	a.lines = append(a.lines, "connected to "+strings.Join(command, " "))
+	a.lines = append(a.lines, "connected to "+strings.Join(display, " "))
 	if hello.AgentInfo.Name != "" {
 		a.lines = append(a.lines, "agent: "+strings.TrimSpace(hello.AgentInfo.Name+" "+hello.AgentInfo.Version))
 	}
@@ -269,7 +270,7 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 		a.lines = append(a.lines, "debug log: "+logPath)
 	}
 	a.mu.Unlock()
-	s.journal.Append(agent.Entry{Agent: id, Method: "acp.session", Detail: strings.Join(command, " "), Result: "ok"})
+	s.journal.Append(agent.Entry{Agent: id, Method: "acp.session", Detail: strings.Join(display, " "), Result: "ok"})
 	s.showChat(a)
 	s.syncAgentStatus()
 	return a.info(), nil

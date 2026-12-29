@@ -165,7 +165,7 @@ func TestAgentCommandFromEditor(t *testing.T) {
 	frames := attachTUI(t, cli, 100, 20, "")
 
 	typeCommand(t, cli, ":agent run -- /bin/sh")
-	waitForFrame(t, frames, "AGENT /bin/sh")
+	waitForFrame(t, frames, "AGENT sh")
 	list := callT[proto.AgentListResult](t, cli, proto.MethodAgentList, struct{}{})
 	if len(list.Agents) != 1 || !list.Agents[0].Running {
 		t.Fatalf("agents after :agent run: %+v", list.Agents)
@@ -186,7 +186,7 @@ func TestAgentCommandFromEditor(t *testing.T) {
 	waitForFrame(t, frames, "agents: "+id+" running")
 
 	typeCommand(t, cli, ":agent show "+id)
-	waitForFrame(t, frames, "AGENT /bin/sh")
+	waitForFrame(t, frames, "AGENT sh")
 	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<F10>"})
 	waitForFrame(t, frames, "NORMAL")
 
@@ -273,7 +273,7 @@ func TestAgentCommandUsesDefault(t *testing.T) {
 	frames := attachTUI(t, cli, 80, 12, "")
 
 	typeCommand(t, cli, ":agent")
-	waitForFrame(t, frames, "AGENT /bin/sh")
+	waitForFrame(t, frames, "AGENT sh")
 	list := callT[proto.AgentListResult](t, cli, proto.MethodAgentList, struct{}{})
 	if len(list.Agents) != 1 || !list.Agents[0].Running {
 		t.Fatalf("agents after :agent run: %+v", list.Agents)

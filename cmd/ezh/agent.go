@@ -283,7 +283,7 @@ func agentListCmd(args []string, stdout, stderr io.Writer) int {
 		if kind == "" {
 			kind = "pty"
 		}
-		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\n", a.ID, a.PID, status, kind, worktree, strings.Join(a.Command, " "))
+		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%s\t%s\n", a.ID, a.PID, status, kind, worktree, strings.Join(agent.DisplayCommand(a.Command), " "))
 	}
 	if err := tw.Flush(); err != nil {
 		fmt.Fprintln(stderr, "ezh agent list:", err)
@@ -542,9 +542,23 @@ func connectAgent(nameFlag string) (string, *rpc.Client, error) {
 }
 
 func agentCall(cli *rpc.Client, method string, params, result any) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	timeout := agentCallTimeout(method)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	return cli.Call(ctx, method, params, result)
+}
+
+// agentCallTimeout gives start calls more time than quick control calls: the
+// server waits for a new agent's ACP/RPC handshake (or a worktree checkout),
+// and a launcher may spend several seconds on its own startup checks before it
+// execs the agent.
+func agentCallTimeout(method string) time.Duration {
+	switch method {
+	case proto.MethodAgentRun, proto.MethodAgentACP, proto.MethodAgentRPC:
+		return 60 * time.Second
+	default:
+		return 5 * time.Second
+	}
 }
 
 func attachAgent(name, agentID string, stderr io.Writer) int {

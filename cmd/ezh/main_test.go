@@ -7,9 +7,22 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/DmitriiTrifonov/ezh/internal/proto"
 	"github.com/DmitriiTrifonov/ezh/internal/syntax"
 )
+
+func TestAgentCallTimeoutAllowsSlowStarts(t *testing.T) {
+	for _, method := range []string{proto.MethodAgentRun, proto.MethodAgentACP, proto.MethodAgentRPC} {
+		if got := agentCallTimeout(method); got != 60*time.Second {
+			t.Fatalf("agentCallTimeout(%s) = %v, want 60s", method, got)
+		}
+	}
+	if got := agentCallTimeout(proto.MethodAgentList); got != 5*time.Second {
+		t.Fatalf("agentCallTimeout(agent.list) = %v, want 5s", got)
+	}
+}
 
 func TestMCPConfig(t *testing.T) {
 	var stdout, stderr bytes.Buffer

@@ -451,6 +451,52 @@ func TestACPPresetAntigravity(t *testing.T) {
 	}
 }
 
+func TestACPAbsoluteCommandUsesBaseNameInTitle(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	t.Setenv("EZH_TEST_BINARY", os.Args[0])
+	dir := t.TempDir()
+	script := filepath.Join(dir, "demo")
+	body := "#!/bin/sh\nexec \"$EZH_TEST_BINARY\" -test.run=TestACPServerHelperProcess\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	_, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+
+	info, err := s.startACPAgent([]string{script, "acp"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.ID != "demo-acp-1" {
+		t.Fatalf("agent ID = %q, want demo-acp-1", info.ID)
+	}
+	a := s.acpAgent(info.ID)
+	if a == nil {
+		t.Fatalf("agent %s not registered", info.ID)
+	}
+	a.mu.Lock()
+	title := a.title
+	lines := append([]string(nil), a.lines...)
+	a.mu.Unlock()
+	if title != "demo acp [demo-acp-1]" {
+		t.Fatalf("chat title = %q, want %q", title, "demo acp [demo-acp-1]")
+	}
+	connected := false
+	for _, line := range lines {
+		if line == "connected to demo acp" {
+			connected = true
+			break
+		}
+	}
+	if !connected {
+		t.Fatalf("transcript has no base-name connected line: %q", lines)
+	}
+	if err := s.closeACPAgent(info.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestACPClientVersion(t *testing.T) {
 	t.Setenv("GO_WANT_SERVER_ACP", "1")
 	t.Setenv("EZH_TEST_ACP_VERSION", "9.9.9")

@@ -312,7 +312,7 @@ func (s *Session) showAgent(id string) *rpc.Error {
 		return rpc.InvalidParams(errors.New("unknown agent " + id))
 	}
 	frame := p.Snapshot()
-	title := strings.Join(info.Command, " ")
+	title := strings.Join(agent.DisplayCommand(info.Command), " ")
 	if info.Worktree != "" {
 		title += " @" + info.Worktree
 	}
