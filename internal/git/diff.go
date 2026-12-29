@@ -83,6 +83,24 @@ func (r *Repo) DiffText(ctx context.Context, path string, mode DiffMode) (string
 	return string(out), err
 }
 
+// DiffRefs returns the raw unified diff between two git refs. An empty refB
+// compares refA with the worktree; path limits the diff to one repository-
+// relative file. Refs are passed as separate arguments, never through a shell.
+func (r *Repo) DiffRefs(ctx context.Context, refA, refB, path string) (string, error) {
+	args := []string{"diff", "--no-color", "--no-ext-diff", "--unified=3"}
+	if refA != "" {
+		args = append(args, refA)
+	}
+	if refB != "" {
+		args = append(args, refB)
+	}
+	if path != "" {
+		args = append(args, "--", path)
+	}
+	out, err := r.output(ctx, args...)
+	return string(out), err
+}
+
 // ParseDiff parses a unified diff produced by git diff.
 func ParseDiff(out []byte) []FileDiff {
 	var files []FileDiff

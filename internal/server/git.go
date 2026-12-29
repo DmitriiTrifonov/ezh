@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -17,11 +18,12 @@ import (
 // collectGit hands the core's pending git request to the worker. It runs on
 // the core goroutine and never executes git itself.
 func (s *Session) collectGit(c *core.Core) {
-	if s.git == nil {
-		return
-	}
 	req, ok := c.TakeGitRequest()
 	if !ok {
+		return
+	}
+	// File and buffer diffs compare plain files and never need a repository.
+	if s.git == nil && req.Kind != core.GitDiffFiles && req.Kind != core.GitDiffBuffer {
 		return
 	}
 	select {
@@ -57,7 +59,8 @@ func (s *Session) gitTimeout(d time.Duration) (context.Context, context.CancelFu
 }
 
 func (s *Session) handleGit(req core.GitRequest) {
-	if s.git == nil {
+	// File and buffer diffs work without a git repository.
+	if s.git == nil && req.Kind != core.GitDiffFiles && req.Kind != core.GitDiffBuffer {
 		return
 	}
 	ctx, cancel := s.gitContext()
@@ -283,7 +286,80 @@ func (s *Session) handleGit(req core.GitRequest) {
 			return
 		}
 		s.gitMessage("created worktree " + req.Dir)
+	case core.GitDiffFiles:
+		s.loadFileDiff(req)
+	case core.GitDiffBuffer:
+		s.loadBufferDiff(req)
+	case core.GitDiffRefs:
+		s.loadRefsDiff(ctx, req)
 	}
+}
+
+// loadFileDiff compares two files on disk. The read and the diff run here,
+// off the core goroutine; the core only renders the result.
+func (s *Session) loadFileDiff(req core.GitRequest) {
+	if len(req.Paths) != 2 {
+		return
+	}
+	a, err := os.ReadFile(req.Paths[0])
+	if err != nil {
+		s.gitError("diff", err)
+		return
+	}
+	b, err := os.ReadFile(req.Paths[1])
+	if err != nil {
+		s.gitError("diff", err)
+		return
+	}
+	title := filepath.Base(req.Paths[0]) + " → " + filepath.Base(req.Paths[1])
+	lines := core.UnifiedDiffLines(filepath.Base(req.Paths[0]), filepath.Base(req.Paths[1]), string(a), string(b))
+	s.run(func(c *core.Core) { c.SetDiffView(title, lines) })
+}
+
+// loadBufferDiff compares a recorded buffer snapshot with the file on disk.
+// Only the disk side is read here; the buffer is never touched.
+func (s *Session) loadBufferDiff(req core.GitRequest) {
+	data, err := os.ReadFile(req.Path)
+	if err != nil {
+		s.gitError("diff", err)
+		return
+	}
+	name := filepath.Base(req.Path)
+	title := name + " disk → buffer"
+	lines := core.UnifiedDiffLines(name, "buffer", string(data), req.OldText)
+	s.run(func(c *core.Core) { c.SetDiffView(title, lines) })
+}
+
+// loadRefsDiff compares two git refs (or one ref against the worktree).
+func (s *Session) loadRefsDiff(ctx context.Context, req core.GitRequest) {
+	if s.git == nil {
+		return
+	}
+	rel := ""
+	if req.Path != "" {
+		var ok bool
+		rel, ok = s.git.Relative(req.Path)
+		if !ok {
+			s.gitError("diff", errors.New("file is outside the repository"))
+			return
+		}
+	}
+	text, err := s.git.DiffRefs(ctx, req.RefA, req.RefB, rel)
+	if err != nil {
+		s.gitError("diff", err)
+		return
+	}
+	title := req.RefA
+	if req.RefB != "" {
+		title += " → " + req.RefB
+	} else {
+		title += " → worktree"
+	}
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) == 1 && lines[0] == "" {
+		lines = nil
+	}
+	s.run(func(c *core.Core) { c.SetDiffView(title, lines) })
 }
 
 func (s *Session) clearGitBusy() {

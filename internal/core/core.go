@@ -248,6 +248,9 @@ func (c *Core) Title() string {
 		return prefix + " — chat: " + c.chat.title
 	}
 	if c.review.kind != reviewNone {
+		if c.review.kind == reviewDiff {
+			return prefix + " — diff: " + c.review.title
+		}
 		return prefix + " — review: " + c.review.title
 	}
 	if c.terminal.id != "" {
@@ -1150,6 +1153,10 @@ func (c *Core) exec(line string) {
 		}
 	case "git":
 		c.gitCommand(arg)
+	case "diff":
+		c.diffCommand(arg)
+	case "diffthis":
+		c.diffThisCommand()
 	case "db", "database":
 		c.dbCommand(arg)
 	case "debug":

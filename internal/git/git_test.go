@@ -508,3 +508,50 @@ func TestFetchPullPushAndBranchOps(t *testing.T) {
 		t.Fatalf("feat.txt missing after RebaseBranch: %v", err)
 	}
 }
+
+func TestDiffRefs(t *testing.T) {
+	repo := testRepo(t)
+	ctx := context.Background()
+	writeFile(t, repo.Root, "a.txt", "one\ntwo\nthree\n")
+	gitCmd(t, repo.Root, "add", "a.txt")
+	gitCmd(t, repo.Root, "commit", "-q", "-m", "initial")
+
+	// Branch off and change a.txt so main and feature differ by one line.
+	gitCmd(t, repo.Root, "checkout", "-q", "-b", "feature")
+	writeFile(t, repo.Root, "a.txt", "one\nTWO\nthree\n")
+	gitCmd(t, repo.Root, "commit", "-q", "-am", "change")
+	gitCmd(t, repo.Root, "checkout", "-q", "main")
+
+	out, err := repo.DiffRefs(ctx, "main", "feature", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "-two") || !strings.Contains(out, "+TWO") {
+		t.Fatalf("DiffRefs main feature =\n%s", out)
+	}
+	if !strings.Contains(out, "@@") {
+		t.Fatalf("DiffRefs missing hunk header:\n%s", out)
+	}
+
+	// A path filter limits the diff to that file.
+	writeFile(t, repo.Root, "b.txt", "other\n")
+	gitCmd(t, repo.Root, "add", "b.txt")
+	gitCmd(t, repo.Root, "commit", "-q", "-m", "add b")
+	out, err = repo.DiffRefs(ctx, "main", "feature", "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "b.txt") {
+		t.Fatalf("path filter leaked other files:\n%s", out)
+	}
+
+	// With an empty refB the diff is against the worktree.
+	writeFile(t, repo.Root, "a.txt", "one\nTWO\nthree\nFOUR\n")
+	out, err = repo.DiffRefs(ctx, "HEAD", "", "a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "+FOUR") {
+		t.Fatalf("worktree diff missing +FOUR:\n%s", out)
+	}
+}
