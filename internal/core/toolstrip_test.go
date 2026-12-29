@@ -9,6 +9,16 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
 )
 
+// toolStripRowOf returns the tool strip index of the item with the name.
+func toolStripRowOf(name string) int {
+	for i, item := range toolStripItems {
+		if item.name == name {
+			return i
+		}
+	}
+	return -1
+}
+
 func TestMultiSideIDEADefaults(t *testing.T) {
 	c, _ := newCore(t, "package main\n\nfunc main() {}\n")
 	c.Resize(100, 30)
@@ -87,8 +97,25 @@ func TestToolStripClickTogglesTiles(t *testing.T) {
 		t.Fatal("second click on project icon did not collapse project tile")
 	}
 
+	// Clicking the Structure icon opens the outline tile at the left.
+	structY := c.toolStripY[toolStripRowOf("structure")]
+	if structY < 0 {
+		t.Fatal("structure icon row not rendered")
+	}
+	c.Mouse(Mouse{X: 1, Y: structY, Action: Press})
+	if !c.structureOpen() {
+		t.Fatal("clicking structure icon did not open structure tile")
+	}
+	if side := c.panelSide(c.terminals[c.terminalIndex(structurePanelID)]); side != "left" {
+		t.Fatalf("structure side = %q, want left", side)
+	}
+	c.Mouse(Mouse{X: 1, Y: structY, Action: Press})
+	if c.structureOpen() {
+		t.Fatal("second click on structure icon did not collapse structure tile")
+	}
+
 	// Clicking the Problems icon opens Problems at the bottom.
-	probY := c.toolStripY[3]
+	probY := c.toolStripY[toolStripRowOf("problems")]
 	c.Mouse(Mouse{X: 1, Y: probY, Action: Press})
 	if !c.problemsOpen() {
 		t.Fatal("clicking problems icon did not open problems tile")
@@ -98,7 +125,7 @@ func TestToolStripClickTogglesTiles(t *testing.T) {
 	}
 
 	// Clicking the Agent icon with no running agents queues AgentRun.
-	agentY := c.toolStripY[5]
+	agentY := c.toolStripY[toolStripRowOf("agent")]
 	c.Mouse(Mouse{X: 1, Y: agentY, Action: Press})
 	req, ok := c.TakeAgentRequest()
 	if !ok || req.Action != AgentRun {

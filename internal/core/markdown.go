@@ -201,7 +201,7 @@ func (c *Core) activateFocusedMarkdownLink() {
 }
 
 func (c *Core) markdownPreviewClick(relX, localY int) bool {
-	relY := localY - c.tabRows()
+	relY := localY - c.tabRows() - c.breadcrumbRows()
 	rows := c.textRows()
 	if relX < 0 || relY < 0 || relY >= rows {
 		return false

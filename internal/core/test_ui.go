@@ -221,10 +221,10 @@ func (c *Core) testMark(line int) (rune, ui.Style) {
 // testCaseAt maps an editor-pane cell (x relative to active pane, y relative
 // to editorArea) to the test whose gutter play button was clicked.
 func (c *Core) testCaseAt(x, y int) (task.TestCase, bool) {
-	if x < 0 || y < c.tabRows() {
+	if x < 0 || y < c.tabRows()+c.breadcrumbRows() {
 		return task.TestCase{}, false
 	}
-	row := y - c.tabRows()
+	row := y - c.tabRows() - c.breadcrumbRows()
 	if row >= c.textRows() {
 		return task.TestCase{}, false
 	}

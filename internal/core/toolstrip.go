@@ -6,7 +6,7 @@ const (
 	toolStripWidthCells = 4
 	toolStripIndicatorX = 0
 	toolStripIconX      = 1
-	toolStripCount      = 7
+	toolStripCount      = 8
 )
 
 type toolStripItem struct {
@@ -21,6 +21,7 @@ type toolStripItem struct {
 // East Asian Ambiguous exception; ezh measures it as one cell.
 var toolStripItems = [toolStripCount]toolStripItem{
 	{name: "project", icon: '≡', kind: panelProject, id: projectPanelID, hotkey: '1'},
+	{name: "structure", icon: '≣', kind: panelStructure, id: structurePanelID, hotkey: '2'},
 	{name: "commit", icon: '✔', kind: panelCommit, id: commitPanelID, hotkey: '5'},
 	{name: "git", icon: '⇅', kind: panelGit, id: gitPanelID, hotkey: '4'},
 	{name: "problems", icon: '⊗', kind: panelProblems, id: problemsPanelID, hotkey: '3'},
@@ -40,13 +41,13 @@ func (c *Core) toolStripRows() [toolStripCount]int {
 	var rows [toolStripCount]int
 	switch {
 	case c.h >= 17:
-		rows = [toolStripCount]int{1, 3, 5, 7, 9, 11, 14}
+		rows = [toolStripCount]int{1, 3, 5, 7, 9, 11, 13, 15}
 	case c.h >= 12:
-		rows = [toolStripCount]int{0, 2, 4, 6, 8, 10, 11}
+		rows = [toolStripCount]int{0, 1, 3, 5, 7, 8, 10, 11}
 	case c.h >= 8:
-		rows = [toolStripCount]int{0, 1, 2, 3, 4, 5, 7}
+		rows = [toolStripCount]int{0, 1, 2, 3, 4, 5, 6, 7}
 	default:
-		rows = [toolStripCount]int{0, 1, 2, 3, 4, 5, 6}
+		rows = [toolStripCount]int{0, 1, 2, 3, 4, 5, 6, 7}
 	}
 	for i, y := range rows {
 		if y >= c.h {
@@ -133,7 +134,7 @@ func (c *Core) toolStripItemCollapsed(item toolStripItem) bool {
 
 func isComponentPanelID(id string) bool {
 	switch id {
-	case projectPanelID, debugPanelID, gitPanelID, problemsPanelID, commitPanelID, testPanelID, dbPanelID:
+	case projectPanelID, structurePanelID, debugPanelID, gitPanelID, problemsPanelID, commitPanelID, testPanelID, dbPanelID:
 		return true
 	}
 	return false
@@ -169,6 +170,12 @@ func (c *Core) toggleToolStripItem(item toolStripItem) {
 			c.collapseTerminal(projectPanelID)
 		} else {
 			c.showProjectPanel()
+		}
+	case "structure":
+		if c.structureOpen() {
+			c.collapseTerminal(structurePanelID)
+		} else {
+			c.showStructurePanel()
 		}
 	case "commit":
 		if c.commitOpen() {

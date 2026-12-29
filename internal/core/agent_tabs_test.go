@@ -70,7 +70,7 @@ func TestAgentIconContextMenuSwitchesAndGroups(t *testing.T) {
 	var g ui.Grid
 	c.Render(&g)
 
-	agentY := c.toolStripY[5]
+	agentY := c.toolStripY[toolStripRowOf("agent")]
 	c.Mouse(Mouse{X: toolStripIconX, Y: agentY, Action: Context})
 	if c.palette.kind != paletteAgents {
 		t.Fatalf("agent icon right-click opened palette %v", c.palette.kind)

@@ -42,9 +42,9 @@ func cycleTile(t *testing.T, c *Core, digit, id string, tileLeader bool) {
 	}
 }
 
-func TestTileShortcutsProjectProblemsDebugTest(t *testing.T) {
+func TestTileShortcutsProjectStructureProblemsDebugTest(t *testing.T) {
 	for _, tc := range []struct{ digit, id string }{
-		{"1", projectPanelID}, {"3", problemsPanelID}, {"6", debugPanelID}, {"7", testPanelID},
+		{"1", projectPanelID}, {"2", structurePanelID}, {"3", problemsPanelID}, {"6", debugPanelID}, {"7", testPanelID},
 	} {
 		t.Run(tc.digit, func(t *testing.T) {
 			c, _ := newCore(t, "package main\n")
@@ -64,17 +64,6 @@ func TestTileShortcutsGitCommitDB(t *testing.T) {
 			}
 			cycleTile(t, c, tc.digit, tc.id, false)
 		})
-	}
-}
-
-func TestTileShortcutStructureUnimplemented(t *testing.T) {
-	c, _ := newCore(t, "package main\n")
-	keys(c, " 2")
-	if len(c.terminals) != 0 || c.terminal.id != "" {
-		t.Fatalf("Space 2 opened a tile: terminals=%v focused=%q", c.terminals, c.terminal.id)
-	}
-	if !strings.Contains(c.msg, "structure") {
-		t.Fatalf("Space 2 message = %q, want structure notice", c.msg)
 	}
 }
 

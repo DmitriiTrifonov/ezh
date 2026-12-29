@@ -89,6 +89,7 @@ type Core struct {
 	chat                   chatState
 	chatReq                *ChatRequest
 	problems               problemsState
+	structure              structureState
 	agentsRunning          int
 	agentsWaiting          int
 	agentsText             string
@@ -272,7 +273,7 @@ func (c *Core) info(s string) { c.msg, c.msgErr = s, false }
 func (c *Core) fail(s string) { c.msg, c.msgErr = s, true }
 func (c *Core) textRows() int {
 	_, _, _, height := c.editorArea()
-	return max(height-2-c.tabRows(), 1)
+	return max(height-2-c.tabRows()-c.breadcrumbRows(), 1)
 }
 func (c *Core) text() edit.Text { return c.doc.ed.Text() }
 
@@ -374,7 +375,7 @@ func (c *Core) Key(k string) {
 		// Space starts the same 1..9 shortcut so a focused tile hides.
 		// Git (1/2 switch views), chat, commit and db keep Space for input.
 		switch c.terminal.kind {
-		case panelProject, panelProblems, panelDebug, panelTest:
+		case panelProject, panelStructure, panelProblems, panelDebug, panelTest:
 			if k == " " || k == "<Space>" {
 				c.tileLeader = true
 				return
@@ -729,6 +730,7 @@ func (c *Core) primary() edit.Range {
 // follow scrolls so the primary cursor is visible with scroll_off lines
 // around it.
 func (c *Core) follow() {
+	c.trackStructure()
 	if c.freeScrollActive {
 		return
 	}
@@ -1098,6 +1100,15 @@ func (c *Core) exec(line string) {
 			c.cfg.InlayHints = false
 			c.lsp.hints = c.lsp.hints[:0]
 			c.lsp.hintsPath, c.lsp.hintsVersion = "", 0
+		case "breadcrumbs", "crumbs":
+			c.cfg.Breadcrumbs = true
+			c.requestStructure()
+			c.rebuildCrumbs()
+			c.follow()
+		case "nobreadcrumbs", "nocrumbs":
+			c.cfg.Breadcrumbs = false
+			c.rebuildCrumbs()
+			c.follow()
 		case "toolstrip":
 			c.cfg.ToolStrip = true
 			c.terminalLayoutDirty = true
@@ -1219,6 +1230,7 @@ func (c *Core) write(arg string, bang bool) bool {
 	c.info(fmt.Sprintf("%q %dL, %dB written", d.short(), d.buf.Snapshot().LineCount(), n))
 	c.requestInlayHints()
 	c.requestSemanticTokens()
+	c.requestStructure()
 	return true
 }
 

@@ -398,6 +398,23 @@ func (s *Session) handleLSPRequest(req core.LSPRequest) {
 		}
 		choices := s.symbolChoices(symbols)
 		s.run(func(c *core.Core) { c.ShowSymbols("Symbols", choices) })
+	case core.LSPStructureSymbols:
+		// Optional background refresh: a server without documentSymbol
+		// support stays quiet instead of failing the status line.
+		symbols, err := s.lsp.DocumentSymbols(ctx, req.Path)
+		if err != nil {
+			return
+		}
+		converted := make([]core.OutlineSymbol, 0, len(symbols))
+		for _, sym := range symbols {
+			converted = append(converted, core.OutlineSymbol{
+				Name: sym.Name, Kind: symbolKindName(sym.Kind), Path: sym.Path,
+				Line: sym.Range.Start.Line, Col: sym.Range.Start.Character,
+				EndLine: sym.Range.End.Line, EndCol: sym.Range.End.Character,
+				Container: sym.Container,
+			})
+		}
+		s.run(func(c *core.Core) { c.ShowStructureSymbols(req.Path, req.Version, converted) })
 	case core.LSPWorkspaceSymbols:
 		symbols, err := s.lsp.WorkspaceSymbols(ctx, req.Path, req.Query)
 		if err != nil {
