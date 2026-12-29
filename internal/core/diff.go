@@ -34,40 +34,35 @@ func UnifiedDiffLines(oldLabel, newLabel, oldText, newText string) []string {
 func formatUnified(ops []diffOp, oldLabel, newLabel string) []string {
 	out := make([]string, 0, len(ops)+2*diffContext+16)
 	out = append(out, "--- "+oldLabel, "+++ "+newLabel)
-	oldLine, newLine := 1, 1
+	oldPos, newPos := 1, 1
 	i := 0
 	for i < len(ops) {
 		if ops[i].kind == ' ' {
-			oldLine++
-			newLine++
+			oldPos++
+			newPos++
 			i++
 			continue
 		}
-		// One hunk: up to diffContext lines of context before and after.
+		// One hunk: up to diffContext lines of context before and after,
+		// merging runs separated by at most 2*diffContext unchanged lines.
 		start := max(i-diffContext, 0)
-		oldStart, newStart := 1, 1
-		for k := 0; k < start; k++ {
-			if ops[k].kind != '-' {
-				newStart++
-			}
-			if ops[k].kind != '+' {
-				oldStart++
-			}
-		}
+		oldStart := oldPos - (i - start)
+		newStart := newPos - (i - start)
 		end := i
-		ctxOld, ctxNew := 0, 0
+		ctxRun := 0
 		for end < len(ops) {
 			if ops[end].kind == ' ' {
-				ctxOld++
-				ctxNew++
-				if ctxOld >= diffContext && ctxNew >= diffContext {
-					end++
+				ctxRun++
+				if ctxRun >= 2*diffContext+1 {
 					break
 				}
 			} else {
-				ctxOld, ctxNew = 0, 0
+				ctxRun = 0
 			}
 			end++
+		}
+		if ctxRun > diffContext {
+			end -= ctxRun - diffContext
 		}
 		var oldCount, newCount int
 		for _, op := range ops[start:end] {
@@ -84,10 +79,10 @@ func formatUnified(ops []diffOp, oldLabel, newLabel string) []string {
 		}
 		for k := i; k < end; k++ {
 			if ops[k].kind != '-' {
-				newLine++
+				newPos++
 			}
 			if ops[k].kind != '+' {
-				oldLine++
+				oldPos++
 			}
 		}
 		i = end
@@ -220,9 +215,10 @@ func (c *Core) diffStatus() {
 // changes the document and always returns ReviewNone.
 func (c *Core) diffViewKey(key string) ReviewDecision {
 	if c.review.hunkPrefix != 0 {
-		// "]h"/"[h" already moved on the prefix key; the second key only
-		// clears the prefix.
 		c.review.hunkPrefix = 0
+		if key == "h" || key == "H" || key == "р" || key == "Р" {
+			return ReviewNone
+		}
 	}
 	if c.detachPrefix {
 		c.detachPrefix = false
@@ -297,9 +293,16 @@ func (c *Core) diffHunkAt(idx int) *changesetHunk {
 
 // diffHunkAtRow returns the hunk whose side-by-side range contains row.
 func (c *Core) diffHunkAtRow(row int) *changesetHunk {
-	for i := range c.review.hunks {
-		h := &c.review.hunks[i]
-		if row >= h.sideStart && row < h.sideEnd {
+	hunks := c.review.hunks
+	lo, hi := 0, len(hunks)-1
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		h := &hunks[mid]
+		if row < h.sideStart {
+			hi = mid - 1
+		} else if row >= h.sideEnd {
+			lo = mid + 1
+		} else {
 			return h
 		}
 	}

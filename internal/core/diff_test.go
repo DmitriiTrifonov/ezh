@@ -58,8 +58,8 @@ func TestUnifiedDiffLinesModel(t *testing.T) {
 }
 
 func TestUnifiedDiffLinesMultipleHunks(t *testing.T) {
-	old := "one\ntwo\nthree\nfour\nfive\n"
-	new := "ONE\ntwo\nthree\nfour\nFIVE\n"
+	old := "one\n2\n3\n4\n5\n6\n7\n8\nfive\n"
+	new := "ONE\n2\n3\n4\n5\n6\n7\n8\nFIVE\n"
 	got := UnifiedDiffLines("a", "b", old, new)
 	hunks := 0
 	for _, l := range got {
@@ -400,5 +400,38 @@ func TestBuildDiffViewSkipsNoNewlineAndMultiFileMeta(t *testing.T) {
 				t.Fatalf("meta/no-newline line misclassified as %q: %+v", row.kind, row)
 			}
 		}
+	}
+}
+
+func TestFormatUnifiedMergesCloseHunks(t *testing.T) {
+	a := "1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+	b := "1\nTWO\n3\n4\n5\nSIX\n7\n8\n9\n"
+	lines := UnifiedDiffLines("a.txt", "b.txt", a, b)
+	hunkHeaders := 0
+	for _, ln := range lines {
+		if strings.HasPrefix(ln, "@@") {
+			hunkHeaders++
+		}
+	}
+	if hunkHeaders != 1 {
+		t.Fatalf("expected 1 merged hunk, got %d:\n%s", hunkHeaders, strings.Join(lines, "\n"))
+	}
+}
+
+func TestDiffViewHunkChordConsumesH(t *testing.T) {
+	var c Core
+	a := "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n"
+	b := "ONE\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\nTHIRTEEN\n"
+	c.SetDiffView("a → b", UnifiedDiffLines("a.txt", "b.txt", a, b))
+	if len(c.review.hunks) < 2 {
+		t.Fatalf("expected >= 2 hunks, got %d", len(c.review.hunks))
+	}
+	c.diffViewKey("]")
+	c.diffViewKey("h")
+	if c.review.selected != 1 {
+		t.Fatalf("expected hunk 1 after ]h, got %d", c.review.selected)
+	}
+	if c.review.hunkPrefix != 0 {
+		t.Fatalf("expected hunkPrefix cleared after ]h")
 	}
 }
