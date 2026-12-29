@@ -179,6 +179,13 @@ func TestMergeConflictResolutionStagesFile(t *testing.T) {
 	if out := runGitConflict(t, repo, "merge", "feature"); !strings.Contains(out, "CONFLICT") {
 		t.Fatalf("git merge did not conflict:\n%s", out)
 	}
+	// Reload explicitly so this test checks merge-conflict resolution instead
+	// of racing the background file watcher on unlink/rename under CI load.
+	sess.run(func(c *core.Core) {
+		for _, key := range []string{":", "e", "!", "<CR>"} {
+			c.Key(key)
+		}
+	})
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
