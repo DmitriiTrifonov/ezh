@@ -96,6 +96,7 @@ type Symbol struct {
 	Kind      int    `json:"kind"`
 	Path      string `json:"path"`
 	Range     Range  `json:"range"`
+	FullRange *Range `json:"-"` // enclosing declaration range when distinct from SelectionRange
 	Container string `json:"containerName,omitempty"`
 }
 

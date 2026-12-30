@@ -375,8 +375,13 @@ func (c *Core) Key(k string) {
 		// Space starts the same 1..9 shortcut so a focused tile hides.
 		// Git (1/2 switch views), chat, commit and db keep Space for input.
 		switch c.terminal.kind {
-		case panelProject, panelStructure, panelProblems, panelDebug, panelTest:
+		case panelProject, panelProblems, panelDebug, panelTest:
 			if k == " " || k == "<Space>" {
+				c.tileLeader = true
+				return
+			}
+		case panelStructure:
+			if !c.structure.filtering && (k == " " || k == "<Space>") {
 				c.tileLeader = true
 				return
 			}

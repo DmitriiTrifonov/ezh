@@ -301,6 +301,7 @@ func parseSymbols(raw json.RawMessage, defaultPath string) []Symbol {
 	var walk func(item symbolJSON, container string)
 	walk = func(item symbolJSON, container string) {
 		path := defaultPath
+		full := item.Range
 		r := item.SelectionRange
 		if r == nil {
 			r = item.Range
@@ -308,13 +309,14 @@ func parseSymbols(raw json.RawMessage, defaultPath string) []Symbol {
 		if item.Location != nil {
 			path = URIToPath(item.Location.URI)
 			r = &item.Location.Range
+			full = &item.Location.Range
 		}
 		if path != "" && r != nil {
 			name := item.ContainerName
 			if name == "" {
 				name = container
 			}
-			out = append(out, Symbol{Name: item.Name, Kind: item.Kind, Path: path, Range: *r, Container: name})
+			out = append(out, Symbol{Name: item.Name, Kind: item.Kind, Path: path, Range: *r, FullRange: full, Container: name})
 		}
 		for _, child := range item.Children {
 			walk(child, item.Name)

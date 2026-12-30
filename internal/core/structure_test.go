@@ -356,3 +356,30 @@ func TestStructureTileMouseJumpAndToggle(t *testing.T) {
 		t.Fatal("tile click did not focus the tile")
 	}
 }
+
+func TestStructureFilterSpaceUnicodeAndStatus(t *testing.T) {
+	c, _ := newCore(t, structureSource)
+	openStructureWithSymbols(t, c)
+
+	keys(c, "/a бв")
+	if c.tileLeader {
+		t.Fatal("Space during structure filter triggered tileLeader")
+	}
+	if got := c.structure.filter; got != "a бв" {
+		t.Fatalf("filter = %q, want %q", got, "a бв")
+	}
+	if got := c.structureStatusLine(); got != " FILTER /a бв " {
+		t.Fatalf("status while filtering = %q, want %q", got, " FILTER /a бв ")
+	}
+	keys(c, "<BS><CR>")
+	if got := c.structure.filter; got != "a б" {
+		t.Fatalf("filter after UTF-8 backspace = %q, want %q", got, "a б")
+	}
+	if got := c.structureStatusLine(); got != " STRUCTURE /a б " {
+		t.Fatalf("status after confirm = %q, want %q", got, " STRUCTURE /a б ")
+	}
+	keys(c, "/<Esc>")
+	if got := c.structureStatusLine(); got != " STRUCTURE " {
+		t.Fatalf("status after clear = %q, want %q", got, " STRUCTURE ")
+	}
+}

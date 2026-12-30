@@ -3,6 +3,8 @@ package core
 import (
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/DmitriiTrifonov/ezh/internal/edit"
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
@@ -65,24 +67,25 @@ type crumbHit struct {
 }
 
 type structureState struct {
-	symbols   []OutlineSymbol
-	path      string
-	version   uint64
-	nodes     []structureNode
-	anc       [][]int // ancestor symbol indices per symbol, outermost first
-	rows      []structureRow
-	matched   []bool // filter match flags, reused while filtering
-	collapsed map[string]bool
-	filter    string
-	filtering bool
-	selected  int // selected row index
-	top       int
-	active    int // symbol containing the cursor, -1 when none
-	crumbs    []crumb
-	crumbHits []crumbHit
-	crumbW    int    // editor width the crumbs were last built for
-	crumbPath string // doc path the crumbs were last built for
-	stack     []int
+	symbols    []OutlineSymbol
+	path       string
+	version    uint64
+	nodes      []structureNode
+	anc        [][]int // ancestor symbol indices per symbol, outermost first
+	rows       []structureRow
+	matched    []bool // filter match flags, reused while filtering
+	collapsed  map[string]bool
+	filter     string
+	filtering  bool
+	statusLine string
+	selected   int // selected row index
+	top        int
+	active     int // symbol containing the cursor, -1 when none
+	crumbs     []crumb
+	crumbHits  []crumbHit
+	crumbW     int    // editor width the crumbs were last built for
+	crumbPath  string // doc path the crumbs were last built for
+	stack      []int
 }
 
 // structureOpen reports whether the outline tile is docked.
@@ -105,10 +108,30 @@ func (c *Core) showStructurePanel() {
 	c.showPanel(terminalState{id: structurePanelID, title: "Structure", kind: panelStructure, status: " STRUCTURE "})
 	c.structure.selected = 0
 	c.structure.top = 0
+	c.updateStructureStatus()
 	c.rebuildStructureTree()
 	c.rebuildStructureRows()
 	c.clampStructureSelection()
 	c.requestStructure()
+}
+
+func (c *Core) updateStructureStatus() {
+	st := &c.structure
+	switch {
+	case st.filtering:
+		st.statusLine = " FILTER /" + st.filter + " "
+	case st.filter != "":
+		st.statusLine = " STRUCTURE /" + st.filter + " "
+	default:
+		st.statusLine = " STRUCTURE "
+	}
+}
+
+func (c *Core) structureStatusLine() string {
+	if c.structure.statusLine == "" {
+		return " STRUCTURE "
+	}
+	return c.structure.statusLine
 }
 
 // requestStructure queues an optional documentSymbol refresh. It stays quiet
@@ -292,20 +315,33 @@ func (c *Core) structureKey(key string) {
 		switch {
 		case key == "<Esc>":
 			st.filtering, st.filter = false, ""
+			c.updateStructureStatus()
 			c.rebuildStructureRows()
 			c.clampStructureSelection()
 		case key == "<CR>":
 			st.filtering = false
+			c.updateStructureStatus()
 		case key == "<BS>" || key == "<C-h>":
 			if len(st.filter) > 0 {
-				st.filter = st.filter[:len(st.filter)-1]
+				_, size := utf8.DecodeLastRuneInString(st.filter)
+				st.filter = st.filter[:len(st.filter)-size]
+				c.updateStructureStatus()
 				c.rebuildStructureRows()
 				c.clampStructureSelection()
 			}
-		case len(key) == 1 && key[0] >= 0x20 && key[0] != 0x7f:
-			st.filter += key
+		case key == "<Space>":
+			st.filter += " "
+			c.updateStructureStatus()
 			c.rebuildStructureRows()
 			c.clampStructureSelection()
+		default:
+			r, size := utf8.DecodeRuneInString(key)
+			if size == len(key) && unicode.IsPrint(r) {
+				st.filter += key
+				c.updateStructureStatus()
+				c.rebuildStructureRows()
+				c.clampStructureSelection()
+			}
 		}
 		return
 	}
@@ -328,6 +364,7 @@ func (c *Core) structureKey(key string) {
 		c.structureCollapseOrParent()
 	case "/":
 		st.filtering = true
+		c.updateStructureStatus()
 	case "r":
 		c.requestStructure()
 		c.info("structure: refreshing")
@@ -652,6 +689,9 @@ func (c *Core) renderStructureTile(g *ui.Grid, x, y, w, h int, focused bool) {
 		}
 		cx = g.Text(cx, y+row, x+w, sym.Name, nameStyle)
 		tag := structureKindTag(sym.Kind)
-		g.Text(x+w-1-r.tagW, y+row, x+w, tag, c.theme.StatusDim)
+		tagX := x + w - 1 - r.tagW
+		if tagX > cx {
+			g.Text(tagX, y+row, x+w, tag, c.theme.StatusDim)
+		}
 	}
 }

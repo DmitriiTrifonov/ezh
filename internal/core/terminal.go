@@ -1186,6 +1186,8 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 	g.Fill(x, statusY, w, 1, ' ', statusStyle)
 	var statusEnd int
 	switch panel.kind {
+	case panelStructure:
+		statusEnd = g.Text(x, statusY, x+w, c.structureStatusLine(), statusStyle)
 	case panelDebug:
 		statusEnd = g.Text(x, statusY, x+w, c.debugStatusLine(), statusStyle)
 	case panelGit:

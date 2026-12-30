@@ -405,12 +405,30 @@ func (s *Session) handleLSPRequest(req core.LSPRequest) {
 		if err != nil {
 			return
 		}
+		text := []byte(req.Text)
+		if len(text) == 0 {
+			if data, readErr := os.ReadFile(req.Path); readErr == nil {
+				text = data
+			}
+		}
 		converted := make([]core.OutlineSymbol, 0, len(symbols))
 		for _, sym := range symbols {
+			full := sym.Range
+			if sym.FullRange != nil {
+				full = *sym.FullRange
+			}
+			line, col := sym.Range.Start.Line, sym.Range.Start.Character
+			endLine, endCol := full.End.Line, full.End.Character
+			if len(text) > 0 {
+				l1, c1 := positionLineCol(text, sym.Range.Start)
+				l2, c2 := positionLineCol(text, full.End)
+				line, col = l1-1, c1-1
+				endLine, endCol = l2-1, c2-1
+			}
 			converted = append(converted, core.OutlineSymbol{
 				Name: sym.Name, Kind: symbolKindName(sym.Kind), Path: sym.Path,
-				Line: sym.Range.Start.Line, Col: sym.Range.Start.Character,
-				EndLine: sym.Range.End.Line, EndCol: sym.Range.End.Character,
+				Line: line, Col: col,
+				EndLine: endLine, EndCol: endCol,
 				Container: sym.Container,
 			})
 		}
