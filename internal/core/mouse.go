@@ -183,6 +183,16 @@ func (c *Core) editorMouse(m Mouse) {
 			c.switchTab(index)
 			return
 		}
+		if c.breadcrumbRows() > 0 && m.Y == c.tabRows() {
+			if sym, ok := c.crumbAt(m.X - c.editorX()); ok {
+				if sym >= 0 {
+					c.structureJump(sym)
+				} else {
+					c.documentSymbols()
+				}
+			}
+			return
+		}
 		if c.markdownPreview {
 			c.markdownPreviewClick(m.X-c.editorX(), m.Y)
 			return
@@ -268,7 +278,7 @@ func (c *Core) hit(x, y int) (int, bool) {
 		return 0, false
 	}
 	s := c.text()
-	y -= c.tabRows()
+	y -= c.tabRows() + c.breadcrumbRows()
 	if y < 0 {
 		return 0, false
 	}

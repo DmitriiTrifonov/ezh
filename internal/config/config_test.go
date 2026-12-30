@@ -80,6 +80,46 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestBreadcrumbsAndStructureTile(t *testing.T) {
+	d := Default()
+	if d.Editor.Breadcrumbs {
+		t.Fatal("breadcrumbs must default to off")
+	}
+	if d.Editor.Tiles.Structure != "left" {
+		t.Fatalf("default structure tile side = %q, want left", d.Editor.Tiles.Structure)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("[editor]\nbreadcrumbs = true\n[editor.tiles]\nstructure = \"bottom\"\n")
+	c, err := Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if !c.Editor.Breadcrumbs {
+		t.Fatal("breadcrumbs = true did not parse")
+	}
+	if c.Editor.Tiles.Structure != "bottom" {
+		t.Fatalf("tiles.structure = %q, want bottom", c.Editor.Tiles.Structure)
+	}
+	// Other tile sides keep their defaults when only structure is set.
+	if c.Editor.Tiles.Project != "left" || c.Editor.Tiles.Problems != "bottom" {
+		t.Fatalf("unexpected tile defaults: %+v", c.Editor.Tiles)
+	}
+
+	write("[editor.tiles]\nstructure = \"sideways\"\n")
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "structure") {
+		t.Fatalf("invalid tiles.structure: error %v, want it to mention structure", err)
+	}
+}
+
 func TestLoadDatabases(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")

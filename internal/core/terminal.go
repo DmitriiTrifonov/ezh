@@ -15,6 +15,7 @@ type panelKind uint8
 const (
 	panelTerminal panelKind = iota
 	panelProject
+	panelStructure
 	panelDebug
 	panelGit
 	panelChat
@@ -94,15 +95,16 @@ func defaultTileSides(t config.Tiles) [panelKindCount]string {
 		return fallback
 	}
 	return [panelKindCount]string{
-		panelTerminal: pick(t.Terminal, def.Terminal),
-		panelProject:  pick(t.Project, def.Project),
-		panelDebug:    pick(t.Debug, def.Debug),
-		panelGit:      pick(t.Git, def.Git),
-		panelChat:     pick(t.Chat, def.Chat),
-		panelProblems: pick(t.Problems, def.Problems),
-		panelCommit:   pick(t.Commit, def.Commit),
-		panelTest:     pick(t.Test, def.Test),
-		panelDB:       pick(t.DB, def.DB),
+		panelTerminal:  pick(t.Terminal, def.Terminal),
+		panelProject:   pick(t.Project, def.Project),
+		panelStructure: pick(t.Structure, def.Structure),
+		panelDebug:     pick(t.Debug, def.Debug),
+		panelGit:       pick(t.Git, def.Git),
+		panelChat:      pick(t.Chat, def.Chat),
+		panelProblems:  pick(t.Problems, def.Problems),
+		panelCommit:    pick(t.Commit, def.Commit),
+		panelTest:      pick(t.Test, def.Test),
+		panelDB:        pick(t.DB, def.DB),
 	}
 }
 
@@ -882,6 +884,8 @@ func (c *Core) reopenCollapsed(id string) {
 	switch id {
 	case projectPanelID:
 		c.showProjectPanel()
+	case structurePanelID:
+		c.showStructurePanel()
 	case debugPanelID:
 		c.showDebugPanel(true)
 	case gitPanelID:
@@ -958,6 +962,18 @@ func (c *Core) tileCommand(arg string) {
 			return
 		}
 		c.showProjectPanel()
+	case "structure", "outline":
+		if direction != "" {
+			if err := c.setPanelKindSide(panelStructure, direction); err != nil {
+				c.fail(err.Error())
+				return
+			}
+		}
+		if c.structureOpen() {
+			c.FocusTerminal(structurePanelID)
+			return
+		}
+		c.showStructurePanel()
 	case "debug":
 		if direction != "" {
 			if err := c.setPanelKindSide(panelDebug, direction); err != nil {
@@ -1047,7 +1063,7 @@ func (c *Core) tileCommand(arg string) {
 		}
 		c.dbOpenTile()
 	default:
-		c.fail("unknown tile " + f[0] + ": try project, debug, git, chat, problems, commit, test or db")
+		c.fail("unknown tile " + f[0] + ": try project, structure, debug, git, chat, problems, commit, test or db")
 	}
 }
 
@@ -1071,6 +1087,8 @@ func (c *Core) componentKey(key string) {
 	switch c.terminal.kind {
 	case panelProject:
 		c.projectKey(key)
+	case panelStructure:
+		c.structureKey(key)
 	case panelDebug:
 		c.debugKey(key)
 	case panelGit:
@@ -1093,6 +1111,8 @@ func (c *Core) componentMouse(panel *terminalState, x, y, w, h int, m Mouse) {
 	switch panel.kind {
 	case panelProject:
 		c.projectTileMouse(panel, x, y, w, h, m)
+	case panelStructure:
+		c.structureTileMouse(panel, x, y, w, h, m)
 	case panelDebug:
 		c.debugTileMouse(panel, x, y, w, h, m)
 	case panelGit:
@@ -1129,6 +1149,8 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 	switch panel.kind {
 	case panelProject:
 		c.renderProjectTile(g, x, contentY, w, rows, focused)
+	case panelStructure:
+		c.renderStructureTile(g, x, contentY, w, rows, focused)
 	case panelDebug:
 		c.renderDebugTile(g, x, contentY, w, rows, focused)
 	case panelGit:
@@ -1164,6 +1186,8 @@ func (c *Core) renderTerminalPanel(g *ui.Grid, panel *terminalState, x, y, w, h 
 	g.Fill(x, statusY, w, 1, ' ', statusStyle)
 	var statusEnd int
 	switch panel.kind {
+	case panelStructure:
+		statusEnd = g.Text(x, statusY, x+w, c.structureStatusLine(), statusStyle)
 	case panelDebug:
 		statusEnd = g.Text(x, statusY, x+w, c.debugStatusLine(), statusStyle)
 	case panelGit:

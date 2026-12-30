@@ -104,6 +104,7 @@ const (
 	LSPWorkspaceSymbols
 	LSPCallers
 	LSPDocumentSemantics
+	LSPStructureSymbols
 )
 
 // LSPRequest is one asynchronous language-server operation. The core only
@@ -507,6 +508,7 @@ func (c *Core) documentSwitched() {
 	c.doc.syncSyntax()
 	c.requestInlayHints()
 	c.requestSemanticTokens()
+	c.requestStructure()
 }
 
 // ShowSemanticTokens stores tokens for the active buffer. A response for an
@@ -1035,7 +1037,7 @@ func (c *Core) completionRect() (x, y, width, height int) {
 	sx, sy := c.offsetScreenPos(s, st.offset, c.editorWidth())
 	ox, oy, _, _ := c.editorArea()
 	x = ox + c.editorX() + sx
-	y = oy + c.tabRows() + sy + 1
+	y = oy + c.tabRows() + c.breadcrumbRows() + sy + 1
 	width = 0
 	for i := st.top; i < len(st.items) && i < st.top+10; i++ {
 		label := st.items[i].Label
@@ -1047,7 +1049,7 @@ func (c *Core) completionRect() (x, y, width, height int) {
 	width = min(max(width, 24), max(c.w-4, 24))
 	height = min(len(st.items), 10) + 2
 	if y+height > c.h-2 {
-		y = max(y-height-1, c.tabRows())
+		y = max(y-height-1, c.tabRows()+c.breadcrumbRows())
 	}
 	x = min(max(x, 0), max(c.w-width, 0))
 	return x, y, width, height
@@ -1135,11 +1137,11 @@ func (c *Core) renderSignature(g *ui.Grid) ui.Cursor {
 	sx, sy := c.offsetScreenPos(s, st.offset, c.editorWidth())
 	ox, oy, _, areaHeight := c.editorArea()
 	x := ox + c.editorX() + sx
-	y := oy + c.tabRows() + sy + 1
+	y := oy + c.tabRows() + c.breadcrumbRows() + sy + 1
 	if y >= oy+areaHeight-1 {
-		y = oy + c.tabRows() + sy - 1
+		y = oy + c.tabRows() + c.breadcrumbRows() + sy - 1
 	}
-	y = min(max(y, oy+c.tabRows()), oy+areaHeight-1)
+	y = min(max(y, oy+c.tabRows()+c.breadcrumbRows()), oy+areaHeight-1)
 	x = min(max(x, ox), max(c.w-width, 0))
 	th := &c.theme
 	g.Fill(x, y, width, 1, ' ', th.Status)

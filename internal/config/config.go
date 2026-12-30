@@ -233,6 +233,7 @@ type Editor struct {
 	ScrollOff   int    `toml:"scroll_off"`   // lines kept visible around the cursor
 	InlayHints  bool   `toml:"inlay_hints"`  // render language-server inlay hints
 	ToolStrip   bool   `toml:"tool_strip"`   // show the clickable tool-window icon stripe
+	Breadcrumbs bool   `toml:"breadcrumbs"`  // show the symbol path bar above the editor
 	Tiles       Tiles  `toml:"tiles"`        // default dock side per tool window
 }
 
@@ -263,29 +264,31 @@ func (e Editor) SoftBreakIndent() bool {
 // Tiles configures the default dock side ("left", "right", "top", "bottom")
 // for each tool window kind. Unset fields fall back to IDEA-style defaults.
 type Tiles struct {
-	Project  string `toml:"project"`
-	Commit   string `toml:"commit"`
-	Problems string `toml:"problems"`
-	Debug    string `toml:"debug"`
-	Git      string `toml:"git"`
-	Test     string `toml:"test"`
-	DB       string `toml:"db"`
-	Chat     string `toml:"chat"`
-	Terminal string `toml:"terminal"`
+	Project   string `toml:"project"`
+	Structure string `toml:"structure"`
+	Commit    string `toml:"commit"`
+	Problems  string `toml:"problems"`
+	Debug     string `toml:"debug"`
+	Git       string `toml:"git"`
+	Test      string `toml:"test"`
+	DB        string `toml:"db"`
+	Chat      string `toml:"chat"`
+	Terminal  string `toml:"terminal"`
 }
 
 // DefaultTiles returns the IDEA-style default dock sides.
 func DefaultTiles() Tiles {
 	return Tiles{
-		Project:  "left",
-		Commit:   "left",
-		Problems: "bottom",
-		Debug:    "bottom",
-		Git:      "bottom",
-		Test:     "bottom",
-		DB:       "bottom",
-		Chat:     "right",
-		Terminal: "right",
+		Project:   "left",
+		Structure: "left",
+		Commit:    "left",
+		Problems:  "bottom",
+		Debug:     "bottom",
+		Git:       "bottom",
+		Test:      "bottom",
+		DB:        "bottom",
+		Chat:      "right",
+		Terminal:  "right",
 	}
 }
 
@@ -507,6 +510,7 @@ func (c Config) validate(path string) error {
 		name, side string
 	}{
 		{"project", e.Tiles.Project},
+		{"structure", e.Tiles.Structure},
 		{"commit", e.Tiles.Commit},
 		{"problems", e.Tiles.Problems},
 		{"debug", e.Tiles.Debug},

@@ -1,6 +1,6 @@
 # 03 — Structure / Outline Tile & Breadcrumbs
 
-- **Status:** todo
+- **Status:** done
 - **Priority:** high
 - **Area:** IDE / LSP / UI
 - **Related:** [04 — Horizontal Splits, Folding & Sticky Headers](04-splits-folding-sticky.md)
@@ -31,13 +31,23 @@ Add a docked `Structure` tool window (already pictured in `docs/ARCHITECTURE.md`
 
 ## Acceptance Criteria
 
-- [ ] `:tile structure` opens a docked outline tile with expand/collapse and jump-to-symbol.
-- [ ] Tool strip icon, collapsed chip, and layout persistence work like other tiles.
-- [ ] Active symbol tracks the cursor without lagging typing.
-- [ ] Breadcrumbs display the current file/symbol hierarchy and can be toggled on/off.
-- [ ] Render path stays allocation-free.
-- [ ] Tests cover symbol tree flattening, cursor tracking, and rendering; `make check` and `gofmt -l .` pass.
+- [x] `:tile structure` opens a docked outline tile with expand/collapse and jump-to-symbol.
+- [x] Tool strip icon, collapsed chip, and layout persistence work like other tiles.
+- [x] Active symbol tracks the cursor without lagging typing.
+- [x] Breadcrumbs display the current file/symbol hierarchy and can be toggled on/off.
+- [x] Render path stays allocation-free.
+- [x] Tests cover symbol tree flattening, cursor tracking, and rendering; `make check` and `gofmt -l .` pass.
 
 ## Progress Log
 
-- _Not started._
+- Implemented: `panelStructure` tile (`internal/core/structure.go`), `LSPStructureSymbols` request drained by `internal/server/lsp.go` through the coalescing background LSP queue, tree built from the flat pre-order `documentSymbol` list (Container stack), collapsed map, `/` filter, follow-cursor tracking, zero-alloc render; breadcrumbs bar with clickable segments (`[editor] breadcrumbs`, `:set breadcrumbs|nobreadcrumbs`), off in splits; tool strip icon `≣` (hotkey `2`), `Space 2`, `:tile structure [side]`, `[editor.tiles] structure` (default `left`), layout persistence; help/Find Action entries.
+- Tree-sitter fallback skipped: the spec says "consider"; symbols come from LSP only, matching the existing `Space o` outline.
+- Tests: `internal/core/structure_test.go` (flattening, collapse/parent, filter, jump, cursor tracking, stale path/version drop, no-alloc render, layout persistence, side config, breadcrumbs toggle/click, tile mouse); config coverage in `internal/config/config_test.go`.
+
+## Implementation
+
+- `internal/core/structure.go`: tile state (`structureState`), tree/row rebuilds off the render path, keys (`j`/`k`/`PgDn`/`PgUp`, `Enter` jump, `l`/`Tab` toggle, `h` parent, `/` filter, `r` refresh, `q` hide), mouse (row click jumps, marker column toggles), breadcrumb segments + hit ranges rebuilt on symbol/cursor/tab/width change.
+- `internal/core/lsp.go`: new `LSPStructureSymbols` kind; `documentSwitched` refreshes when the tile is open or breadcrumbs are on; completion/signature popups shift by the breadcrumb row.
+- `internal/server/lsp.go`: drains `LSPStructureSymbols` → `DocumentSymbols` → `core.ShowStructureSymbols` with raw 0-based ranges; errors swallowed (optional request).
+- `internal/core/core.go`, `render.go`, `mouse.go`, `terminal.go`, `toolstrip.go`, `layout_state.go`, `tile_shortcuts.go`, `help.go`, `palette.go`: tile plumbing, `≣` tool-strip item (hotkey `2`), `Space 2`, breadcrumb row in `textRows`/`hit`/popups, `:set breadcrumbs|nobreadcrumbs`, layout persistence.
+- `internal/config/config.go`: `[editor] breadcrumbs` (default false), `[editor.tiles] structure` (default left) with validation.

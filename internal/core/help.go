@@ -225,8 +225,7 @@ to restart and reconnect attached clients. Save unsaved files before restarting.
   Space e            toggle the project tree
   Space 1..9         toggle tool windows: 1 project · 2 structure · 3 problems
                      4 git · 5 commit · 6 debug · 7 tests · 8 database · 9 agent
-                     (hidden opens and focuses, visible focuses, focused hides;
-                     structure is not implemented yet)
+                     (hidden opens and focuses, visible focuses, focused hides)
   Space Space        Search Everywhere (files and actions)
   Space a            Find Action
 
@@ -248,6 +247,9 @@ Diagnostics appear as gutter markers, underlines and an E/W counter.
   K                     hover
   Space o               outline: symbols of the current file
   Space s               search symbols across the workspace
+  :tile structure [side] open or dock the Structure outline tile (Space 2)
+  :set breadcrumbs      show the symbol path bar above the editor
+  :set nobreadcrumbs    hide it again ([editor] breadcrumbs in config.toml)
   :calls [out]          callers (or callees with "out") of the symbol
   Space d               go to definition
   Space r               find references

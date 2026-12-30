@@ -23,7 +23,7 @@ Master index for planned post-M12 features and improvements. Each task has its o
 | :---: | :---: | :--- | :---: | :--- | :---: | :--- |
 | [ ] | 01 | [Project-Wide Search & Replace](01-project-search-replace.md) | high | IDE / Search / Core API | `todo` | feeds `09` |
 | [ ] | 02 | [Configurable Themes](02-themes.md) | high | UI / Config | `todo` | related `17` |
-| [ ] | 03 | [Structure / Outline Tile & Breadcrumbs](03-structure-breadcrumbs.md) | high | IDE / LSP / UI | `todo` | related `04` |
+| [x] | 03 | [Structure / Outline Tile & Breadcrumbs](03-structure-breadcrumbs.md) | high | IDE / LSP / UI | `done` | related `04` |
 | [ ] | 04 | [Horizontal Splits, Code Folding & Sticky Headers](04-splits-folding-sticky.md) | medium | IDE / Layout / Syntax | `todo` | related `03`, `07` |
 
 ### 2. Editor & Vim Layer

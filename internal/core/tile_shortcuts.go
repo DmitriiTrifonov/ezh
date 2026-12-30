@@ -1,8 +1,7 @@
 package core
 
 // Space 1..9 toggles docked tool windows, IDEA-style. The mapping is fixed
-// and documented in :help; slot 2 (Structure) has no panel yet and reports
-// that instead of doing anything. Every slot follows the same rule: hidden
+// and documented in :help. Every slot follows the same rule: hidden
 // opens and focuses, visible but unfocused focuses, focused collapses — the
 // same open/focus/collapse helpers the tool strip and :tile use.
 
@@ -12,7 +11,7 @@ func (c *Core) toggleTileShortcut(digit string) {
 	case "1":
 		c.toggleProject()
 	case "2":
-		c.info("structure: not implemented yet")
+		c.toggleTileByID(structurePanelID, c.showStructurePanel)
 	case "3":
 		c.toggleTileByID(problemsPanelID, c.openProblems)
 	case "4":

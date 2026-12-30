@@ -39,6 +39,10 @@ func (c *Core) renderEditor(g *ui.Grid) ui.Cursor {
 	g.Fill(0, 0, g.W, g.H, ' ', th.Text)
 	c.renderTabs(g)
 	y0 := c.tabRows()
+	if c.breadcrumbRows() > 0 {
+		c.renderBreadcrumbs(g)
+		y0 += c.breadcrumbRows()
+	}
 	s := c.text()
 	mode := c.km.Mode()
 	c.sels = c.doc.ed.AppendSels(c.sels[:0])
