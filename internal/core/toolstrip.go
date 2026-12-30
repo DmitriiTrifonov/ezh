@@ -1,12 +1,28 @@
 package core
 
-import "github.com/DmitriiTrifonov/ezh/internal/ui"
+import (
+	"strings"
+
+	"github.com/DmitriiTrifonov/ezh/internal/ui"
+)
 
 const (
-	toolStripWidthCells = 4
+	// toolStripWidthCells is the narrow stripe: indicator, icon and divider.
+	// Shortcut digits are not permanent (task 20); they appear only while
+	// the Space tile leader is active.
+	toolStripWidthCells = 3
 	toolStripIndicatorX = 0
 	toolStripIconX      = 1
 	toolStripCount      = 8
+)
+
+// toolStripAction identifies a right-click menu entry for one strip item.
+const (
+	toolStripActionToggle = iota + 1
+	toolStripActionDockLeft
+	toolStripActionDockRight
+	toolStripActionDockBottom
+	toolStripActionDockTop
 )
 
 type toolStripItem struct {
@@ -89,9 +105,124 @@ func (c *Core) renderToolStrip(g *ui.Grid) {
 		default:
 			g.Set(toolStripIconX, y, item.icon, c.theme.StatusDim)
 		}
-		if item.hotkey != 0 {
-			g.Set(toolStripIconX+1, y, item.hotkey, c.theme.StatusDim)
+		// Which-key style hints: the Space <n> digit replaces the divider
+		// only while the tile leader is active (task 20).
+		if c.tileLeader && item.hotkey != 0 {
+			g.Set(toolStripIconX+1, y, item.hotkey, c.theme.Status)
 		}
+	}
+}
+
+// toolStripItemIndex returns the index of the strip item with the name.
+func toolStripItemIndex(name string) int {
+	for i, item := range toolStripItems {
+		if item.name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// toolStripTileLabel capitalizes an item name for the context menu title.
+func toolStripTileLabel(name string) string {
+	if name == "db" {
+		return "DB"
+	}
+	if name == "" {
+		return name
+	}
+	return strings.ToUpper(name[:1]) + name[1:]
+}
+
+// openToolStripContext opens the right-click menu for one non-agent strip
+// item: its label and hotkey, a state-aware toggle and the dock-side
+// actions. It reuses the palette mechanism instead of new popup state.
+func (c *Core) openToolStripContext(item toolStripItem, x, y int) {
+	label := toolStripTileLabel(item.name)
+	title := " " + label + " "
+	if item.hotkey != 0 {
+		title = " " + label + " (Space " + string(item.hotkey) + ") "
+	}
+	width := min(max(len(title)+2, 26), 44)
+	c.palette = paletteState{kind: paletteToolStrip, title: title, x: x, y: y, width: width}
+	open, focused := c.toolStripItemState(item)
+	toggle := "Open"
+	switch {
+	case open && focused:
+		toggle = "Hide"
+	case open:
+		toggle = "Focus"
+	}
+	c.palette.all = append(c.palette.all, paletteItem{label: toggle, command: item.name, action: toolStripActionToggle})
+	c.palette.all = append(c.palette.all,
+		paletteItem{label: "Dock Left", command: item.name, action: toolStripActionDockLeft},
+		paletteItem{label: "Dock Right", command: item.name, action: toolStripActionDockRight},
+		paletteItem{label: "Dock Bottom", command: item.name, action: toolStripActionDockBottom},
+		paletteItem{label: "Dock Top", command: item.name, action: toolStripActionDockTop},
+	)
+	c.palette.items = append(c.palette.items, c.palette.all...)
+}
+
+// toolStripContextAction applies one right-click menu entry.
+func (c *Core) toolStripContextAction(item paletteItem) {
+	index := toolStripItemIndex(item.command)
+	if index < 0 {
+		return
+	}
+	tool := toolStripItems[index]
+	switch item.action {
+	case toolStripActionToggle:
+		open, focused := c.toolStripItemState(tool)
+		switch {
+		case !open:
+			c.openToolStripTile(tool)
+		case focused:
+			c.collapseTerminal(tool.id)
+		default:
+			c.FocusTerminal(tool.id)
+		}
+	case toolStripActionDockLeft, toolStripActionDockRight, toolStripActionDockBottom, toolStripActionDockTop:
+		side := ""
+		switch item.action {
+		case toolStripActionDockLeft:
+			side = "left"
+		case toolStripActionDockRight:
+			side = "right"
+		case toolStripActionDockBottom:
+			side = "bottom"
+		case toolStripActionDockTop:
+			side = "top"
+		}
+		if err := c.setPanelKindSide(tool.kind, side); err != nil {
+			c.fail(err.Error())
+			return
+		}
+		if open, _ := c.toolStripItemState(tool); open {
+			c.FocusTerminal(tool.id)
+		} else {
+			c.openToolStripTile(tool)
+		}
+	}
+}
+
+// openToolStripTile opens and focuses one component tile, mirroring the
+// open branches of toggleToolStripItem.
+func (c *Core) openToolStripTile(item toolStripItem) {
+	switch item.name {
+	case "project":
+		c.showProjectPanel()
+	case "structure":
+		c.showStructurePanel()
+	case "commit":
+		c.openCommit("")
+	case "git":
+		c.openGitLog("")
+	case "problems":
+		c.openProblems()
+	case "debug":
+		c.showDebugPanel(true)
+	case "db":
+		c.dbOpenTile()
 	}
 }
 
@@ -152,10 +283,15 @@ func (c *Core) toolStripMouse(m Mouse) bool {
 	for i, y := range rows {
 		if y == m.Y {
 			item := toolStripItems[i]
-			if item.name == "agent" && m.Action == Context {
-				c.openAgentMenu(m.X, m.Y, "")
-			} else if m.Action == Press {
+			switch m.Action {
+			case Press:
 				c.toggleToolStripItem(item)
+			case Context:
+				if item.name == "agent" {
+					c.openAgentMenu(m.X, m.Y, "")
+				} else {
+					c.openToolStripContext(item, m.X, m.Y)
+				}
 			}
 			return true
 		}
@@ -169,43 +305,43 @@ func (c *Core) toggleToolStripItem(item toolStripItem) {
 		if c.projectOpen() {
 			c.collapseTerminal(projectPanelID)
 		} else {
-			c.showProjectPanel()
+			c.openToolStripTile(item)
 		}
 	case "structure":
 		if c.structureOpen() {
 			c.collapseTerminal(structurePanelID)
 		} else {
-			c.showStructurePanel()
+			c.openToolStripTile(item)
 		}
 	case "commit":
 		if c.commitOpen() {
 			c.collapseTerminal(commitPanelID)
 		} else {
-			c.openCommit("")
+			c.openToolStripTile(item)
 		}
 	case "git":
 		if c.gitOpen() {
 			c.collapseTerminal(gitPanelID)
 		} else {
-			c.openGitLog("")
+			c.openToolStripTile(item)
 		}
 	case "problems":
 		if c.problemsOpen() {
 			c.collapseTerminal(problemsPanelID)
 		} else {
-			c.openProblems()
+			c.openToolStripTile(item)
 		}
 	case "debug":
 		if c.debugOpen() {
 			c.collapseTerminal(debugPanelID)
 		} else {
-			c.showDebugPanel(true)
+			c.openToolStripTile(item)
 		}
 	case "db":
 		if c.dbOpen() {
 			c.collapseTerminal(dbPanelID)
 		} else {
-			c.dbOpenTile()
+			c.openToolStripTile(item)
 		}
 	case "agent":
 		if c.chat.id != "" {

@@ -301,6 +301,8 @@ func (c *Core) FocusEditor() {
 		c.terminalLayoutDirty = true
 	}
 	c.detachPrefix = false
+	// The Space tile leader only lives while a component tile is focused.
+	c.tileLeader = false
 }
 
 // FocusTerminal focuses a visible panel without changing its screen.

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mattn/go-runewidth"
@@ -174,16 +175,17 @@ func TestToolStripIconsSingleWidthAndFocusedStyle(t *testing.T) {
 	var g ui.Grid
 	c.Render(&g)
 
+	// The strip is three cells: indicator, icon and divider. Shortcut
+	// digits are not permanent (task 20), so the divider column stays '│'.
 	projY := c.toolStripY[0]
 	bar := g.At(toolStripIndicatorX, projY)
 	icon := g.At(toolStripIconX, projY)
-	rightPad := g.At(2, projY)
-	border := g.At(3, projY)
-	if bar.Ch != '▎' || icon.Ch != toolStripItems[0].icon || rightPad.Ch != toolStripItems[0].hotkey || border.Ch != '│' {
-		t.Fatalf("focused tool strip cells = %q %q %q %q, want '▎' %q %q '│'", bar.Ch, icon.Ch, rightPad.Ch, border.Ch, toolStripItems[0].icon, toolStripItems[0].hotkey)
+	border := g.At(toolStripWidthCells-1, projY)
+	if bar.Ch != '▎' || icon.Ch != toolStripItems[0].icon || border.Ch != '│' {
+		t.Fatalf("focused tool strip cells = %q %q %q, want '▎' %q '│'", bar.Ch, icon.Ch, border.Ch, toolStripItems[0].icon)
 	}
-	if bar.Style.Bg != c.theme.Status.Bg || icon.Style.Bg != c.theme.Status.Bg || rightPad.Style.Bg != c.theme.Status.Bg {
-		t.Fatalf("focused tool strip bg = (%v, %v, %v), want strip bg %v", bar.Style.Bg, icon.Style.Bg, rightPad.Style.Bg, c.theme.Status.Bg)
+	if bar.Style.Bg != c.theme.Status.Bg || icon.Style.Bg != c.theme.Status.Bg || border.Style.Bg != c.theme.Status.Bg {
+		t.Fatalf("focused tool strip bg = (%v, %v, %v), want strip bg %v", bar.Style.Bg, icon.Style.Bg, border.Style.Bg, c.theme.Status.Bg)
 	}
 	if bar.Style.Fg != c.theme.ModeNormal.Bg || icon.Style.Fg != c.theme.ModeNormal.Bg {
 		t.Fatalf("focused tool strip fg = (%v, %v), want accent %v", bar.Style.Fg, icon.Style.Fg, c.theme.ModeNormal.Bg)
@@ -194,9 +196,189 @@ func TestToolStripIconsSingleWidthAndFocusedStyle(t *testing.T) {
 	c.Render(&g)
 	dot := g.At(toolStripIndicatorX, projY)
 	icon = g.At(toolStripIconX, projY)
-	rightPad = g.At(2, projY)
-	if dot.Ch != '·' || icon.Ch != toolStripItems[0].icon || rightPad.Ch != toolStripItems[0].hotkey {
-		t.Fatalf("collapsed tool strip cells = %q %q %q, want '·' %q %q", dot.Ch, icon.Ch, rightPad.Ch, toolStripItems[0].icon, toolStripItems[0].hotkey)
+	border = g.At(toolStripWidthCells-1, projY)
+	if dot.Ch != '·' || icon.Ch != toolStripItems[0].icon || border.Ch != '│' {
+		t.Fatalf("collapsed tool strip cells = %q %q %q, want '·' %q '│'", dot.Ch, icon.Ch, border.Ch, toolStripItems[0].icon)
+	}
+}
+
+// TestToolStripLeaderHints checks that the Space <n> digits appear only
+// while the tile leader is active and disappear when it completes or
+// cancels (task 20).
+func TestToolStripLeaderHints(t *testing.T) {
+	c, _ := newCore(t, "package main\n")
+	c.cfg.ToolStrip = true
+	c.Resize(80, 20)
+
+	// Idle: no shortcut digit next to any icon, only the divider.
+	var g ui.Grid
+	c.Render(&g)
+	for i, item := range toolStripItems {
+		if item.hotkey == 0 {
+			continue
+		}
+		if y := c.toolStripY[i]; y >= 0 && g.At(toolStripIconX+1, y).Ch != '│' {
+			t.Fatalf("idle %s row shows %q next to the icon, want divider '│'", item.name, g.At(toolStripIconX+1, y).Ch)
+		}
+	}
+
+	// Open and focus the project tile so Space arms the tile leader.
+	keys(c, " 1")
+	if c.terminal.id != projectPanelID {
+		t.Fatalf("Space 1 focused %q, want the project tile", c.terminal.id)
+	}
+	keys(c, " ")
+	if !c.tileLeader {
+		t.Fatal("Space in the focused project tile did not arm the tile leader")
+	}
+
+	// While the leader is active every icon shows its digit in place of
+	// the divider.
+	c.Render(&g)
+	for i, item := range toolStripItems {
+		if item.hotkey == 0 {
+			continue
+		}
+		if y := c.toolStripY[i]; y >= 0 && g.At(toolStripIconX+1, y).Ch != item.hotkey {
+			t.Fatalf("leader hint for %s = %q, want %q", item.name, g.At(toolStripIconX+1, y).Ch, item.hotkey)
+		}
+	}
+
+	// Any other key cancels the leader and the digits disappear.
+	keys(c, "<Esc>")
+	if c.tileLeader {
+		t.Fatal("Esc did not cancel the tile leader")
+	}
+	c.Render(&g)
+	if y := c.toolStripY[0]; g.At(toolStripIconX+1, y).Ch != '│' {
+		t.Fatalf("cancelled leader still shows %q, want divider '│'", g.At(toolStripIconX+1, y).Ch)
+	}
+
+	// A digit completes the leader, toggles the tile and clears the hints.
+	// Esc returned focus to the editor, so focus the tile again first.
+	c.FocusTerminal(projectPanelID)
+	keys(c, " ")
+	if !c.tileLeader {
+		t.Fatal("second Space did not arm the tile leader")
+	}
+	keys(c, "1")
+	if c.tileLeader {
+		t.Fatal("digit did not complete the tile leader")
+	}
+	if c.terminalIndex(projectPanelID) >= 0 {
+		t.Fatal("Space 1 from the focused project tile did not hide it")
+	}
+	c.Render(&g)
+	for i, item := range toolStripItems {
+		if item.hotkey == 0 {
+			continue
+		}
+		if y := c.toolStripY[i]; y >= 0 && g.At(toolStripIconX+1, y).Ch != '│' {
+			t.Fatalf("after the leader %s row shows %q, want divider '│'", item.name, g.At(toolStripIconX+1, y).Ch)
+		}
+	}
+}
+
+// TestToolStripContextMenu checks the right-click menu on tool-strip icons
+// (task 20): the item name with its hotkey, a state-aware toggle and the
+// dock-side actions. The agent icon keeps the agent menu (agent_tabs_test).
+func TestToolStripContextMenu(t *testing.T) {
+	c, _ := newCore(t, "package main\n")
+	c.cfg.ToolStrip = true
+	c.Resize(80, 20)
+	var g ui.Grid
+	c.Render(&g)
+
+	menuItem := func(action int) int {
+		for i, item := range c.palette.items {
+			if item.action == action {
+				return i
+			}
+		}
+		t.Fatalf("menu item %d missing from %+v", action, c.palette.items)
+		return -1
+	}
+	activate := func(action int) {
+		c.palette.selected = menuItem(action)
+		c.paletteActivate()
+	}
+
+	// Right-click the hidden project icon: menu shows the name and hotkey,
+	// the toggle offers Open, and activating it opens and focuses the tile.
+	projY := c.toolStripY[0]
+	c.Mouse(Mouse{X: toolStripIconX, Y: projY, Action: Context})
+	if c.palette.kind != paletteToolStrip {
+		t.Fatalf("project icon right-click opened palette kind %v", c.palette.kind)
+	}
+	if !strings.Contains(c.palette.title, "Project") || !strings.Contains(c.palette.title, "Space 1") {
+		t.Fatalf("menu title = %q, want it to contain Project and Space 1", c.palette.title)
+	}
+	if label := c.palette.items[menuItem(toolStripActionToggle)].label; label != "Open" {
+		t.Fatalf("hidden tile toggle = %q, want Open", label)
+	}
+	for _, action := range []int{toolStripActionDockLeft, toolStripActionDockRight, toolStripActionDockBottom, toolStripActionDockTop} {
+		if menuItem(action) < 0 {
+			t.Fatalf("menu is missing dock action %d", action)
+		}
+	}
+	activate(toolStripActionToggle)
+	if c.palette.kind != 0 {
+		t.Fatal("activating a menu item did not close the menu")
+	}
+	if !c.projectOpen() || c.terminal.id != projectPanelID {
+		t.Fatalf("menu Open: project open=%v focused=%q", c.projectOpen(), c.terminal.id)
+	}
+
+	// Right-click the focused tile: the toggle now offers Hide.
+	c.Render(&g)
+	c.Mouse(Mouse{X: toolStripIconX, Y: projY, Action: Context})
+	if label := c.palette.items[menuItem(toolStripActionToggle)].label; label != "Hide" {
+		t.Fatalf("focused tile toggle = %q, want Hide", label)
+	}
+	activate(toolStripActionToggle)
+	if c.terminalIndex(projectPanelID) >= 0 {
+		t.Fatal("menu Hide did not collapse the project tile")
+	}
+
+	// Dock actions move an open tile and open a hidden one on the side.
+	structY := c.toolStripY[toolStripRowOf("structure")]
+	c.Mouse(Mouse{X: toolStripIconX, Y: structY, Action: Context})
+	activate(toolStripActionDockRight)
+	index := c.terminalIndex(structurePanelID)
+	if index < 0 {
+		t.Fatal("menu Dock Right did not open the structure tile")
+	}
+	if side := c.panelSide(c.terminals[index]); side != "right" {
+		t.Fatalf("structure side after Dock Right = %q, want right", side)
+	}
+
+	// The visible but unfocused tile offers Focus.
+	c.collapseTerminal(structurePanelID)
+	c.showStructurePanel()
+	c.FocusEditor()
+	c.Render(&g)
+	c.Mouse(Mouse{X: toolStripIconX, Y: structY, Action: Context})
+	if label := c.palette.items[menuItem(toolStripActionToggle)].label; label != "Focus" {
+		t.Fatalf("unfocused visible tile toggle = %q, want Focus", label)
+	}
+	activate(toolStripActionToggle)
+	if c.terminal.id != structurePanelID {
+		t.Fatalf("menu Focus left focus on %q", c.terminal.id)
+	}
+}
+
+// TestToolStripContextMenuDBLabel checks the capitalized DB label and the
+// Space 8 hotkey in the db icon menu title.
+func TestToolStripContextMenuDBLabel(t *testing.T) {
+	c, _ := newCore(t, "package main\n")
+	c.cfg.ToolStrip = true
+	c.Resize(80, 20)
+	c.Mouse(Mouse{X: toolStripIconX, Y: c.toolStripRows()[toolStripRowOf("db")], Action: Context})
+	if c.palette.kind != paletteToolStrip {
+		t.Fatalf("db icon right-click opened palette kind %v", c.palette.kind)
+	}
+	if !strings.Contains(c.palette.title, "DB (Space 8)") {
+		t.Fatalf("db menu title = %q, want it to contain DB (Space 8)", c.palette.title)
 	}
 }
 
