@@ -15,11 +15,20 @@ import (
 
 // approvalEntry is one blocked Core API request waiting for a human answer.
 type approvalEntry struct {
-	id     string
-	agent  string
-	method string
-	detail string
-	result chan bool
+	id      string
+	agent   string
+	method  string
+	detail  string
+	options []core.ApprovalOption // ACP permission choices, nil for binary requests
+	result  chan approvalAnswer
+}
+
+// approvalAnswer is the human's decision for one queued request. option is
+// the decision value of a chosen ACP permission option (allow_always, ...) and
+// empty for plain allow/reject answers.
+type approvalAnswer struct {
+	allow  bool
+	option string
 }
 
 // guard returns the per-connection middleware that applies the agent policy.
@@ -88,17 +97,30 @@ func (s *Session) askApproval(ctx context.Context, cc *clientConn, method, detai
 // askApprovalFor blocks until a human answers, the request is cancelled, or
 // the session stops. answered is false when nobody decided.
 func (s *Session) askApprovalFor(ctx context.Context, agentName, method, detail string) (allow, answered bool) {
+	ans, ok := s.askApprovalWithOptions(ctx, agentName, method, detail, nil)
+	return ans.allow, ok
+}
+
+// askACPPermissionFor queues one ACP session/request_permission decision and
+// blocks until the human answers. options lists the permission choices shown
+// in the approvals window (nil keeps the compact binary prompt).
+func (s *Session) askACPPermissionFor(ctx context.Context, agentName, method, detail string, options []core.ApprovalOption) (approvalAnswer, bool) {
+	return s.askApprovalWithOptions(ctx, agentName, method, detail, options)
+}
+
+func (s *Session) askApprovalWithOptions(ctx context.Context, agentName, method, detail string, options []core.ApprovalOption) (approvalAnswer, bool) {
 	if s.ctx == nil {
-		return false, false
+		return approvalAnswer{}, false
 	}
 	s.approvalsMu.Lock()
 	s.approvalNext++
 	e := &approvalEntry{
-		id:     fmt.Sprintf("a%d", s.approvalNext),
-		agent:  agentName,
-		method: method,
-		detail: detail,
-		result: make(chan bool, 1),
+		id:      fmt.Sprintf("a%d", s.approvalNext),
+		agent:   agentName,
+		method:  method,
+		detail:  detail,
+		options: options,
+		result:  make(chan approvalAnswer, 1),
 	}
 	s.approvals = append(s.approvals, e)
 	s.approvalsMu.Unlock()
@@ -107,17 +129,17 @@ func (s *Session) askApprovalFor(ctx context.Context, agentName, method, detail 
 	s.journal.Append(agent.Entry{Agent: agentName, Method: method, Detail: detail, Result: "asked"})
 
 	select {
-	case allow := <-e.result:
-		return allow, true
+	case ans := <-e.result:
+		return ans, true
 	case <-ctx.Done():
 		s.dropApproval(e.id)
-		return false, false
+		return approvalAnswer{}, false
 	case <-s.quit:
-		return false, false
+		return approvalAnswer{}, false
 	}
 }
 
-func (s *Session) resolveApproval(id string, allow bool, permissions string) {
+func (s *Session) resolveApproval(id string, allow bool, permissions, option string) {
 	var target *approvalEntry
 	s.approvalsMu.Lock()
 	for i, e := range s.approvals {
@@ -135,7 +157,7 @@ func (s *Session) resolveApproval(id string, allow bool, permissions string) {
 	if allow && permissions != "" && target.method == core.ApprovalMethodACPTool {
 		_ = s.setAgentPermissions(target.agent, permissions)
 	}
-	target.result <- allow
+	target.result <- approvalAnswer{allow: allow, option: option}
 	close(target.result)
 	s.syncApprovals()
 }
@@ -169,7 +191,7 @@ func (s *Session) cancelApprovals(agentName string) {
 	s.approvals = kept
 	s.approvalsMu.Unlock()
 	for _, e := range dropped {
-		e.result <- false
+		e.result <- approvalAnswer{}
 		close(e.result)
 	}
 	if len(dropped) > 0 {
@@ -182,7 +204,7 @@ func (s *Session) pendingApprovals() []core.ApprovalInfo {
 	defer s.approvalsMu.Unlock()
 	out := make([]core.ApprovalInfo, len(s.approvals))
 	for i, e := range s.approvals {
-		out[i] = core.ApprovalInfo{ID: e.id, Agent: e.agent, Method: e.method, Detail: e.detail}
+		out[i] = core.ApprovalInfo{ID: e.id, Agent: e.agent, Method: e.method, Detail: e.detail, Options: e.options}
 	}
 	return out
 }

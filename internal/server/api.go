@@ -324,6 +324,7 @@ func (s *Session) register(cc *clientConn) {
 			var approvalID string
 			var approvalAllow bool
 			var approvalPermissions string
+			var approvalOption string
 			var hasApproval bool
 			var questionRes core.QuestionResult
 			var hasQuestion bool
@@ -340,7 +341,7 @@ func (s *Session) register(cc *clientConn) {
 				}
 				if len(c.Approvals()) > 0 {
 					c.Key(in.Key)
-					approvalID, approvalAllow, approvalPermissions, hasApproval = c.TakeApprovalDecision()
+					approvalID, approvalAllow, approvalPermissions, approvalOption, hasApproval = c.TakeApprovalDecision()
 					return
 				}
 				if activeReview, ok := c.ActiveReview(); ok {
@@ -352,7 +353,7 @@ func (s *Session) register(cc *clientConn) {
 				agentID, active := c.ActiveTerminal()
 				if !active {
 					c.Key(in.Key)
-					approvalID, approvalAllow, approvalPermissions, hasApproval = c.TakeApprovalDecision()
+					approvalID, approvalAllow, approvalPermissions, approvalOption, hasApproval = c.TakeApprovalDecision()
 					return
 				}
 				terminalID = agentID
@@ -365,7 +366,7 @@ func (s *Session) register(cc *clientConn) {
 				}
 			})
 			if hasApproval {
-				s.resolveApproval(approvalID, approvalAllow, approvalPermissions)
+				s.resolveApproval(approvalID, approvalAllow, approvalPermissions, approvalOption)
 			}
 			if hasQuestion {
 				s.resolveQuestion(questionRes)
