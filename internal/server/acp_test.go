@@ -904,6 +904,209 @@ func TestACPPermissionModeOptions(t *testing.T) {
 	}
 }
 
+func startACPTestAgent(t *testing.T, s *Session) *acpAgent {
+	t.Helper()
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := s.acpAgent(info.ID)
+	if a == nil {
+		t.Fatal("ACP agent is not running")
+	}
+	return a
+}
+
+func TestACPPermissionAllowAlwaysChoice(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 110, 24, "")
+
+	a := startACPTestAgent(t, s)
+	waitForFrame(t, frames, "connected to")
+
+	req := acp.PermissionRequest{}
+	req.ToolCall.Kind = "edit"
+	req.ToolCall.Title = "edit main.go"
+	req.Options = []acp.PermissionOption{
+		{OptionID: "once", Kind: "allow_once"},
+		{OptionID: "always", Kind: "allow_always"},
+		{OptionID: "no", Kind: "reject_once"},
+		{OptionID: "ban", Kind: "reject_always"},
+	}
+	outcome := make(chan acp.PermissionOutcome, 1)
+	go func() { outcome <- a.permission(req) }()
+	waitForApprovals(t, s, 1)
+	// The approvals window lists every standard option of the request.
+	waitForFrameAll(t, frames, "Allow always", "Reject always")
+	if pending := s.pendingApprovals(); len(pending) != 1 || len(pending[0].Options) != 4 {
+		t.Fatalf("queued approvals = %+v", pending)
+	}
+
+	// Digit 2 answers with the allow_always option and journals it distinctly.
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "2"})
+	select {
+	case out := <-outcome:
+		if out.Outcome != "selected" || out.OptionID != "always" {
+			t.Fatalf("allow_always outcome = %+v", out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("permission request was not answered")
+	}
+	journal, err := s.journal.Read(a.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(journal, "[allowed-always]") {
+		t.Fatalf("journal missing allowed-always:\n%s", journal)
+	}
+
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: a.id})
+}
+
+func TestACPPermissionRejectAlwaysAndOnceFallback(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 110, 24, "")
+
+	a := startACPTestAgent(t, s)
+	waitForFrame(t, frames, "connected to")
+
+	req := acp.PermissionRequest{}
+	req.ToolCall.Kind = "edit"
+	req.ToolCall.Title = "edit main.go"
+	req.Options = []acp.PermissionOption{
+		{OptionID: "once", Kind: "allow_once"},
+		{OptionID: "always", Kind: "allow_always"},
+		{OptionID: "no", Kind: "reject_once"},
+		{OptionID: "ban", Kind: "reject_always"},
+	}
+
+	answer := func(key, wantOption, wantResult string) {
+		t.Helper()
+		outcome := make(chan acp.PermissionOutcome, 1)
+		go func() { outcome <- a.permission(req) }()
+		waitForApprovals(t, s, 1)
+		notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: key})
+		select {
+		case out := <-outcome:
+			if out.Outcome != "selected" || out.OptionID != wantOption {
+				t.Fatalf("key %q outcome = %+v, want option %q", key, out, wantOption)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("permission request was not answered by %q", key)
+		}
+		journal, err := s.journal.Read(a.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(journal, "["+wantResult+"]") {
+			t.Fatalf("journal missing %s:\n%s", wantResult, journal)
+		}
+	}
+
+	// reject_always is selectable and recorded distinctly.
+	answer("4", "ban", "rejected-always")
+	// Plain keys keep their binary meaning on the extended prompt: y falls
+	// back to allow_once, n/Esc reject with reject_once.
+	answer("y", "once", "allowed")
+	answer("<Esc>", "no", "rejected")
+
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: a.id})
+}
+
+func TestACPPermissionBinaryPromptStaysCompact(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 110, 24, "")
+
+	a := startACPTestAgent(t, s)
+	waitForFrame(t, frames, "connected to")
+
+	// A request without *_always options keeps the binary prompt: no choices
+	// are queued and y still picks allow_once.
+	req := acp.PermissionRequest{}
+	req.ToolCall.Kind = "read"
+	req.ToolCall.Title = "read main.go"
+	req.Options = []acp.PermissionOption{
+		{OptionID: "once", Kind: "allow_once"},
+		{OptionID: "no", Kind: "reject_once"},
+	}
+	outcome := make(chan acp.PermissionOutcome, 1)
+	go func() { outcome <- a.permission(req) }()
+	waitForApprovals(t, s, 1)
+	if pending := s.pendingApprovals(); len(pending) != 1 || len(pending[0].Options) != 0 {
+		t.Fatalf("binary request queued choices: %+v", pending)
+	}
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "y"})
+	select {
+	case out := <-outcome:
+		if out.Outcome != "selected" || out.OptionID != "once" {
+			t.Fatalf("binary outcome = %+v", out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("permission request was not answered")
+	}
+	journal, err := s.journal.Read(a.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(journal, "[allowed]") || strings.Contains(journal, "[allowed-always]") {
+		t.Fatalf("journal result mismatch:\n%s", journal)
+	}
+
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: a.id})
+}
+
+func TestACPPermissionEscWithoutRejectOptionCancels(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 110, 24, "")
+
+	a := startACPTestAgent(t, s)
+	waitForFrame(t, frames, "connected to")
+
+	// With no reject option at all, Esc cannot pick one and the request ends
+	// with the cancelled outcome instead of a fabricated selection.
+	req := acp.PermissionRequest{}
+	req.ToolCall.Kind = "edit"
+	req.ToolCall.Title = "edit main.go"
+	req.Options = []acp.PermissionOption{
+		{OptionID: "once", Kind: "allow_once"},
+		{OptionID: "always", Kind: "allow_always"},
+	}
+	outcome := make(chan acp.PermissionOutcome, 1)
+	go func() { outcome <- a.permission(req) }()
+	waitForApprovals(t, s, 1)
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<Esc>"})
+	select {
+	case out := <-outcome:
+		if out.Outcome != "cancelled" {
+			t.Fatalf("esc outcome = %+v, want cancelled", out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("permission request was not answered")
+	}
+
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: a.id})
+}
+
 func TestACPCtrlQXClosesTileWithoutCollapsedChip(t *testing.T) {
 	t.Setenv("GO_WANT_SERVER_ACP", "1")
 	opt, s, _, cleanup := newTestSession(t, "package main\n")

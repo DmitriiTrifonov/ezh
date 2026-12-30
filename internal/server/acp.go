@@ -1039,21 +1039,33 @@ func (a *acpAgent) permission(p acp.PermissionRequest) acp.PermissionOutcome {
 		a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.tool", Detail: title, Result: "auto-approved"})
 		return acp.PermissionOutcome{Outcome: "selected", OptionID: option}
 	}
-	allow, answered := a.s.askApprovalFor(a.s.ctx, a.id, core.ApprovalMethodACPTool, title)
+	var ans approvalAnswer
+	var answered bool
+	if choices := acpPermissionChoices(p.Options); choices != nil {
+		// The request offers allow_always/reject_always: show every option.
+		ans, answered = a.s.askACPPermissionFor(a.s.ctx, a.id, core.ApprovalMethodACPTool, title, choices)
+	} else {
+		allow, ok := a.s.askApprovalFor(a.s.ctx, a.id, core.ApprovalMethodACPTool, title)
+		ans, answered = approvalAnswer{allow: allow}, ok
+	}
 	if !answered {
 		return acp.PermissionOutcome{Outcome: "cancelled"}
 	}
-	want := "reject"
-	result := "rejected"
-	if allow {
+	want, preferAlways := "reject", false
+	if ans.allow {
 		want = "allow"
-		result = "allowed"
 	}
-	option := pickPermission(p.Options, want, false)
+	switch ans.option {
+	case core.ApprovalAllowAlways:
+		want, preferAlways = "allow", true
+	case core.ApprovalRejectAlways:
+		want, preferAlways = "reject", true
+	}
+	option := pickPermission(p.Options, want, preferAlways)
 	if option == "" {
 		return acp.PermissionOutcome{Outcome: "cancelled"}
 	}
-	a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.tool", Detail: title, Result: result})
+	a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.tool", Detail: title, Result: permissionResult(p.Options, option)})
 	return acp.PermissionOutcome{Outcome: "selected", OptionID: option}
 }
 
@@ -1340,6 +1352,61 @@ func pickPermission(options []acp.PermissionOption, kind string, preferAlways bo
 		}
 	}
 	return ""
+}
+
+// acpPermissionChoices lists the standard options of a permission request in
+// decision order for the approvals window. It returns nil when the request
+// only offers the binary allow_once/reject_once prompt, which keeps the
+// compact two-key flow.
+func acpPermissionChoices(options []acp.PermissionOption) []core.ApprovalOption {
+	hasAlways := false
+	for _, o := range options {
+		if o.Kind == "allow_always" || o.Kind == "reject_always" {
+			hasAlways = true
+		}
+	}
+	if !hasAlways {
+		return nil
+	}
+	kinds := []struct{ kind, label string }{
+		{"allow_once", "Allow once"},
+		{"allow_always", "Allow always"},
+		{"reject_once", "Reject once"},
+		{"reject_always", "Reject always"},
+	}
+	var out []core.ApprovalOption
+	for _, k := range kinds {
+		for _, o := range options {
+			if o.Kind == k.kind {
+				out = append(out, core.ApprovalOption{Value: k.kind, Label: k.label})
+				break
+			}
+		}
+	}
+	return out
+}
+
+// permissionResult maps the selected option to its journal result: allowed,
+// allowed-always, rejected or rejected-always.
+func permissionResult(options []acp.PermissionOption, optionID string) string {
+	for _, o := range options {
+		if o.OptionID != optionID {
+			continue
+		}
+		switch o.Kind {
+		case "allow_once":
+			return "allowed"
+		case "allow_always":
+			return "allowed-always"
+		case "reject_always":
+			return "rejected-always"
+		}
+		if strings.HasPrefix(o.Kind, "allow") {
+			return "allowed"
+		}
+		return "rejected"
+	}
+	return "rejected"
 }
 
 func (a *acpAgent) exit(err error) {

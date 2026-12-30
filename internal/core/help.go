@@ -298,7 +298,10 @@ text into the input. Without a selection, Ctrl-c cancels the turn. Use Cmd-c/v
 on macOS or Ctrl-Shift-c/v on Linux for the system clipboard. Bracketed paste
 from the terminal also inserts directly into the input.
 The /clear command clears the agent context and visible transcript. Permission
-requests use the same approvals window as MCP agents: y allows, n rejects. Set
+requests use the same approvals window as MCP agents: y allows, n rejects. When
+the request offers allow_always or reject_always, every option is listed under
+the entry and a number key (1-9) picks one; the agent journal records the
+decision as allowed, allowed-always, rejected or rejected-always. Set
 [agents.acp] permissions = "ask" (default), "semi" or "auto" in config.toml,
 or pass --permissions on :agent acp. Semi mode approves read-only tool kinds
 (auto_approve, by default read, search and think) without asking; auto mode
