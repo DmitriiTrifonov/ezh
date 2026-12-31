@@ -258,6 +258,10 @@ func (r *piRPCAgent) handleChatRequest(req core.ChatRequest) {
 			}
 			return
 		}
+		if isChatQueueControlCommand(req.Text) {
+			r.line("queue: /queue clear is only supported for ACP agents")
+			return
+		}
 		r.mu.Lock()
 		run := !r.busy && !r.closed
 		closed := r.closed

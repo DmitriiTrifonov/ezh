@@ -501,6 +501,7 @@ func (s *Session) handleChatRequest(req core.ChatRequest) {
 		a.queue = nil
 		a.steerPending = ""
 		a.mu.Unlock()
+		a.syncQueue()
 		a.cli.Cancel()
 		s.cancelApprovals(a.id)
 		s.cancelQuestions(a.id)
@@ -614,8 +615,13 @@ func (a *acpAgent) runPrompt(text string, echoToCore, skipEcho, claimed bool) {
 	}
 	compactCmd, compactRest, isCompact := parseCompactCommand(text)
 	a.mu.Lock()
-	if a.closed || (!claimed && a.busy) {
+	if a.closed {
 		a.mu.Unlock()
+		return
+	}
+	if !claimed && a.busy {
+		a.mu.Unlock()
+		a.enqueueFollowUp(text)
 		return
 	}
 	sendText := text
@@ -1462,6 +1468,7 @@ func (a *acpAgent) exit(err error) {
 	}
 	a.closed = true
 	a.busy = false
+	a.pendingFollowUp = ""
 	a.queue = nil
 	a.steerPending = ""
 	a.exitCode = exitCode(err)

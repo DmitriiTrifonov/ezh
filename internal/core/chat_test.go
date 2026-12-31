@@ -53,6 +53,12 @@ func TestChatWindowSendsPrompts(t *testing.T) {
 	if got := c.chat.statusLine; got != "working · queued: 2" {
 		t.Fatalf("queued status line = %q", got)
 	}
+	c.Resize(120, 24)
+	var qg ui.Grid
+	c.Render(&qg)
+	if got := gridText(&qg); !strings.Contains(got, "working · queued: 2") {
+		t.Fatalf("rendered chat missing queued status:\n%s", got)
+	}
 	c.SetChatQueued("kimi-acp-1", 0)
 	if got := c.chat.statusLine; got != "working" {
 		t.Fatalf("drained status line = %q", got)

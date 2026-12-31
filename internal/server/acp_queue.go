@@ -18,11 +18,15 @@ const acpSteerStopTimeout = 5 * time.Second
 // follow-up queue while the agent is busy.
 func (a *acpAgent) handleChatPrompt(text string) {
 	if kind, body, ok := parseQueueCommand(text); ok {
-		go a.queueCommand(kind, body)
+		if kind == "steer" {
+			go a.queueCommand(kind, body)
+		} else {
+			a.queueCommand(kind, body)
+		}
 		return
 	}
 	if isChatQueueControlCommand(text) {
-		go a.handleQueueControlCommand(text)
+		a.handleQueueControlCommand(text)
 		return
 	}
 	a.mu.Lock()
@@ -90,13 +94,22 @@ func (a *acpAgent) handleQueueControlCommand(text string) {
 	}
 	a.mu.Lock()
 	n := len(a.queue)
+	hadSteer := a.steerPending != ""
 	a.queue = nil
+	a.steerPending = ""
 	a.mu.Unlock()
-	if n == 0 {
+	if n == 0 && !hadSteer {
 		a.line("queue: empty")
 		return
 	}
-	a.line(fmt.Sprintf("queue: cleared %d message(s)", n))
+	switch {
+	case n > 0 && hadSteer:
+		a.line(fmt.Sprintf("queue: cleared %d message(s) and pending steer", n))
+	case hadSteer:
+		a.line("queue: cleared pending steer")
+	default:
+		a.line(fmt.Sprintf("queue: cleared %d message(s)", n))
+	}
 	a.syncQueue()
 }
 

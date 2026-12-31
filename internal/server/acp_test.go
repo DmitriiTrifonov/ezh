@@ -1861,3 +1861,40 @@ func TestACPQueueClearedOnAgentClose(t *testing.T) {
 		t.Fatalf("queued message was dispatched during shutdown:\n%s", joined)
 	}
 }
+
+// TestACPFollowUpCommandAndCancelClearsQueue checks explicit /followup
+// queueing and verifies Ctrl-c clears queued follow-ups immediately.
+func TestACPFollowUpCommandAndCancelClearsQueue(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	_, cli, a := startQueueTestAgent(t)
+
+	sendACPKeys(t, cli, "slowtask")
+	waitACPBusy(t, a)
+	sendACPKeys(t, cli, "/followup reply:first")
+	waitACPQueueLen(t, a, 1)
+	sendACPKeys(t, cli, "reply:second")
+	waitACPQueueLen(t, a, 2)
+
+	// Cancel active turn: queued follow-ups must be cleared immediately.
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<C-c>"})
+	waitACPQueueLen(t, a, 0)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		a.mu.Lock()
+		busy := a.busy
+		a.mu.Unlock()
+		if !busy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for cancelled turn to finish")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	a.mu.Lock()
+	joined := strings.Join(a.lines, "\n")
+	a.mu.Unlock()
+	if strings.Contains(joined, "agent: reply:first") || strings.Contains(joined, "agent: reply:second") {
+		t.Fatalf("queued messages should not have been dispatched after Ctrl-c:\n%s", joined)
+	}
+}
