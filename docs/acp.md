@@ -41,11 +41,13 @@ syntax highlighting, GFM tables, bold/italic/inline code and clickable links.
 A file link opens the file in the editor tab (`#L42`, `:42:5` and `#heading`
 suffixes work); external `http(s)://`/`mailto:` links open on the client.
 
-- `Enter` sends; `Shift-Enter`/`Alt-Enter` insert a newline.
+- `Enter` sends; `Shift-Enter`/`Alt-Enter` insert a newline. While the agent
+  is busy, `Enter` queues the message as a follow-up (see below).
 - `Esc` closes the tile while the agent keeps running; `×`/`Ctrl-q x` stop it.
 - Drag selects transcript text; `Ctrl-c` or right-click copies it to the
   system and the internal ACP clipboard; `Ctrl-v` inserts the internal
-  clipboard into the input. Without a selection `Ctrl-c` cancels the turn.
+  clipboard into the input. Without a selection `Ctrl-c` cancels the turn and
+  drops the queued follow-ups.
 - `Ctrl-g` toggles a full Vim editing mode for the input.
 
 `agents.md` lists every tile and panel action.
@@ -59,6 +61,10 @@ suffixes work); external `http(s)://`/`mailto:` links open on the client.
 /usage             print a non-blocking usage snapshot (works while busy)
 /model [name]      switch the model (interactive picker without an argument)
 /effort [level]    switch the thinking level (/thinking works too)
+/steer <message>   cancel the running turn and send the message next,
+                   ahead of any queued follow-ups
+/followup <msg>    queue a message for the next turn (same as Enter while busy)
+/queue clear       drop the queued follow-ups without touching the active turn
 ```
 
 `/clear` calls ACP `session/new` in the same process with the same `cwd`,
@@ -70,6 +76,24 @@ additionally fetches the account quota with `agy usage --json` (5s timeout,
 never blocks the running turn). `/model` and `/effort` switch a live session
 through `session/set_config_option` (with a `session/set_model` fallback for
 agents that only expose models).
+
+## Follow-up queue and steer
+
+ACP `session/prompt` is one synchronous turn with no native mid-turn steer,
+so ezh implements both sides:
+
+- **Follow-up queue (default).** Submitting a message while the agent is busy
+  appends it to a per-agent FIFO queue (`you (queued): <message>` in the
+  transcript) and the chat status shows `working · queued: N`. Each queued
+  message is sent as the next `session/prompt` automatically, in order, as
+  soon as the current turn returns. `/queue clear` drops the queue without
+  touching the active turn; `Ctrl-c` cancels the turn and drops the queue.
+- **Steer (explicit).** `/steer <message>` sends ACP `session/cancel`, waits
+  briefly (up to 5s) for the turn to stop, and sends the steering message as
+  the next prompt ahead of any queued follow-ups. If the agent ignores the
+  cancel, the message stays at the front of the pipeline and goes out when
+  the turn ends instead of racing a second prompt. Closing or exiting the
+  agent clears the queue.
 
 ## Permissions
 

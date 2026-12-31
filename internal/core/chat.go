@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -119,6 +120,8 @@ type chatState struct {
 	busy            bool
 	closed          bool
 	status          string
+	queued          int    // follow-up messages waiting for the busy turn
+	statusLine      string // cached status word; the render path must not allocate
 	active          bool
 	selection       chatSelection
 	clipboard       string
@@ -170,7 +173,8 @@ func (c *Core) ShowChat(id, title string, lines []string, busy bool, status stri
 	c.chat.goalCol = -1
 	c.chat.follow = true
 	c.chat.top = max(len(c.chat.lines)-1, 0)
-	state.status = c.chatStatusLine()
+	c.refreshChatStatusLine()
+	state.status = c.chat.statusLine
 	c.showPanel(state)
 }
 
@@ -264,6 +268,7 @@ func (c *Core) SetChatBusy(id string, busy bool, status string) {
 		if saved, ok := c.chatSnapshots[id]; ok {
 			saved.busy = busy
 			saved.status = status
+			refreshChatStatusLine(&saved)
 			c.chatSnapshots[id] = saved
 		}
 		return
@@ -273,6 +278,28 @@ func (c *Core) SetChatBusy(id string, busy bool, status string) {
 	}
 	c.chat.busy = busy
 	c.chat.status = status
+	c.refreshChatStatusLine()
+}
+
+// SetChatQueued records how many follow-up messages wait for the busy turn.
+// The chat status line shows the count (working · queued: N); the string is
+// cached here so rendering stays allocation-free.
+func (c *Core) SetChatQueued(id string, n int) {
+	if n < 0 {
+		n = 0
+	}
+	if c.chat.id != id {
+		if saved, ok := c.chatSnapshots[id]; ok {
+			saved.queued = n
+			refreshChatStatusLine(&saved)
+			c.chatSnapshots[id] = saved
+		}
+		return
+	}
+	// Track the count even while the window is hidden so reopening the
+	// chat shows the right number.
+	c.chat.queued = n
+	c.refreshChatStatusLine()
 }
 
 // CloseChat marks a conversation finished, usually because the agent exited.
@@ -282,8 +309,10 @@ func (c *Core) CloseChat(id, status string) {
 		if saved, ok := c.chatSnapshots[id]; ok {
 			saved.busy = false
 			saved.closed = true
+			saved.queued = 0
 			saved.vim = chatVimState{}
 			saved.status = status
+			refreshChatStatusLine(&saved)
 			if status != "" {
 				saved.lines = append(saved.lines, status)
 				saved.version++
@@ -297,8 +326,10 @@ func (c *Core) CloseChat(id, status string) {
 	}
 	c.chat.busy = false
 	c.chat.closed = true
+	c.chat.queued = 0
 	c.chat.vim = chatVimState{}
 	c.chat.status = status
+	c.refreshChatStatusLine()
 	if status != "" {
 		c.chat.lines = append(c.chat.lines, status)
 		c.chat.version++
@@ -553,22 +584,6 @@ func isChatConfigCommand(s string) bool {
 	return false
 }
 
-func isChatQueueCommand(s string) bool {
-	trimmed := strings.TrimSpace(s)
-	if !strings.HasPrefix(trimmed, "/") {
-		return false
-	}
-	name := trimmed[1:]
-	if idx := strings.IndexAny(name, " \t\n"); idx >= 0 {
-		name = name[:idx]
-	}
-	switch strings.ToLower(name) {
-	case "steer", "followup", "follow_up":
-		return true
-	}
-	return false
-}
-
 func (c *Core) submitChatInput() {
 	if c.chat.closed || c.chat.input == "" || c.chat.id == "" {
 		return
@@ -600,18 +615,17 @@ func (c *Core) submitChatInput() {
 		return
 	}
 	if c.chat.busy {
-		if isChatQueueCommand(c.chat.input) {
-			c.chatReq = &ChatRequest{Kind: ChatPrompt, ID: c.chat.id, Text: strings.TrimSpace(c.chat.input)}
-			c.chat.input = ""
-			c.chat.cursor = 0
-			c.chat.goalCol = -1
-			if c.chat.vim.active {
-				c.resetChatVimBuffer()
-			}
-			c.chat.follow = true
-			return
+		// While the agent works, every other submission becomes a
+		// follow-up: the server queues it (or handles /steer and
+		// /queue) and dispatches it after the running turn.
+		c.chatReq = &ChatRequest{Kind: ChatPrompt, ID: c.chat.id, Text: strings.TrimSpace(c.chat.input)}
+		c.chat.input = ""
+		c.chat.cursor = 0
+		c.chat.goalCol = -1
+		if c.chat.vim.active {
+			c.resetChatVimBuffer()
 		}
-		c.info("agent is busy (/usage works now, Ctrl-c cancels)")
+		c.chat.follow = true
 		return
 	}
 	c.chat.lines = append(c.chat.lines, "you: "+c.chat.input)
@@ -897,17 +911,25 @@ func (c *Core) chatRows() int {
 	return max(c.h-3, 1)
 }
 
-// chatStatusLine is the chat tile's status word (the title is rendered first).
-func (c *Core) chatStatusLine() string {
+// chatStatusLine is the chat tile's status word (the title is rendered
+// first). It returns a cached string so the render path never allocates.
+func (c *Core) chatStatusLine() string { return c.chat.statusLine }
+
+func (c *Core) refreshChatStatusLine() { refreshChatStatusLine(&c.chat) }
+
+func refreshChatStatusLine(st *chatState) {
 	switch {
-	case c.chat.closed:
-		return "agent exited"
-	case c.chat.busy:
-		return "working"
-	case c.chat.status != "":
-		return c.chat.status
+	case st.closed:
+		st.statusLine = "agent exited"
+	case st.busy && st.queued > 0:
+		st.statusLine = fmt.Sprintf("working · queued: %d", st.queued)
+	case st.busy:
+		st.statusLine = "working"
+	case st.status != "":
+		st.statusLine = st.status
+	default:
+		st.statusLine = "ready"
 	}
-	return "ready"
 }
 
 // chatInputRows is the number of rows needed to show the whole input in word-wrap mode.

@@ -75,6 +75,10 @@ type acpAgent struct {
 	models            *acp.SessionModels
 	usage             acpUsage
 	pendingFollowUp   string
+	// queue holds follow-up messages submitted while the agent is busy,
+	// in FIFO order. steerPending jumps ahead of the queue after /steer.
+	queue        []string
+	steerPending string
 }
 
 func (a *acpAgent) info() agent.Info {
@@ -486,12 +490,7 @@ func (s *Session) handleChatRequest(req core.ChatRequest) {
 	}
 	switch req.Kind {
 	case core.ChatPrompt:
-		a.mu.Lock()
-		run := !a.busy && !a.closed
-		a.mu.Unlock()
-		if run {
-			go a.prompt(req.Text)
-		}
+		a.handleChatPrompt(req.Text)
 	case core.ChatUsage:
 		go a.showUsage()
 	case core.ChatConfig:
@@ -499,7 +498,10 @@ func (s *Session) handleChatRequest(req core.ChatRequest) {
 	case core.ChatCancel:
 		a.mu.Lock()
 		a.pendingFollowUp = ""
+		a.queue = nil
+		a.steerPending = ""
 		a.mu.Unlock()
+		a.syncQueue()
 		a.cli.Cancel()
 		s.cancelApprovals(a.id)
 		s.cancelQuestions(a.id)
@@ -566,11 +568,39 @@ func (a *acpAgent) recordTurnUsageLocked(u acp.TurnUsage) {
 }
 
 func (a *acpAgent) prompt(text string) {
-	a.promptWithEcho(text, false)
+	a.runPrompt(text, false, false, false)
 }
 
 func (a *acpAgent) promptWithEcho(text string, echoToCore bool) {
+	a.runPrompt(text, echoToCore, false, false)
+}
+
+// runPrompt runs one turn. claimed reports whether the caller (drain or the
+// turn tail) already claimed the turn slot under the lock; skipEcho reports
+// whether the message was already echoed to the transcript when it was
+// captured (queued follow-up or steer).
+func (a *acpAgent) runPrompt(text string, echoToCore, skipEcho, claimed bool) {
 	trimmed := strings.TrimSpace(text)
+	local := trimmed == "/clear" || trimmed == "/usage" || strings.HasPrefix(trimmed, "/usage ")
+	if !local {
+		if _, _, isCfg := parseConfigCommand(text); isCfg {
+			local = true
+		}
+	}
+	if local && claimed {
+		// Local commands manage busy themselves; release the claimed turn
+		// slot before running one.
+		a.mu.Lock()
+		open := !a.closed
+		if open {
+			a.busy = false
+		}
+		a.mu.Unlock()
+		if open {
+			a.s.run(func(c *core.Core) { c.SetChatBusy(a.id, false, "") })
+			a.s.invalidateClients()
+		}
+	}
 	if trimmed == "/clear" {
 		a.clearSession()
 		return
@@ -585,8 +615,13 @@ func (a *acpAgent) promptWithEcho(text string, echoToCore bool) {
 	}
 	compactCmd, compactRest, isCompact := parseCompactCommand(text)
 	a.mu.Lock()
-	if a.busy || a.closed {
+	if a.closed {
 		a.mu.Unlock()
+		return
+	}
+	if !claimed && a.busy {
+		a.mu.Unlock()
+		a.enqueueFollowUp(text)
 		return
 	}
 	sendText := text
@@ -599,14 +634,16 @@ func (a *acpAgent) promptWithEcho(text string, echoToCore bool) {
 	a.usage.activeTask = status
 	a.usage.turnStartedAt = time.Now()
 	a.messageKey = ""
-	a.lines = append(a.lines, "you: "+text)
 	addBlank := a.replyNewline || strings.HasPrefix(text, "/")
-	if addBlank {
-		a.lines = append(a.lines, "")
+	if !skipEcho {
+		a.lines = append(a.lines, "you: "+text)
+		if addBlank {
+			a.lines = append(a.lines, "")
+		}
 	}
 	a.mu.Unlock()
 	a.s.run(func(c *core.Core) {
-		if echoToCore {
+		if echoToCore && !skipEcho {
 			c.ChatLine(a.id, "you: "+text)
 			if addBlank {
 				c.ChatLine(a.id, "")
@@ -623,7 +660,6 @@ func (a *acpAgent) promptWithEcho(text string, echoToCore bool) {
 	res, err := a.cli.PromptDetailed(ctx, sendText)
 
 	a.mu.Lock()
-	a.busy = false
 	a.lastTurnDur = time.Since(a.usage.turnStartedAt)
 	if a.usage.turnStartedAt.IsZero() {
 		a.lastTurnDur = 0
@@ -637,8 +673,13 @@ func (a *acpAgent) promptWithEcho(text string, echoToCore bool) {
 	}
 	a.usage.activeTask = ""
 	a.usage.turnStartedAt = time.Time{}
-	followUp := a.pendingFollowUp
-	a.pendingFollowUp = ""
+	// A steer message, a pending question answer, or a queued follow-up
+	// continues the turn: the agent stays busy and the continuation
+	// reuses this turn slot, so no submission can slip in between.
+	next, skipNext := a.popNextLocked()
+	if next == "" {
+		a.busy = false
+	}
 	if err == nil {
 		if isCompact {
 			a.usage.compactions++
@@ -668,7 +709,10 @@ func (a *acpAgent) promptWithEcho(text string, echoToCore bool) {
 	default:
 		a.line("— turn finished")
 	}
-	a.s.run(func(c *core.Core) { c.SetChatBusy(a.id, false, "") })
+	a.syncQueue()
+	if next == "" {
+		a.s.run(func(c *core.Core) { c.SetChatBusy(a.id, false, "") })
+	}
 	a.s.invalidateClients()
 	method := "acp.prompt"
 	detail := firstLine(text)
@@ -677,8 +721,10 @@ func (a *acpAgent) promptWithEcho(text string, echoToCore bool) {
 		detail = firstLine(sendText)
 	}
 	a.s.journal.Append(agent.Entry{Agent: a.id, Method: method, Detail: detail, Result: "ok"})
-	if followUp != "" {
-		go a.promptWithEcho(followUp, true)
+	if next != "" {
+		// pendingFollowUp (skipNext == false) echoes like a regular prompt;
+		// queued and steer messages were echoed when they were captured.
+		go a.runPrompt(next, !skipNext, skipNext, true)
 	}
 }
 
@@ -895,11 +941,14 @@ func (a *acpAgent) clearSession() {
 	a.lines = a.lines[:0]
 	a.messageKey = ""
 	a.busy = false
+	a.queue = nil
+	a.steerPending = ""
 	a.usage = acpUsage{sessionStartedAt: time.Now()}
 	a.mu.Unlock()
 	a.s.run(func(c *core.Core) {
 		c.ClearChat(a.id)
 		c.SetChatBusy(a.id, false, "")
+		c.SetChatQueued(a.id, 0)
 	})
 	a.s.invalidateClients()
 	a.s.journal.Append(agent.Entry{Agent: a.id, Method: "acp.session.new", Detail: "/clear", Result: "ok"})
@@ -1419,6 +1468,9 @@ func (a *acpAgent) exit(err error) {
 	}
 	a.closed = true
 	a.busy = false
+	a.pendingFollowUp = ""
+	a.queue = nil
+	a.steerPending = ""
 	a.exitCode = exitCode(err)
 	status := "agent exited"
 	if a.exitCode < 0 {

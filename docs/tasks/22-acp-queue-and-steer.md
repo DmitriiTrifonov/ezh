@@ -1,6 +1,6 @@
 # 22 — ACP Follow-Up Queue & Steer (`cancel` + Re-Prompt)
 
-- **Status:** todo
+- **Status:** done
 - **Priority:** medium
 - **Area:** Agents / ACP / UX
 - **Related:** `19-multi-agent-workspace.md`, `21-acp-permission-allow-always.md`
@@ -38,12 +38,17 @@ Standard ACP `session/prompt` is a single synchronous turn with no native mid-tu
 
 ## Acceptance Criteria
 
-- [ ] Sending a message while an ACP turn is active queues it and dispatches it automatically after the active turn returns.
-- [ ] Queue count is visible in the chat UI/status while messages are waiting, and `render` remains allocation-free.
-- [ ] `/steer <message>` cancels the active ACP turn, waits for stop, and dispatches the steering message before queued follow-ups.
-- [ ] Closing/exiting the agent while messages are queued does not hang or leak goroutines.
-- [ ] Tests cover: follow-up queue dispatch order, queue clear, `/steer` cancelling active turn and running before queued items, and clean shutdown; `go test ./...` and `gofmt -l .` pass.
+- [x] Sending a message while an ACP turn is active queues it and dispatches it automatically after the active turn returns.
+- [x] Queue count is visible in the chat UI/status while messages are waiting, and `render` remains allocation-free.
+- [x] `/steer <message>` cancels the active ACP turn, waits for stop, and dispatches the steering message before queued follow-ups.
+- [x] Closing/exiting the agent while messages are queued does not hang or leak goroutines.
+- [x] Tests cover: follow-up queue dispatch order, queue clear, `/steer` cancelling active turn and running before queued items, and clean shutdown; `go test ./...` and `gofmt -l .` pass.
 
 ## Progress Log
 
-- _Not started._
+- Implemented the follow-up queue and steer entirely server-side (core keeps owning UI state): `internal/server/acp_queue.go` adds the per-agent FIFO `acpAgent.queue` + `steerPending`, `/steer`/`/followup` routing via the existing `parseQueueCommand`, `/queue clear`, `enqueueFollowUp` (`you (queued): …` transcript line + `SetChatQueued` status push), `steer` (`session/cancel` + approval/question cancel, ≤5s stop wait, message stays at the pipeline front if the agent ignores the cancel), `popNextLocked` (steer > pending question answer > FIFO queue), `drain` (claims the turn under the lock) and `syncQueue`.
+- `internal/server/acp.go`: `promptWithEcho` became `runPrompt(text, echoToCore, skipEcho, claimed)`; the turn tail pops the next message under the same lock and keeps the turn slot claimed while a steer/queued continuation runs (no submission can slip in between); `ChatCancel`, `/clear` and agent exit clear the queue; `internal/core/chat.go` forwards every busy submit as `ChatPrompt`, caches the status line (`working · queued: N`, allocation-free render) and adds `SetChatQueued`.
+- Pi RPC native behavior untouched (`docs/tasks` scope note): a plain busy prompt gets a transcript hint instead of being silently dropped, since the core now forwards busy submits.
+- Tests: `internal/server/acp_test.go` fake agent learned `session/cancel` (cancellable slow task) and a `reply:` echo marker; new `TestACPFollowUpQueueDispatchesAfterTurn`, `TestACPQueueClearKeepsActiveTurn`, `TestACPSteerCancelsActiveTurnAndRunsBeforeQueue`, `TestACPQueueClearedOnAgentClose`; `internal/core/chat_test.go` busy-submit expectations updated plus queued status-line assertions; `internal/server/pirpc_test.go` asserts the busy hint.
+- Docs updated: `docs/acp.md` (commands + new “Follow-up queue and steer” section), `docs/agents.md` (identical to `docs/AGENTS.md`, shared inode), Russian `docs/ARCHITECTURE.md` §ACP.
+- Verified: `go test ./...`, `make check`, `gofmt -l .` pass; `go test -race` on the new queue/steer tests passes (two pre-existing `/usage`-while-busy tests are flaky under `-race` on the base commit too — 450ms fake task vs. race slowdown).
