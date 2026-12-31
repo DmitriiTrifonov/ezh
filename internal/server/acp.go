@@ -52,6 +52,7 @@ type acpAgent struct {
 	worktree     string
 	permissions  string
 	replyNewline bool
+	mcpServers   []acp.MCPServer
 	cli          *acp.Session
 	log          *os.File
 
@@ -197,10 +198,11 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 	if err != nil {
 		return agent.Info{}, err
 	}
+	mcpServers := s.agentMCPServers()
 	a := &acpAgent{
 		s: s, id: id, command: append([]string(nil), command...), dir: dir, worktree: worktree,
 		permissions: permissions, replyNewline: presetOpts.ReplyNewline, log: logFile,
-		usage: acpUsage{sessionStartedAt: time.Now()},
+		mcpServers: mcpServers, usage: acpUsage{sessionStartedAt: time.Now()},
 	}
 	title := strings.Join(display, " ") + " [" + id + "]"
 	if worktree != "" {
@@ -239,7 +241,7 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 	hello, err := cli.Initialize(ctx, acp.Implementation{Name: "ezh", Version: s.clientVersion()})
 	var sess acp.SessionInfo
 	if err == nil {
-		sess, err = cli.NewSessionDetailed(ctx, dir)
+		sess, err = cli.NewSessionDetailed(ctx, dir, mcpServers...)
 	}
 	if err != nil {
 		s.removeACP(id)
@@ -877,7 +879,7 @@ func (a *acpAgent) clearSession() {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	sess, err := a.cli.NewSessionDetailed(ctx, a.dir)
+	sess, err := a.cli.NewSessionDetailed(ctx, a.dir, a.mcpServers...)
 	cancel()
 	if err != nil {
 		a.mu.Lock()

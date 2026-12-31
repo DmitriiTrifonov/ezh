@@ -23,6 +23,72 @@ type Config struct {
 	Databases map[string]Database `toml:"databases"`
 	Plugins   Plugins             `toml:"plugins"`
 	Remote    Remote              `toml:"remote"`
+	SpannerCG SpannerCG           `toml:"spannercg"`
+}
+
+// SpannerCG configures the SpannerCG MCP server passed to ACP agents and
+// printed by `ezh mcp config --server spannercg`.
+type SpannerCG struct {
+	Enabled *bool             `toml:"enabled"`
+	Command []string          `toml:"command"`
+	Env     map[string]string `toml:"env"`
+	Tools   string            `toml:"tools"`
+}
+
+func (s SpannerCG) IsEnabled() bool {
+	return s.Enabled != nil && *s.Enabled
+}
+
+func (s SpannerCG) MCPCommand() []string {
+	if len(s.Command) > 0 {
+		return append([]string(nil), s.Command...)
+	}
+	return []string{"spannercg", "serve", "--mcp"}
+}
+
+func (s SpannerCG) MCPEnv() map[string]string {
+	out := make(map[string]string, len(s.Env)+1)
+	for k, v := range s.Env {
+		out[k] = v
+	}
+	if s.Tools != "" {
+		if _, ok := s.Env["SPANNERCG_MCP_TOOLS"]; !ok {
+			out["SPANNERCG_MCP_TOOLS"] = s.Tools
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// ResolveSpannerCG overlays project settings on global settings.
+func ResolveSpannerCG(global, project SpannerCG) SpannerCG {
+	out := SpannerCG{
+		Enabled: global.Enabled,
+		Tools:   global.Tools,
+	}
+	if project.Enabled != nil {
+		out.Enabled = project.Enabled
+	}
+	if len(project.Command) > 0 {
+		out.Command = append([]string(nil), project.Command...)
+	} else if len(global.Command) > 0 {
+		out.Command = append([]string(nil), global.Command...)
+	}
+	if len(global.Env) > 0 || len(project.Env) > 0 {
+		out.Env = make(map[string]string, len(global.Env)+len(project.Env))
+		for k, v := range global.Env {
+			out.Env[k] = v
+		}
+		for k, v := range project.Env {
+			out.Env[k] = v
+		}
+	}
+	if project.Tools != "" {
+		out.Tools = project.Tools
+	}
+	return out
 }
 
 // Database configures one connection shown in the database tool window
@@ -200,8 +266,9 @@ type Policy struct {
 // Project is the optional .ezh.toml in a project root. It never contains
 // machine state and is never created automatically.
 type Project struct {
-	Agents ProjectAgents   `toml:"agents"`
-	Tasks  map[string]Task `toml:"tasks"`
+	Agents    ProjectAgents   `toml:"agents"`
+	Tasks     map[string]Task `toml:"tasks"`
+	SpannerCG SpannerCG       `toml:"spannercg"`
 }
 
 // ProjectAgents is the [agents] section of .ezh.toml. Unlike config.toml it
@@ -546,6 +613,9 @@ func (c Config) validate(path string) error {
 	if _, err := ParseRPCPermissions(c.Agents.RPC.Permissions); err != nil {
 		return fmt.Errorf("%s: agents.rpc.permissions: %w", path, err)
 	}
+	if err := validateSpannerCG(path, "spannercg", c.SpannerCG); err != nil {
+		return err
+	}
 	for name, lang := range c.Languages {
 		if name == "" {
 			return fmt.Errorf("%s: languages: empty language name", path)
@@ -618,6 +688,18 @@ func (c Config) validate(path string) error {
 	for _, arg := range c.Remote.Args {
 		if arg == "" {
 			return fmt.Errorf("%s: remote.args: empty argument", path)
+		}
+	}
+	return nil
+}
+
+func validateSpannerCG(path, key string, s SpannerCG) error {
+	if len(s.Command) > 0 && strings.TrimSpace(s.Command[0]) == "" {
+		return fmt.Errorf("%s: %s.command must not start with an empty argument", path, key)
+	}
+	for name := range s.Env {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("%s: %s.env: variable name must not be empty", path, key)
 		}
 	}
 	return nil
@@ -744,6 +826,9 @@ func LoadProject(root string) (Project, error) {
 		if len(task.Command) == 0 || task.Command[0] == "" {
 			return p, fmt.Errorf("%s: tasks.%s.command must not be empty", path, name)
 		}
+	}
+	if err := validateSpannerCG(path, "spannercg", p.SpannerCG); err != nil {
+		return p, err
 	}
 	return p, nil
 }

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +75,17 @@ func TestACPHelperProcess(t *testing.T) {
 				},
 			})
 		case "session/new":
+			if path := os.Getenv("GO_WANT_ACP_MCP_FILE"); path != "" {
+				var p struct {
+					MCPServers json.RawMessage `json:"mcpServers"`
+				}
+				if json.Unmarshal(m.Params, &p) == nil {
+					if f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+						_, _ = f.Write(append(append([]byte(nil), p.MCPServers...), '\n'))
+						_ = f.Close()
+					}
+				}
+			}
 			res := map[string]any{"sessionId": "s1"}
 			if os.Getenv("GO_WANT_ACP_CONFIG") == "1" {
 				res["configOptions"] = []map[string]any{
@@ -324,6 +337,87 @@ func TestConfigOptionsAndSetConfigOption(t *testing.T) {
 	}
 	if !foundUpdate {
 		t.Fatalf("expected config_option_update notification, got %+v", updates)
+	}
+}
+
+func TestNewSessionDetailedMCPServers(t *testing.T) {
+	recordPath := filepath.Join(t.TempDir(), "mcp-servers.jsonl")
+	t.Setenv("GO_WANT_ACP_MCP_FILE", recordPath)
+
+	s, err := Start(Options{
+		Command: []string{os.Args[0], "-test.run=TestACPHelperProcess"},
+		Env:     []string{"GO_WANT_ACP_HELPER=1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := s.Initialize(ctx, Implementation{Name: "ezh", Version: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	input := MCPServer{Name: "bare", Command: "bare-cmd"}
+	full := MCPServer{
+		Name: "spannercg", Command: "spannercg", Args: []string{"serve", "--mcp"},
+		Env: []MCPEnvVar{{Name: "B", Value: "2"}, {Name: "A", Value: "1"}},
+	}
+	if _, err := s.NewSessionDetailed(ctx, t.TempDir(), input, full); err != nil {
+		t.Fatal(err)
+	}
+	if input.Args != nil || input.Env != nil {
+		t.Fatalf("NewSessionDetailed mutated caller entry: %+v", input)
+	}
+	if _, err := s.NewSessionDetailed(ctx, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.NewSession(ctx, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("recorded %d requests, want 3: %s", len(lines), data)
+	}
+
+	var first []map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(lines[0]), &first); err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 2 {
+		t.Fatalf("first servers = %s", lines[0])
+	}
+	if string(first[0]["args"]) != "[]" || string(first[0]["env"]) != "[]" {
+		t.Fatalf("nil args/env were not normalized to []: %s", lines[0])
+	}
+	var gotFull MCPServer
+	one, _ := json.Marshal(first[1])
+	if err := json.Unmarshal(one, &gotFull); err != nil {
+		t.Fatal(err)
+	}
+	if gotFull.Name != "spannercg" || gotFull.Command != "spannercg" ||
+		!reflect.DeepEqual(gotFull.Args, full.Args) || !reflect.DeepEqual(gotFull.Env, full.Env) {
+		t.Fatalf("full server = %+v, want %+v", gotFull, full)
+	}
+	for _, key := range []string{"name", "command", "args", "env"} {
+		if _, ok := first[1][key]; !ok {
+			t.Fatalf("missing %q in %s", key, one)
+		}
+	}
+	var keys map[string]any
+	_ = json.Unmarshal(one, &keys)
+	if len(keys) != 4 {
+		t.Fatalf("unexpected extra fields (such as type): %s", one)
+	}
+	for _, line := range lines[1:] {
+		if strings.TrimSpace(line) != "[]" {
+			t.Fatalf("mcpServers without servers = %s, want []", line)
+		}
 	}
 }
 

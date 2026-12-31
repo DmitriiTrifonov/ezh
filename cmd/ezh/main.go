@@ -407,6 +407,7 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 		Languages: cfg.Languages,
 		Debuggers: cfg.Debuggers,
 		Databases: cfg.Databases,
+		SpannerCG: cfg.SpannerCG,
 		Version:   version,
 		Notify:    agent.NotifySystem,
 	})
@@ -495,53 +496,131 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func mcpConfigCmd(args []string, stdout, stderr io.Writer) int {
+	const usageLine = "usage: ezh mcp config [--session <s>] [--agent <name>] [--client antigravity|agy] [--server ezh|spannercg|all]"
 	fs := flag.NewFlagSet("mcp config", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprintln(stderr, usageLine) }
 	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
 	agentFlag := fs.String("agent", "", "agent identity to put in the snippet")
 	clientFlag := fs.String("client", "", "print setup for a known client: antigravity or agy")
+	serverFlag := fs.String("server", "ezh", "MCP server(s) to include: ezh, spannercg or all")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: ezh mcp config [--session <s>] [--agent <name>] [--client antigravity|agy]")
+		fs.Usage()
 		return 2
 	}
-	name, err := namedSession(*nameFlag)
-	if err != nil {
-		fmt.Fprintln(stderr, "ezh mcp config:", err)
+	serverName := *serverFlag
+	switch serverName {
+	case "ezh", "spannercg", "all":
+	default:
+		fmt.Fprintf(stderr, "ezh mcp config: unknown server %q (supported: ezh, spannercg, all)\n", serverName)
+		fs.Usage()
 		return 2
 	}
-	client := strings.ToLower(*clientFlag)
-	if client != "" && client != "generic" {
-		switch client {
-		case "antigravity", "agy":
+	if serverName == "ezh" {
+		name, err := namedSession(*nameFlag)
+		if err != nil {
+			fmt.Fprintln(stderr, "ezh mcp config:", err)
+			return 2
+		}
+		client := strings.ToLower(*clientFlag)
+		if client != "" && client != "generic" {
+			if client != "antigravity" && client != "agy" {
+				fmt.Fprintf(stderr, "ezh mcp config: unknown client %q (supported: antigravity, agy)\n", client)
+				return 2
+			}
 			identity := *agentFlag
 			if identity == "" {
 				identity = "antigravity"
 			}
 			fmt.Fprintf(stdout, "agy mcp add ezh -- ezh mcp --session %s --agent %s\n", name, identity)
 			return 0
-		default:
-			fmt.Fprintf(stderr, "ezh mcp config: unknown client %q (supported: antigravity, agy)\n", client)
+		}
+		argsOut := []string{"mcp", "--session", name}
+		if *agentFlag != "" {
+			argsOut = append(argsOut, "--agent", *agentFlag)
+		}
+		snippet := struct {
+			Servers map[string]struct {
+				Command string   `json:"command"`
+				Args    []string `json:"args"`
+			} `json:"mcpServers"`
+		}{Servers: map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		}{
+			"ezh": {Command: "ezh", Args: argsOut},
+		}}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(snippet); err != nil {
+			fmt.Fprintln(stderr, "ezh mcp config:", err)
+			return 1
+		}
+		return 0
+	}
+
+	client := strings.ToLower(*clientFlag)
+	if client != "" && client != "generic" && client != "antigravity" && client != "agy" {
+		fmt.Fprintf(stderr, "ezh mcp config: unknown client %q (supported: antigravity, agy)\n", client)
+		return 2
+	}
+	if *nameFlag != "" {
+		if _, err := namedSession(*nameFlag); err != nil {
+			fmt.Fprintln(stderr, "ezh mcp config:", err)
 			return 2
 		}
 	}
-	argsOut := []string{"mcp", "--session", name}
-	if *agentFlag != "" {
-		argsOut = append(argsOut, "--agent", *agentFlag)
+	p, err := config.Resolve(config.OSEnv)
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh mcp config:", err)
+		return 1
 	}
-	snippet := struct {
-		Servers map[string]struct {
-			Command string   `json:"command"`
-			Args    []string `json:"args"`
-		} `json:"mcpServers"`
-	}{Servers: map[string]struct {
+	cfg, err := config.Load(p.ConfigFile())
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh mcp config:", err)
+		return 1
+	}
+	proj, err := config.LoadProject(".")
+	if err != nil {
+		fmt.Fprintln(stderr, "ezh mcp config:", err)
+		return 1
+	}
+	sp := config.ResolveSpannerCG(cfg.SpannerCG, proj.SpannerCG)
+
+	type ezhEntry struct {
 		Command string   `json:"command"`
 		Args    []string `json:"args"`
-	}{
-		"ezh": {Command: "ezh", Args: argsOut},
-	}}
+	}
+	type spannerCGEntry struct {
+		Command string            `json:"command"`
+		Args    []string          `json:"args"`
+		Env     map[string]string `json:"env,omitempty"`
+	}
+	servers := map[string]any{}
+	if serverName == "all" {
+		name, err := namedSession(*nameFlag)
+		if err != nil {
+			fmt.Fprintln(stderr, "ezh mcp config:", err)
+			return 2
+		}
+		argsOut := []string{"mcp", "--session", name}
+		if *agentFlag != "" {
+			argsOut = append(argsOut, "--agent", *agentFlag)
+		}
+		servers["ezh"] = ezhEntry{Command: "ezh", Args: argsOut}
+	}
+	if serverName == "spannercg" || sp.IsEnabled() {
+		cmd := sp.MCPCommand()
+		servers["spannercg"] = spannerCGEntry{
+			Command: cmd[0], Args: append([]string{}, cmd[1:]...), Env: sp.MCPEnv(),
+		}
+	}
+	snippet := struct {
+		Servers map[string]any `json:"mcpServers"`
+	}{Servers: servers}
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(snippet); err != nil {
@@ -710,6 +789,8 @@ Usage:
   ezh mcp config --session <s> print an MCP server configuration snippet
   ezh mcp config --client antigravity|agy
                               print the agy mcp add command for Antigravity
+  ezh mcp config --server ezh|spannercg|all
+                              choose the MCP server(s) in the printed snippet
   ezh agent run [...] -- cmd  run an agent inside a session
   ezh agent acp [...] -- cmd  run an ACP agent in a chat window
                               (--permissions ask|semi|auto controls prompts)

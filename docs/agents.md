@@ -20,6 +20,69 @@ It prints `agy mcp add ezh -- ezh mcp --session myproj --agent antigravity`; run
 
 The bridge exposes `session_info`, `buffer_list`/`buffer_read`/`buffer_edit`/`buffer_save`, `ui_reveal`/`ui_notify`/`ui_ask`, `diagnostics_get`, `lsp_hover`/`lsp_definition`/`lsp_references`/`lsp_rename`, `lsp_code_actions`/`lsp_apply_code_action`, `git_status`/`git_diff`/`git_stage`/`git_commit`, `task_list`/`task_run`/`task_output`, and the `debug_*` tools. LSP tools work on buffers that are open in the session; `diagnostics_get` with an empty path returns problems for every open buffer. `ui_ask` blocks until a human answers and survives client detach; `ezh mcp --agent kimi` names the connection for policies and the action log.
 
+### SpannerCG MCP server
+
+SpannerCG (`github.com/cloudspannerecosystem/spannercg`) exposes `spannercg_explore` and `spannercg_list_repos` over Google Cloud Spanner or local Spanner Omni. It requires **Node.js >= 22.16.0** (it uses `node:sqlite` with FTS5). If the default `node` on `PATH` is older than 22.16.0, prepend a Node 22+ bin directory in `env.PATH` or point `command` at an absolute binary/wrapper that uses Node 22+.
+
+Configure `[spannercg]` in `~/.ezh/config/config.toml` and optionally override it per project in `.ezh.toml`:
+
+```toml
+[spannercg]
+enabled = true
+# default: command = ["spannercg", "serve", "--mcp"]
+command = ["spannercg", "serve", "--mcp"]
+tools = "explore,node,callers" # optional SPANNERCG_MCP_TOOLS
+
+[spannercg.env]
+PATH = "/opt/homebrew/opt/node@22/bin:/usr/bin:/bin"
+# SPANNERCG_MCP_TOOLS in env takes precedence over tools when both are set
+```
+
+Project `enabled`, `command`, and non-empty `tools` override global values; `env` tables are merged with project keys winning. When `enabled = true`, ezh passes SpannerCG directly to every ACP agent in `session/new` `mcpServers` (`{ "name": "spannercg", "command": ..., "args": [...], "env": [{"name": ..., "value": ...}] }`, with `args`/`env` always arrays) and re-applies the same list when `/clear` starts a new ACP session. The ACP agent starts the SpannerCG process itself; ezh does not start it separately.
+
+For PTY or external MCP agents, print a standard `mcpServers` snippet without needing a running session:
+
+```sh
+ezh mcp config --server spannercg
+```
+
+Example output with the config above:
+
+```json
+{
+  "mcpServers": {
+    "spannercg": {
+      "command": "spannercg",
+      "args": [
+        "serve",
+        "--mcp"
+      ],
+      "env": {
+        "PATH": "/opt/homebrew/opt/node@22/bin:/usr/bin:/bin",
+        "SPANNERCG_MCP_TOOLS": "explore,node,callers"
+      }
+    }
+  }
+}
+```
+
+`--server spannercg` prints the `spannercg` entry even when `enabled` is false or unset. `--server all` prints `ezh` plus `spannercg` only when `enabled = true`; `--server ezh` (the default) is unchanged. With `--client antigravity|agy`, `--server spannercg` and `--server all` also print the standard JSON `mcpServers` block, which Antigravity reads from `.agents/mcp_config.json` (merge it into that file yourself). ezh never edits another agent's configuration file.
+
+#### Local Spanner Omni setup on this dev machine
+
+This repo (`spannercg.json` with `"repoId": "DmitriiTrifonov/ezh"`) is onboarded to a local Spanner Omni container and `.ezh.toml` enables `[spannercg]`. The container runs `start-single-server --listen-addresses 0.0.0.0` published with `-p 15000:15000` (instead of `--network host`, so Docker Desktop host networking does not need to be enabled) on named volume `spannercg-omni` with `--restart unless-stopped`. If MCP or CLI calls fail with `ECONNREFUSED` on `localhost:15000`, run `docker start spannercg-omni` and wait for `Spanner is ready` in `docker logs spannercg-omni`. Machine connection coordinates live in `~/.config/spannercg/config.json` (`backend: "omni"`); only `repoId` and corpus excludes belong in committed `spannercg.json` (`.spannercg/` holds a local scratch SQLite DB and stays out of git).
+
+On this machine the default `node` is `v22.15.0` (rejected by SpannerCG's version check); nvm Node `v24.21.0` is at `~/.nvm/versions/node/v24.21.0/bin`. `~/.ezh/config/config.toml` points `command` at `~/.nvm/versions/node/v24.21.0/bin/spannercg` (`serve`, `--mcp`) and sets `env.PATH` with that directory first. For CLI runs prepend it yourself:
+
+```sh
+export PATH="$HOME/.nvm/versions/node/v24.21.0/bin:$PATH"
+spannercg explore "<question>"   # or: spannercg repos, spannercg sync
+```
+
+SpannerCG was indexed with `--store-source` and without SCIP (best-effort name references); `spannercg index --scip ...` adds compiler-exact references, and `spannercg sync` updates changed files. Set `[spannercg] tools` (or `SPANNERCG_MCP_TOOLS` inside `env`) to expose extra MCP tools such as `explore,node,search,callers`; by default only `spannercg_explore` is advertised.
+
+Implementation wiring: `config.ResolveSpannerCG` merges global and project `[spannercg]` (project `enabled`/`command`/`tools` win, `env` maps merge); `server.agentMCPServers` returns the single `spannercg` `acp.MCPServer` (`env` sorted by name) when enabled, stored immutably on `acpAgent.mcpServers` (`a.mcpServers`) and passed to `NewSessionDetailed` for both the initial `session/new` and `/clear` (`clearSession`). See `docs/ARCHITECTURE.md` for the Russian design summary.
+
 ## Running agents in tiled panels
 
 Start and manage an agent from inside ezh:
@@ -106,3 +169,12 @@ dir = "internal"
 Right-click the `✦` agent icon or the `⚙ N agents` status indicator to switch between PTY and ACP agents or group them by dock side. Grouped agents share one tile with a tab strip: click a tab to activate it. Right-click an agent tab or its status bar to attach it to the group or detach it into a separate tile. PTY and ACP tabs can share a group; inactive agents keep running, hidden PTYs keep their last size, and each ACP chat retains its transcript, draft input and scroll position. Opening a second ACP agent automatically groups the visible chats instead of replacing the previous one.
 
 `F10` returns keyboard focus to the editor without hiding agent panels; from a full-screen panel it restores the tiled layout. `:agent full` (or `Ctrl-q f` in a panel) expands the focused panel to the whole screen, and repeating the command tiles it back. The wheel and `Shift-PgUp`/`Shift-PgDn` scroll the panel history; when the agent app enables mouse reporting, wheel events are forwarded to it so full-screen TUIs scroll their own transcript. `:set mouse=off` releases mouse capture so the surrounding terminal can select text natively; `:set mouse=on` takes the pointer back. `Space i` focuses or cycles visible panels, or opens the agent list when none are visible. In a focused panel, `Ctrl-q i` cycles panels, `Ctrl-q a` hides the panel without stopping its process, and `Ctrl-q d` detaches the TUI. When an agent exits, focus returns to the editor but its final screen remains visible; `ezh agent show <id>` can reopen it from a shell. `:agent log <id>` opens the structured action log written to `$EZH_HOME/state/agents/`.
+
+## Developer notes
+
+- PTY presets only expand an explicit name: `kimi` → `kimi` (ACP `kimi acp`), `antigravity`/`agy` → `agy` (ACP `agy acp`), `opencode` → `opencode` (ACP `opencode acp`), `pi` → `pi` (RPC `pi --mode rpc`). A known-CLI preset is never a default; `agents.default` is only used when the user sets it, and an explicit command after `--` overrides it. The optional authenticated Claude WebSocket bridge in `internal/agent` is disabled by default.
+- PTY agent internals: `internal/term` owns PTYs and immutable VT frames; `internal/agent` owns server-side agents, review IPC and the optional Claude bridge. Agent panels forward clicks/drag/release and wheel to the app when it enables mouse reporting (`:set mouse=off` releases capture for native text selection). A `×` button in the panel's status bar or `Ctrl-q x` stops the focused agent (`:agent close`), while `Ctrl`+right-click hides a panel without stopping it; hidden running panels show as clickable chips in the editor status line, which reopen them. When an agent exits, its panel closes and focus returns to the editor, and an `ezh agent run` client detaches back to its shell; `ezh agent show` can reopen its final screen. `y`/`n` answer a Claude diff.
+- Policies and edits: policies live in `config.Agents`/`config.ProjectAgents` and gate MCP/ACP connections through the per-connection `rpc.Middleware`; `propose` edits are tracked in `core.changeset` and reviewed with `:agent review`, while `direct` applies immediately.
+- ACP internals: `internal/acp` is a JSON-RPC-over-stdio client; `internal/server/acp.go` owns ACP sessions and their chat transcript, and `core.chat` renders it in a tile. `agent.Info.Kind` is `pty`, `acp` or `rpc`. PTY auto diff review cannot answer prompts inside the terminal application and resets when the process exits or the session stops.
+- Pi RPC internals: `internal/pirpc` is the Pi JSONL RPC client (strict LF framing, orderly stdin-EOF shutdown) and `internal/server/pirpc.go` drives Pi conversations inside the shared `panelChat` tile (`agent.Info.Kind = "rpc"`). `EZH_PI_REAL=1 go test ./internal/pirpc ./internal/server -run TestRealPi` checks a local `pi` binary. Questions (`ui.ask`), tasks (`internal/task`), desktop notifications and the JSONL action journal are server-owned and must stay off the core goroutine.
+- Integration tests use real Unix and WebSocket connections and set both `EZH_HOME` and `CLAUDE_CONFIG_DIR` to temp dirs; `EZH_AGY_REAL=1 go test ./internal/acp -run TestRealAntigravity` checks a signed-in Antigravity CLI.

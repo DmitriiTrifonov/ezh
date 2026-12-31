@@ -388,20 +388,43 @@ func (s *Session) Initialize(ctx context.Context, client Implementation) (Initia
 	return out, err
 }
 
-// NewSession creates a conversation rooted at cwd. No MCP servers are
-// advertised: the agent edits files in its working directory directly.
+// MCPEnvVar is one environment variable for an ACP MCP server.
+type MCPEnvVar struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// MCPServer describes a stdio MCP server passed to an ACP agent in session/new.
+type MCPServer struct {
+	Name    string      `json:"name"`
+	Command string      `json:"command"`
+	Args    []string    `json:"args"`
+	Env     []MCPEnvVar `json:"env"`
+}
+
+// NewSession creates a conversation rooted at cwd without MCP servers.
 func (s *Session) NewSession(ctx context.Context, cwd string) (string, error) {
 	info, err := s.NewSessionDetailed(ctx, cwd)
 	return info.SessionID, err
 }
 
-// NewSessionDetailed creates a conversation rooted at cwd and returns the full
-// session metadata, including advertised configOptions and models.
-func (s *Session) NewSessionDetailed(ctx context.Context, cwd string) (SessionInfo, error) {
+// NewSessionDetailed creates a conversation rooted at cwd with the given MCP
+// servers and returns the full session metadata, including configOptions and models.
+func (s *Session) NewSessionDetailed(ctx context.Context, cwd string, mcpServers ...MCPServer) (SessionInfo, error) {
+	servers := make([]MCPServer, len(mcpServers))
+	for i, server := range mcpServers {
+		servers[i] = server
+		if servers[i].Args == nil {
+			servers[i].Args = []string{}
+		}
+		if servers[i].Env == nil {
+			servers[i].Env = []MCPEnvVar{}
+		}
+	}
 	var out SessionInfo
 	if err := s.request(ctx, "session/new", map[string]any{
 		"cwd":        cwd,
-		"mcpServers": []any{},
+		"mcpServers": servers,
 	}, &out); err != nil {
 		return SessionInfo{}, err
 	}

@@ -39,3 +39,7 @@ launch = { program = "${file}" }
 ```
 
 `${file}`, `${fileDir}` and `${workspace}` are expanded in launch and attach arguments. `debug.status`, `debug.breakpoints`, `debug.start/stop/continue/step`, `debug.stack/variables/evaluate` are exposed through the Core API and the `debug_*` MCP tools; `debug.changed` reports pauses and restarts. `EZH_DAP_REAL=1 go test ./internal/dap -run TestRealDelve` checks a real `dlv dap` when it is installed.
+
+## Implementation notes
+
+`internal/dap` is the DAP transport (Content-Length JSON over stdio or TCP) and `internal/server/debug.go` owns the adapter process; the core only records `core.DebugRequest` and renders state, so `stackTrace`/`scopes`/`variables`/`evaluate` never run on the core goroutine. `[debuggers.<name>]` selects an adapter by extension; Go defaults to `dlv dap` with `program = "${fileDir}"`. Start order is initialize → launch/attach → initialized → setBreakpoints → configurationDone. Breakpoints live in core, and the Debug tile and gutter are core-rendered. Tests use a fake stdio adapter.

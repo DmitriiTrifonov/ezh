@@ -42,6 +42,10 @@ func TestMCPConfig(t *testing.T) {
 	if server.Command != "ezh" || len(server.Args) != 3 || server.Args[0] != "mcp" || server.Args[2] != "project" {
 		t.Fatalf("server config: %+v", server)
 	}
+	wantExact := "{\n  \"mcpServers\": {\n    \"ezh\": {\n      \"command\": \"ezh\",\n      \"args\": [\n        \"mcp\",\n        \"--session\",\n        \"project\"\n      ]\n    }\n  }\n}\n"
+	if stdout.String() != wantExact {
+		t.Fatalf("default snippet changed:\n%s\nwant:\n%s", stdout.String(), wantExact)
+	}
 }
 
 func TestMCPSessionFromEnvironment(t *testing.T) {
@@ -53,6 +57,156 @@ func TestMCPSessionFromEnvironment(t *testing.T) {
 	if name != "agent-session" {
 		t.Fatalf("session %q", name)
 	}
+}
+
+type testMCPSnippetServer struct {
+	Command string            `json:"command"`
+	Args    []string          `json:"args"`
+	Env     map[string]string `json:"env"`
+}
+
+func decodeTestMCPSnippet(t *testing.T, out string) map[string]testMCPSnippetServer {
+	t.Helper()
+	var snippet struct {
+		Servers map[string]testMCPSnippetServer `json:"mcpServers"`
+	}
+	if err := json.Unmarshal([]byte(out), &snippet); err != nil {
+		t.Fatalf("invalid JSON %q: %v", out, err)
+	}
+	return snippet.Servers
+}
+
+func TestMCPConfigSpannerCGAndAll(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("EZH_HOME", home)
+	t.Setenv("EZH_SESSION", "")
+	configDir := filepath.Join(home, "config")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	globalTOML := `
+[spannercg]
+enabled = true
+command = ["custom-sp", "serve", "--mcp"]
+tools = "explore,node"
+env = { PATH = "/opt/node22/bin", TOKEN_FILE = "/tmp/tok" }
+`
+	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(globalTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workDir := t.TempDir()
+	t.Chdir(workDir)
+
+	t.Run("spannercg only works without session", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"mcp", "config", "--server", "spannercg"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		servers := decodeTestMCPSnippet(t, stdout.String())
+		sp, ok := servers["spannercg"]
+		if !ok || len(servers) != 1 {
+			t.Fatalf("servers = %+v, want only spannercg", servers)
+		}
+		if sp.Command != "custom-sp" || strings.Join(sp.Args, " ") != "serve --mcp" ||
+			sp.Env["PATH"] != "/opt/node22/bin" || sp.Env["TOKEN_FILE"] != "/tmp/tok" || sp.Env["SPANNERCG_MCP_TOOLS"] != "explore,node" {
+			t.Fatalf("spannercg entry = %+v", sp)
+		}
+	})
+
+	t.Run("all includes ezh and enabled spannercg", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"mcp", "config", "--server", "all", "--session", "project", "--agent", "agy"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		servers := decodeTestMCPSnippet(t, stdout.String())
+		if len(servers) != 2 {
+			t.Fatalf("servers = %+v", servers)
+		}
+		ezh := servers["ezh"]
+		if ezh.Command != "ezh" || strings.Join(ezh.Args, " ") != "mcp --session project --agent agy" || ezh.Env != nil {
+			t.Fatalf("ezh entry = %+v", ezh)
+		}
+		if _, ok := servers["spannercg"]; !ok {
+			t.Fatalf("missing spannercg in %+v", servers)
+		}
+	})
+
+	t.Run("antigravity client with spannercg still prints JSON", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"mcp", "config", "--server", "spannercg", "--client", "antigravity"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		if strings.HasPrefix(stdout.String(), "agy ") {
+			t.Fatalf("printed agy command instead of JSON: %q", stdout.String())
+		}
+		servers := decodeTestMCPSnippet(t, stdout.String())
+		if len(servers) != 1 || servers["spannercg"].Command != "custom-sp" {
+			t.Fatalf("servers = %+v", servers)
+		}
+	})
+
+	t.Run("project ezh toml merge and disabled filtering", func(t *testing.T) {
+		projectTOML := "[spannercg]\nenabled = false\ncommand = [\"proj-sp\"]\nenv = { EXTRA = \"1\" }\n"
+		if err := os.WriteFile(filepath.Join(workDir, ".ezh.toml"), []byte(projectTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"mcp", "config", "--server", "all", "--session", "project"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		if servers := decodeTestMCPSnippet(t, stdout.String()); len(servers) != 1 {
+			t.Fatalf("all included disabled spannercg: %+v", servers)
+		}
+
+		stdout.Reset()
+		stderr.Reset()
+		if code := run([]string{"mcp", "config", "--server", "spannercg"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		servers := decodeTestMCPSnippet(t, stdout.String())
+		sp := servers["spannercg"]
+		if len(servers) != 1 || sp.Command != "proj-sp" || sp.Env["PATH"] != "/opt/node22/bin" || sp.Env["EXTRA"] != "1" {
+			t.Fatalf("explicit spannercg with disabled config = %+v", servers)
+		}
+		if err := os.Remove(filepath.Join(workDir, ".ezh.toml")); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("default command when enabled without command", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte("[spannercg]\nenabled = true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"mcp", "config", "--server", "spannercg"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		sp := decodeTestMCPSnippet(t, stdout.String())["spannercg"]
+		if sp.Command != "spannercg" || strings.Join(sp.Args, " ") != "serve --mcp" || sp.Env != nil {
+			t.Fatalf("default spannercg snippet = %+v", sp)
+		}
+		if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(globalTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("invalid server and invalid config", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"mcp", "config", "--server", "bogus"}, &stdout, &stderr); code != 2 {
+			t.Fatalf("unknown server exit = %d", code)
+		}
+		if !strings.Contains(stderr.String(), "unknown server") || !strings.Contains(stderr.String(), "ezh|spannercg|all") {
+			t.Fatalf("unknown server stderr = %q", stderr.String())
+		}
+		if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte("[spannercg]\ncommand = [\"\"]\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stdout.Reset()
+		stderr.Reset()
+		if code := run([]string{"mcp", "config", "--server", "spannercg"}, &stdout, &stderr); code != 1 {
+			t.Fatalf("invalid config exit = %d, stderr %q", code, stderr.String())
+		}
+	})
 }
 
 func TestMCPConfigAntigravity(t *testing.T) {

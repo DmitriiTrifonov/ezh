@@ -120,3 +120,7 @@ selected statement. The query history (up to 200 entries) is appended to
   superseded query can never paint over a newer one.
 
 Core API/MCP tools for databases are not implemented yet.
+
+## Implementation notes
+
+`internal/db` wraps the `psql`, `mysql` and `sqlite3` CLIs. The core only records `core.DBRequest` (`DBQuery`/`DBCancel`/`DBSchema`) and renders the `panelDB` tile; `internal/server/db.go` runs the CLI off the core goroutine with a per-connection manager, cancels via `Manager.Cancel`, drops stale responses by sequence number and appends SQL to `Paths.State/databases/history.jsonl`. Result rows are capped (1000×200) and rendered allocation-free. Tests use fake CLI scripts; `EZH_DB_REAL=1 go test ./internal/db -run TestRealSQLite` checks a real `sqlite3`.

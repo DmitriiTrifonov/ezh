@@ -41,6 +41,7 @@ type Options struct {
 	Languages map[string]config.Language
 	Debuggers map[string]config.Debugger // DAP adapters by name; defaults when nil
 	Databases map[string]config.Database // database tool window connections
+	SpannerCG config.SpannerCG
 	// Version is the ezh version ACP agents see in clientInfo; empty means
 	// "dev", so an agent that requires the field still connects.
 	Version string

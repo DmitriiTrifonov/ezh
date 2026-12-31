@@ -51,3 +51,7 @@ Keep the list declarative and let `sync` enforce it:
 [plugins]
 install = ["github.com/user/ezh-harpoon@v1.2.0", "gitlab.com/x/y"]
 ```
+
+## Implementation notes
+
+`internal/plugin` installs from git and keeps exact SHAs in `Paths.Config/plugins.lock`. Lua plugins run in their own goroutine (gopher-lua; no `io`/`os`/`package`/`loadfile`), register commands and keymaps through the server's `plugin.API` adapter, and call back into core only via `Session.run/call`; capabilities are enforced per `ezh.*` call. Core records `core.PluginRequest` from `:command`/keymaps and the server drains it off the core loop. `buffer.changed`/`buffer.saved` events are version-based. Process plugins use the normal Core API, and plugins may write only under `Paths.Data/<name>`.

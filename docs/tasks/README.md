@@ -8,11 +8,11 @@ Master index for planned post-M12 features and improvements. Each task has its o
 
 ## Summary
 
-- **Total tasks:** 22
-- **Done:** 5 / 22 (`03`, `15`, `16`, `20`, `21`)
+- **Total tasks:** 23
+- **Done:** 6 / 23 (`03`, `15`, `16`, `20`, `21`, `23`)
 - **In progress:** 0
 - **High priority:** 4 (`01`, `02`, `03`, `09`)
-- **Medium priority:** 10 (`04`, `05`, `06`, `07`, `11`, `12`, `16`, `19`, `21`, `22`)
+- **Medium priority:** 11 (`04`, `05`, `06`, `07`, `11`, `12`, `16`, `19`, `21`, `22`, `23`)
 - **Low priority:** 8 (`08`, `10`, `13`, `14`, `15`, `17`, `18`, `20`)
 
 ## Task Board
@@ -43,6 +43,7 @@ Master index for planned post-M12 features and improvements. Each task has its o
 | [ ] | 10 | [Per-Client UI State (True Multi-Client)](10-multi-client-ui.md) | low | Server / Client / Core | `todo` | — |
 | [ ] | 11 | [Git Commit Graph, Agent Session History & Worktree Review Hub](11-git-graph-agent-history.md) | medium | Git / Agents / Chat | `todo` | related `09`, `16`, `19` |
 | [ ] | 19 | [Multi-Agent Workspace, Handoffs & Optional Delegation](19-multi-agent-workspace.md) | medium | Agents / MCP / Core API / UI | `todo` | related `09`, `11`, `16`; skip for local model benchmarks |
+| [x] | 23 | [SpannerCG MCP Integration](23-spannercg.md) | medium | Agents / MCP / ACP | `done` | related `09` |
 
 ### 4. Extensibility & Ecosystem
 

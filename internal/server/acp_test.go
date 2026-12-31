@@ -109,6 +109,12 @@ func TestACPServerHelperProcess(t *testing.T) {
 				},
 			})
 		case "session/new":
+			if path := os.Getenv("EZH_TEST_ACP_MCP_FILE"); path != "" {
+				if f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+					_, _ = f.Write(append(append([]byte(nil), m.Params...), '\n'))
+					_ = f.Close()
+				}
+			}
 			sessionCount++
 			sessionID = fmt.Sprintf("s%d", sessionCount)
 			res := map[string]any{"sessionId": sessionID}

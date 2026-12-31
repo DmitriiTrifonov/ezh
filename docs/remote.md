@@ -22,3 +22,7 @@ ezh = "ezh"          # remote executable, or an absolute path
 ```
 
 If non-interactive SSH does not see `ezh` in `PATH`, set `remote.ezh` to its absolute path on the remote host. `--ssh-arg` adds one more argument for a single invocation. `ezh bridge` is the remote-side relay used by `ezh ssh`; it is normally started by SSH, not by hand.
+
+## Implementation notes
+
+`internal/remote` builds the shell-quoted remote command for `ezh start` and `ezh bridge`; `ezh ssh` attaches the ordinary client to the ssh process's stdio. Never pass a remote path unquoted on the command line: ssh joins its command arguments with spaces.

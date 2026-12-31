@@ -46,3 +46,9 @@ git config --global merge.tool ezh
 git config --global mergetool.ezh.cmd 'ezh mergetool "$LOCAL" "$BASE" "$REMOTE" "$MERGED"'
 git config --global mergetool.ezh.trustExitCode true
 ```
+
+## Implementation notes
+
+- Ownership and diff bases: `internal/git` owns the CLI wrappers and hunk model; the core only records `core.GitRequest` and renders status/diffs, while `internal/server/git.go` runs commands off the core goroutine. Gutter marks compare the worktree with HEAD; hunk stage/revert uses the worktree-vs-index diff. Keep `git.status`/`git.diff`/`git.stage`/`git.commit` and their MCP tools in step with the editor commands.
+- Conflicts: `internal/merge` parses marker text for the ours|result|theirs view; `core` only sends a stage request after the resolved file is saved.
+- Mergetool internals: `ezh mergetool` starts/attaches the project session and asks it to open the merge view through the `ui.merge` Core API method (`core.OpenMerge`). A fsnotify watcher closes the TUI once the file is saved without markers; the CLI then stages the file and exits 0, or exits 1 when the user detaches with conflicts. Tests replace `attachTUI` and drive a real server and git repository.
