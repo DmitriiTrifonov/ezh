@@ -561,6 +561,18 @@ func TestPiRPCBusyUsageSteerAndCancel(t *testing.T) {
 	s.handleChatRequest(core.ChatRequest{Kind: core.ChatPrompt, ID: info.ID, Text: "/followup then test"})
 	waitRPCLine(t, r, "you (follow-up): then test")
 
+	// A plain prompt while busy is not queued for RPC agents (native pi
+	// behavior stays); the core forwards busy submits, so the server answers
+	// with a transcript hint instead of dropping silently.
+	s.handleChatRequest(core.ChatRequest{Kind: core.ChatPrompt, ID: info.ID, Text: "plain while busy"})
+	waitRPCLine(t, r, "agent is busy — message not sent")
+	lines := waitRPCLine(t, r, "you (follow-up): then test")
+	for _, line := range lines {
+		if strings.Contains(line, "you: plain while busy") {
+			t.Fatalf("plain busy prompt was sent to the agent:\n%s", strings.Join(lines, "\n"))
+		}
+	}
+
 	// Ctrl-c cancels the turn via clear_queue + abort.
 	s.handleChatRequest(core.ChatRequest{Kind: core.ChatCancel, ID: info.ID})
 	waitRPCLine(t, r, "— aborted")

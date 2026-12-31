@@ -9,7 +9,7 @@ Master index for planned post-M12 features and improvements. Each task has its o
 ## Summary
 
 - **Total tasks:** 23
-- **Done:** 6 / 23 (`03`, `15`, `16`, `20`, `21`, `23`)
+- **Done:** 7 / 23 (`03`, `15`, `16`, `20`, `21`, `22`, `23`)
 - **In progress:** 0
 - **High priority:** 4 (`01`, `02`, `03`, `09`)
 - **Medium priority:** 11 (`04`, `05`, `06`, `07`, `11`, `12`, `16`, `19`, `21`, `22`, `23`)
@@ -63,7 +63,7 @@ Master index for planned post-M12 features and improvements. Each task has its o
 | [ ] | 18 | [Crash Recovery UI](18-crash-recovery.md) | low | UX / Server / Buffer | `todo` | related `05`, `16` |
 | [x] | 20 | [Tool-Strip Clean Icons, `Space` Hints & Right-Click Menu](20-toolstrip-hints-and-tooltips.md) | low | UX / Layout | `done` | related `15` |
 | [x] | 21 | [ACP Permission Prompt: `Allow Always` / `Reject Always`](21-acp-permission-allow-always.md) | medium | Agents / ACP / UX | `done` | related `09`, `19` |
-| [ ] | 22 | [ACP Follow-Up Queue & Steer (`cancel` + Re-Prompt)](22-acp-queue-and-steer.md) | medium | Agents / ACP / UX | `todo` | related `19`, `21` |
+| [x] | 22 | [ACP Follow-Up Queue & Steer (`cancel` + Re-Prompt)](22-acp-queue-and-steer.md) | medium | Agents / ACP / UX | `done` | related `19`, `21` |
 
 ## Recommended Execution Order
 

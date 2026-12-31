@@ -40,11 +40,22 @@ func TestChatWindowSendsPrompts(t *testing.T) {
 		t.Fatalf("chat lines: %q", c.chat.lines)
 	}
 
-	// A running turn rejects Enter and accepts Ctrl-c.
+	// A running turn queues Enter as a follow-up and accepts Ctrl-c.
 	c.SetChatBusy("kimi-acp-1", true, "")
-	keys(c, "ignored<CR>")
-	if _, ok := c.TakeChatRequest(); ok {
-		t.Fatal("Enter started a second prompt while the agent was busy")
+	keys(c, "follow-up<CR>")
+	if req, ok := c.TakeChatRequest(); !ok || req.Kind != ChatPrompt || req.ID != "kimi-acp-1" || req.Text != "follow-up" {
+		t.Fatalf("busy prompt request: %+v, ok=%v", req, ok)
+	}
+	if !strings.Contains(c.chat.statusLine, "working") {
+		t.Fatalf("busy status line = %q", c.chat.statusLine)
+	}
+	c.SetChatQueued("kimi-acp-1", 2)
+	if got := c.chat.statusLine; got != "working · queued: 2" {
+		t.Fatalf("queued status line = %q", got)
+	}
+	c.SetChatQueued("kimi-acp-1", 0)
+	if got := c.chat.statusLine; got != "working" {
+		t.Fatalf("drained status line = %q", got)
 	}
 	c.Key("<C-c>")
 	if req, ok := c.TakeChatRequest(); !ok || req.Kind != ChatCancel || req.ID != "kimi-acp-1" {
@@ -1003,10 +1014,11 @@ func TestChatUsageAllowedWhileBusyAndInVimMode(t *testing.T) {
 		t.Fatalf("expected compacting hint in input:\n%s", gridText(&g))
 	}
 
-	// Regular prompt is rejected while busy, but /usage is sent immediately.
+	// A regular prompt queues as a follow-up while busy; /usage is sent
+	// immediately.
 	keys(c, "wait<CR>")
-	if _, ok := c.TakeChatRequest(); ok {
-		t.Fatal("regular prompt should not send while busy")
+	if req, ok := c.TakeChatRequest(); !ok || req.Kind != ChatPrompt || req.ID != "acp-1" || req.Text != "wait" {
+		t.Fatalf("regular prompt while busy = (%+v, %v), want ChatPrompt follow-up", req, ok)
 	}
 	c.chat.input = ""
 	keys(c, "/usage<CR>")

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/DmitriiTrifonov/ezh/internal/config"
 	"github.com/DmitriiTrifonov/ezh/internal/core"
 	"github.com/DmitriiTrifonov/ezh/internal/proto"
+	"github.com/DmitriiTrifonov/ezh/internal/rpc"
 	"github.com/DmitriiTrifonov/ezh/internal/ui"
 )
 
@@ -24,9 +26,20 @@ func TestACPServerHelperProcess(t *testing.T) {
 		return
 	}
 	enc := json.NewEncoder(os.Stdout)
+	// Prompt goroutines (cancellable slow tasks) emit concurrently with the
+	// scan loop, so every Encode goes through a mutex.
+	var encMu sync.Mutex
+	emit := func(v any) {
+		encMu.Lock()
+		_ = enc.Encode(v)
+		encMu.Unlock()
+	}
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 64<<10), 8<<20)
 	var promptID json.RawMessage
+	// promptCancel is closed by session/cancel to abort the running prompt;
+	// only the scan loop reads or replaces it.
+	var promptCancel chan struct{}
 	sessionID := ""
 	sessionCount := 0
 	cfgModel := "gemini-4-neon"
@@ -82,7 +95,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 			}
 			_ = json.Unmarshal(m.Params, &p)
 			if p.ClientInfo.Version == "" {
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "id": m.ID,
 					"error": map[string]any{
 						"code":    -32602,
@@ -92,7 +105,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 				continue
 			}
 			if want := os.Getenv("EZH_TEST_ACP_VERSION"); want != "" && p.ClientInfo.Version != want {
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "id": m.ID,
 					"error": map[string]any{
 						"code":    -32602,
@@ -101,7 +114,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 				})
 				continue
 			}
-			_ = enc.Encode(map[string]any{
+			emit(map[string]any{
 				"jsonrpc": "2.0", "id": m.ID,
 				"result": map[string]any{
 					"protocolVersion": 1,
@@ -130,7 +143,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 					},
 				}
 			}
-			_ = enc.Encode(map[string]any{
+			emit(map[string]any{
 				"jsonrpc": "2.0", "id": m.ID,
 				"result": res,
 			})
@@ -142,7 +155,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 						cmds = append(cmds, map[string]string{"name": name, "description": name + " command"})
 					}
 				}
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "method": "session/update",
 					"params": map[string]any{
 						"sessionId": sessionID,
@@ -167,7 +180,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 				cfgEffort = p.Value
 			}
 			opts := buildConfigOptions()
-			_ = enc.Encode(map[string]any{
+			emit(map[string]any{
 				"jsonrpc": "2.0", "method": "session/update",
 				"params": map[string]any{
 					"sessionId": p.SessionID,
@@ -177,15 +190,24 @@ func TestACPServerHelperProcess(t *testing.T) {
 					},
 				},
 			})
-			_ = enc.Encode(map[string]any{
+			emit(map[string]any{
 				"jsonrpc": "2.0", "id": m.ID,
 				"result": map[string]any{"configOptions": opts},
 			})
 		case "session/set_model":
-			_ = enc.Encode(map[string]any{
+			emit(map[string]any{
 				"jsonrpc": "2.0", "id": m.ID,
 				"result": map[string]any{},
 			})
+		case "session/cancel":
+			// A notification: abort the running prompt, if any.
+			if promptCancel != nil {
+				select {
+				case <-promptCancel:
+				default:
+					close(promptCancel)
+				}
+			}
 		case "session/prompt":
 			promptID = append(json.RawMessage(nil), m.ID...)
 			var p struct {
@@ -200,7 +222,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 				text = p.Prompt[0].Text
 			}
 			if strings.HasPrefix(text, "/compact") || strings.HasPrefix(text, "/compress") {
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "method": "session/update",
 					"params": map[string]any{
 						"sessionId": sessionID,
@@ -215,7 +237,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 				if os.Getenv("EZH_TEST_ACP_SLOW_COMPACT") == "1" {
 					time.Sleep(450 * time.Millisecond)
 				}
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "method": "session/update",
 					"params": map[string]any{
 						"sessionId": sessionID,
@@ -226,7 +248,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 						},
 					},
 				})
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "method": "session/update",
 					"params": map[string]any{
 						"sessionId": sessionID,
@@ -238,7 +260,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 						},
 					},
 				})
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "id": promptID,
 					"result": map[string]any{
 						"stopReason": "end_turn",
@@ -248,52 +270,69 @@ func TestACPServerHelperProcess(t *testing.T) {
 				continue
 			}
 			if strings.Contains(text, "slowtask") {
-				_ = enc.Encode(map[string]any{
-					"jsonrpc": "2.0", "method": "session/update",
-					"params": map[string]any{
-						"sessionId": sessionID,
-						"update": map[string]any{
-							"sessionUpdate": "usage_update",
-							"used":          80000,
-							"size":          200000,
-							"cost":          map[string]any{"amount": 0.12, "currency": "USD"},
+				id := append(json.RawMessage(nil), promptID...)
+				ch := make(chan struct{})
+				promptCancel = ch
+				go func() {
+					emit(map[string]any{
+						"jsonrpc": "2.0", "method": "session/update",
+						"params": map[string]any{
+							"sessionId": sessionID,
+							"update": map[string]any{
+								"sessionUpdate": "usage_update",
+								"used":          80000,
+								"size":          200000,
+								"cost":          map[string]any{"amount": 0.12, "currency": "USD"},
+							},
 						},
-					},
-				})
-				time.Sleep(450 * time.Millisecond)
-				_ = enc.Encode(map[string]any{
-					"jsonrpc": "2.0", "method": "session/update",
-					"params": map[string]any{
-						"sessionId": sessionID,
-						"update": map[string]any{
-							"sessionUpdate": "agent_message_chunk",
-							"messageId":     "slow1",
-							"content":       map[string]string{"type": "text", "text": "slowtask done"},
+					})
+					select {
+					case <-time.After(450 * time.Millisecond):
+					case <-ch:
+						emit(map[string]any{
+							"jsonrpc": "2.0", "id": id,
+							"result": map[string]any{"stopReason": "cancelled"},
+						})
+						return
+					}
+					emit(map[string]any{
+						"jsonrpc": "2.0", "method": "session/update",
+						"params": map[string]any{
+							"sessionId": sessionID,
+							"update": map[string]any{
+								"sessionUpdate": "agent_message_chunk",
+								"messageId":     "slow1",
+								"content":       map[string]string{"type": "text", "text": "slowtask done"},
+							},
 						},
-					},
-				})
-				_ = enc.Encode(map[string]any{
-					"jsonrpc": "2.0", "id": promptID,
-					"result": map[string]any{
-						"stopReason": "end_turn",
-						"usage":      map[string]any{"inputTokens": 5000, "outputTokens": 1000, "totalTokens": 6000},
-					},
-				})
+					})
+					emit(map[string]any{
+						"jsonrpc": "2.0", "id": id,
+						"result": map[string]any{
+							"stopReason": "end_turn",
+							"usage":      map[string]any{"inputTokens": 5000, "outputTokens": 1000, "totalTokens": 6000},
+						},
+					})
+				}()
 				continue
 			}
-			_ = enc.Encode(map[string]any{
+			replyText := "hello from acp"
+			if strings.HasPrefix(text, "reply:") {
+				replyText = text
+			}
+			emit(map[string]any{
 				"jsonrpc": "2.0", "method": "session/update",
 				"params": map[string]any{
 					"sessionId": sessionID,
 					"update": map[string]any{
 						"sessionUpdate": "agent_message_chunk",
 						"messageId":     "m1",
-						"content":       map[string]string{"type": "text", "text": "hello from acp"},
+						"content":       map[string]string{"type": "text", "text": replyText},
 					},
 				},
 			})
 			if strings.Contains(text, "elicit") {
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "id": 600,
 					"method": "elicitation/create",
 					"params": map[string]any{
@@ -334,7 +373,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 				continue
 			}
 			if strings.Contains(text, "choice") {
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "id": 700,
 					"method": "session/request_permission",
 					"params": map[string]any{
@@ -354,7 +393,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 				if strings.Contains(text, "read") {
 					kind = "read"
 				}
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "id": 500,
 					"method": "session/request_permission",
 					"params": map[string]any{
@@ -369,14 +408,14 @@ func TestACPServerHelperProcess(t *testing.T) {
 				})
 				continue
 			}
-			_ = enc.Encode(map[string]any{
+			emit(map[string]any{
 				"jsonrpc": "2.0", "id": promptID,
 				"result": map[string]any{"stopReason": "end_turn"},
 			})
 		case "":
 			switch string(m.ID) {
 			case "500":
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "method": "session/update",
 					"params": map[string]any{
 						"sessionId": sessionID,
@@ -387,12 +426,12 @@ func TestACPServerHelperProcess(t *testing.T) {
 						},
 					},
 				})
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "id": promptID,
 					"result": map[string]any{"stopReason": "end_turn"},
 				})
 			case "600":
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "method": "session/update",
 					"params": map[string]any{
 						"sessionId": sessionID,
@@ -403,12 +442,12 @@ func TestACPServerHelperProcess(t *testing.T) {
 						},
 					},
 				})
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "id": promptID,
 					"result": map[string]any{"stopReason": "end_turn"},
 				})
 			case "700":
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "method": "session/update",
 					"params": map[string]any{
 						"sessionId": sessionID,
@@ -419,7 +458,7 @@ func TestACPServerHelperProcess(t *testing.T) {
 						},
 					},
 				})
-				_ = enc.Encode(map[string]any{
+				emit(map[string]any{
 					"jsonrpc": "2.0", "id": promptID,
 					"result": map[string]any{"stopReason": "end_turn"},
 				})
@@ -1626,5 +1665,199 @@ func TestACPPromptResetsMessageKeyAndSupportsReplyNewline(t *testing.T) {
 	want := []string{"you: first", "agent: one", "— end_turn", "you: second", "", "agent: two"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("lines =\n%q\nwant\n%q", got, want)
+	}
+}
+
+// sendACPKeys types text into the chat composer and presses Enter.
+func sendACPKeys(t *testing.T, cli *rpc.Client, text string) {
+	t.Helper()
+	for _, r := range text {
+		notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: string(r)})
+	}
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "<CR>"})
+}
+
+// waitACPBusy waits until the agent reports a running turn.
+func waitACPBusy(t *testing.T, a *acpAgent) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		a.mu.Lock()
+		busy := a.busy
+		a.mu.Unlock()
+		if busy {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("ACP agent did not become busy")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// waitACPQueueLen waits until the follow-up queue holds want messages.
+func waitACPQueueLen(t *testing.T, a *acpAgent, want int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		a.mu.Lock()
+		n := len(a.queue)
+		a.mu.Unlock()
+		if n == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("queue length = %d, want %d", n, want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// acpLineIndex returns the first transcript line containing want, or -1.
+func acpLineIndex(lines []string, want string) int {
+	for i, line := range lines {
+		if strings.Contains(line, want) {
+			return i
+		}
+	}
+	return -1
+}
+
+func startQueueTestAgent(t *testing.T) (*Session, *rpc.Client, *acpAgent) {
+	t.Helper()
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	t.Cleanup(cleanup)
+	cli := dialSession(t, opt.Paths, opt.Name)
+	t.Cleanup(func() { cli.Close() })
+	initialize(t, cli)
+	attachTUI(t, cli, 110, 26, "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := s.acpAgent(info.ID)
+	if a == nil {
+		t.Fatal("ACP agent is not running")
+	}
+	return s, cli, a
+}
+
+// TestACPFollowUpQueueDispatchesAfterTurn covers the default follow-up
+// queue: submissions while busy wait and go out as the next prompts in FIFO
+// order once the active turn finishes.
+func TestACPFollowUpQueueDispatchesAfterTurn(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	s, cli, a := startQueueTestAgent(t)
+
+	sendACPKeys(t, cli, "slowtask")
+	waitACPBusy(t, a)
+	sendACPKeys(t, cli, "reply:first")
+	sendACPKeys(t, cli, "reply:second")
+	waitACPQueueLen(t, a, 2)
+	waitForACPLine(t, s, a.id, "you (queued): reply:first")
+	waitForACPLine(t, s, a.id, "you (queued): reply:second")
+
+	// The active turn still finishes on its own, then both follow-ups are
+	// dispatched automatically, in order.
+	waitForACPLine(t, s, a.id, "agent: slowtask done")
+	waitForACPLine(t, s, a.id, "agent: reply:first")
+	waitForACPLine(t, s, a.id, "agent: reply:second")
+	waitACPQueueLen(t, a, 0)
+
+	a.mu.Lock()
+	lines := append([]string(nil), a.lines...)
+	a.mu.Unlock()
+	if i, j := acpLineIndex(lines, "agent: reply:first"), acpLineIndex(lines, "agent: reply:second"); i < 0 || j < 0 || i > j {
+		t.Fatalf("follow-ups dispatched out of order:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// TestACPQueueClearKeepsActiveTurn covers /queue clear: queued follow-ups
+// are dropped without touching the running turn.
+func TestACPQueueClearKeepsActiveTurn(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	s, cli, a := startQueueTestAgent(t)
+
+	sendACPKeys(t, cli, "slowtask")
+	waitACPBusy(t, a)
+	sendACPKeys(t, cli, "reply:first")
+	sendACPKeys(t, cli, "reply:second")
+	waitACPQueueLen(t, a, 2)
+
+	sendACPKeys(t, cli, "/queue clear")
+	waitForACPLine(t, s, a.id, "queue: cleared 2 message(s)")
+	waitACPQueueLen(t, a, 0)
+
+	// The active turn is untouched and still finishes; nothing queued is
+	// dispatched afterwards.
+	waitForACPLine(t, s, a.id, "agent: slowtask done")
+	waitForACPLine(t, s, a.id, "— end_turn")
+	a.mu.Lock()
+	joined := strings.Join(a.lines, "\n")
+	a.mu.Unlock()
+	if strings.Contains(joined, "agent: reply:first") || strings.Contains(joined, "agent: reply:second") {
+		t.Fatalf("cleared follow-up was still dispatched:\n%s", joined)
+	}
+}
+
+// TestACPSteerCancelsActiveTurnAndRunsBeforeQueue covers /steer: the active
+// turn is cancelled and the steering message is dispatched ahead of the
+// queued follow-ups.
+func TestACPSteerCancelsActiveTurnAndRunsBeforeQueue(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	s, cli, a := startQueueTestAgent(t)
+
+	sendACPKeys(t, cli, "slowtask")
+	waitACPBusy(t, a)
+	sendACPKeys(t, cli, "reply:queued")
+	waitACPQueueLen(t, a, 1)
+
+	sendACPKeys(t, cli, "/steer reply:steered")
+	waitForACPLine(t, s, a.id, "you (steer): reply:steered")
+	// The cancel stops the active turn...
+	waitForACPLine(t, s, a.id, "— cancelled")
+	// ...and the steering message runs before the queued follow-up.
+	waitForACPLine(t, s, a.id, "agent: reply:steered")
+	waitForACPLine(t, s, a.id, "agent: reply:queued")
+	waitACPQueueLen(t, a, 0)
+
+	a.mu.Lock()
+	lines := append([]string(nil), a.lines...)
+	a.mu.Unlock()
+	if i, j := acpLineIndex(lines, "agent: reply:steered"), acpLineIndex(lines, "agent: reply:queued"); i < 0 || j < 0 || i > j {
+		t.Fatalf("steer did not run before the queued follow-up:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// TestACPQueueClearedOnAgentClose covers shutdown: closing the agent while
+// messages are queued drains the queue without hanging.
+func TestACPQueueClearedOnAgentClose(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	_, cli, a := startQueueTestAgent(t)
+
+	sendACPKeys(t, cli, "slowtask")
+	waitACPBusy(t, a)
+	sendACPKeys(t, cli, "reply:first")
+	waitACPQueueLen(t, a, 1)
+
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: a.id})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		a.mu.Lock()
+		n, closed := len(a.queue), a.closed
+		a.mu.Unlock()
+		if n == 0 && closed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("agent close left %d queued message(s), closed=%v", n, closed)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	a.mu.Lock()
+	joined := strings.Join(a.lines, "\n")
+	a.mu.Unlock()
+	if strings.Contains(joined, "agent: reply:first") {
+		t.Fatalf("queued message was dispatched during shutdown:\n%s", joined)
 	}
 }

@@ -260,9 +260,16 @@ func (r *piRPCAgent) handleChatRequest(req core.ChatRequest) {
 		}
 		r.mu.Lock()
 		run := !r.busy && !r.closed
+		closed := r.closed
 		r.mu.Unlock()
-		if run {
+		switch {
+		case run:
 			go r.prompt(req.Text)
+		case !closed:
+			// The core forwards every busy submit (ACP agents queue them
+			// as follow-ups); plain RPC prompts have no queue, so tell the
+			// user why nothing was sent.
+			r.line("agent is busy — message not sent (/steer and /followup work, Ctrl-c cancels)")
 		}
 	case core.ChatUsage:
 		go r.showUsage()
