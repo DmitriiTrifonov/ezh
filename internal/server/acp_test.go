@@ -1731,7 +1731,7 @@ func startQueueTestAgent(t *testing.T) (*Session, *rpc.Client, *acpAgent) {
 	t.Cleanup(func() { cli.Close() })
 	initialize(t, cli)
 	attachTUI(t, cli, 110, 26, "")
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
