@@ -248,6 +248,301 @@ func TestMCPConfigAntigravity(t *testing.T) {
 	}
 }
 
+// setupMCPTestConfig writes a global config.toml under a fresh EZH_HOME and
+// chdirs into an empty project dir; it returns the config dir for project
+// .ezh.toml writes.
+func setupMCPTestConfig(t *testing.T, globalTOML string) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("EZH_HOME", home)
+	t.Setenv("EZH_SESSION", "")
+	configDir := filepath.Join(home, "config")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(globalTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workDir := t.TempDir()
+	t.Chdir(workDir)
+	return workDir
+}
+
+// TestMCPConfigMultiServerAll checks that --server all includes ezh plus
+// every effectively-enabled shared server in deterministic sorted order,
+// skips disabled servers and never leaks expanded secrets.
+func TestMCPConfigMultiServerAll(t *testing.T) {
+	globalTOML := `
+[mcp.servers.zzz]
+enabled = true
+command = ["zzz-mcp"]
+
+[mcp.servers.github]
+enabled = true
+command = ["npx", "-y", "@mcp/server-github"]
+env = { GITHUB_TOKEN = "$GITHUB_TOKEN" }
+
+[mcp.servers.db]
+enabled = true
+command = ["db-mcp", "--db", "dev"]
+
+[mcp.servers.disabled]
+enabled = false
+command = ["disabled-mcp"]
+`
+	t.Setenv("GITHUB_TOKEN", "ghp_do_not_leak")
+	setupMCPTestConfig(t, globalTOML)
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"mcp", "config", "--server", "all", "--session", "proj"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	out := stdout.String()
+	if strings.Contains(out, "ghp_do_not_leak") {
+		t.Fatalf("expanded secret leaked into snippet:\n%s", out)
+	}
+	servers := decodeTestMCPSnippet(t, out)
+	if len(servers) != 4 {
+		t.Fatalf("servers = %+v, want ezh + db + github + zzz", servers)
+	}
+	if _, ok := servers["disabled"]; ok {
+		t.Fatalf("disabled server included: %+v", servers)
+	}
+	if got := servers["github"].Env["GITHUB_TOKEN"]; got != "$GITHUB_TOKEN" {
+		t.Fatalf("github env = %q, want the raw reference", got)
+	}
+	// JSON object keys marshal sorted: check the deterministic order.
+	prev := -1
+	for _, name := range []string{"db", "ezh", "github", "zzz"} {
+		i := strings.Index(out, "\""+name+"\":")
+		if i <= prev {
+			t.Fatalf("server %q out of order in:\n%s", name, out)
+		}
+		prev = i
+	}
+}
+
+// TestMCPConfigNamedServer checks --server <name> for declared servers
+// (printed even when disabled), the always-valid spannercg legacy defaults
+// when undeclared, and usage + exit 2 for unknown names.
+func TestMCPConfigNamedServer(t *testing.T) {
+	globalTOML := `
+[mcp.servers.github]
+enabled = false
+command = ["npx", "-y", "@mcp/server-github"]
+tags = ["code-search"]
+`
+	setupMCPTestConfig(t, globalTOML)
+
+	t.Run("disabled declared server still prints", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"mcp", "config", "--server", "github"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		servers := decodeTestMCPSnippet(t, stdout.String())
+		if len(servers) != 1 {
+			t.Fatalf("servers = %+v, want only github", servers)
+		}
+		gh := servers["github"]
+		if gh.Command != "npx" || strings.Join(gh.Args, " ") != "-y @mcp/server-github" || gh.Env != nil {
+			t.Fatalf("github entry = %+v", gh)
+		}
+	})
+
+	t.Run("spannercg undeclared prints legacy defaults", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"mcp", "config", "--server", "spannercg"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		servers := decodeTestMCPSnippet(t, stdout.String())
+		if len(servers) != 1 {
+			t.Fatalf("servers = %+v, want only spannercg", servers)
+		}
+		sp := servers["spannercg"]
+		if sp.Command != "spannercg" || strings.Join(sp.Args, " ") != "serve --mcp" || sp.Env != nil {
+			t.Fatalf("spannercg default entry = %+v", sp)
+		}
+	})
+
+	t.Run("unknown server name exits 2", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"mcp", "config", "--server", "nosuch"}, &stdout, &stderr); code != 2 {
+			t.Fatalf("exit = %d, want 2", code)
+		}
+		if !strings.Contains(stderr.String(), "unknown server") || !strings.Contains(stderr.String(), "usage: ezh mcp config") {
+			t.Fatalf("stderr = %q", stderr.String())
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("unexpected stdout: %q", stdout.String())
+		}
+	})
+}
+
+// TestMCPConfigProfileFilter checks --profile narrowing of the shared set
+// for --server all (tag intersection, "*" wildcard, untagged excluded) and
+// usage + exit 2 for an unknown profile.
+func TestMCPConfigProfileFilter(t *testing.T) {
+	globalTOML := `
+[mcp.profile.coding]
+tags = ["code"]
+
+[mcp.profile.everything]
+tags = ["*"]
+
+[mcp.servers.code1]
+enabled = true
+command = ["code1"]
+tags = ["code"]
+
+[mcp.servers.code2]
+enabled = true
+command = ["code2"]
+tags = ["code", "extra"]
+
+[mcp.servers.db1]
+enabled = true
+command = ["db1"]
+tags = ["db"]
+
+[mcp.servers.notag]
+enabled = true
+command = ["notag"]
+`
+	setupMCPTestConfig(t, globalTOML)
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"mcp", "config", "--server", "all", "--session", "proj", "--profile", "coding"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	servers := decodeTestMCPSnippet(t, stdout.String())
+	if len(servers) != 3 {
+		t.Fatalf("servers = %+v, want ezh + code1 + code2", servers)
+	}
+	for _, name := range []string{"ezh", "code1", "code2"} {
+		if _, ok := servers[name]; !ok {
+			t.Fatalf("missing %q in %+v", name, servers)
+		}
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"mcp", "config", "--server", "all", "--session", "proj", "--profile", "everything"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("wildcard profile exit %d: %s", code, stderr.String())
+	}
+	if servers := decodeTestMCPSnippet(t, stdout.String()); len(servers) != 5 {
+		t.Fatalf("wildcard servers = %+v, want ezh + all four shared", servers)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"mcp", "config", "--server", "all", "--session", "proj", "--profile", "nosuch"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("unknown profile exit = %d, want 2", code)
+	}
+	if !strings.Contains(stderr.String(), "unknown profile") || !strings.Contains(stderr.String(), "usage: ezh mcp config") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+// TestMCPConfigRawReferences checks that snippets keep raw $VAR/${VAR}
+// references and the literal {workspace} token even when the variables are
+// set in the environment (Expand: false; no secret may reach the output).
+func TestMCPConfigRawReferences(t *testing.T) {
+	globalTOML := `
+[mcp.servers.refs]
+enabled = true
+command = ["refs-mcp", "--root", "{workspace}", "--tok", "$PLAIN_TOKEN", "${BRACED_TOKEN}"]
+env = { API_TOKEN = "$SECRET_TOKEN", MODE = "${MODE_VAR}", PLAIN = "plain-value" }
+`
+	t.Setenv("SECRET_TOKEN", "leaked-secret-1")
+	t.Setenv("BRACED_TOKEN", "leaked-secret-2")
+	t.Setenv("PLAIN_TOKEN", "leaked-secret-3")
+	t.Setenv("MODE_VAR", "prod-mode")
+	setupMCPTestConfig(t, globalTOML)
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"mcp", "config", "--server", "refs"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	out := stdout.String()
+	for _, secret := range []string{"leaked-secret-1", "leaked-secret-2", "leaked-secret-3", "prod-mode"} {
+		if strings.Contains(out, secret) {
+			t.Fatalf("expanded value %q leaked into snippet:\n%s", secret, out)
+		}
+	}
+	servers := decodeTestMCPSnippet(t, out)
+	srv := servers["refs"]
+	if srv.Command != "refs-mcp" {
+		t.Fatalf("refs command = %q", srv.Command)
+	}
+	wantArgs := []string{"--root", "{workspace}", "--tok", "$PLAIN_TOKEN", "${BRACED_TOKEN}"}
+	if strings.Join(srv.Args, "\x00") != strings.Join(wantArgs, "\x00") {
+		t.Fatalf("refs args = %q, want raw references %q", srv.Args, wantArgs)
+	}
+	if srv.Env["API_TOKEN"] != "$SECRET_TOKEN" || srv.Env["MODE"] != "${MODE_VAR}" || srv.Env["PLAIN"] != "plain-value" {
+		t.Fatalf("refs env = %+v", srv.Env)
+	}
+}
+
+// TestDoctorMCPChecks covers the doctor [mcp] resolve check and the legacy
+// [spannercg] + [mcp.servers.spannercg] coexistence deprecation notice.
+func TestDoctorMCPChecks(t *testing.T) {
+	workDir := setupMCPTestConfig(t, "")
+
+	t.Run("clean config is ok", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"doctor"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		out := stdout.String()
+		if !strings.Contains(out, "ok") || strings.Contains(out, "note:") || strings.Contains(out, "problem:") {
+			t.Fatalf("doctor output = %q", out)
+		}
+	})
+
+	t.Run("legacy and new spannercg sections warn", func(t *testing.T) {
+		configPath := filepath.Join(os.Getenv("EZH_HOME"), "config", "config.toml")
+		if err := os.WriteFile(configPath, []byte("[spannercg]\nenabled = true\ntools = \"explore\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		projectTOML := "[mcp.servers.spannercg]\nenabled = true\ncommand = [\"spannercg\", \"serve\", \"--mcp\"]\n"
+		if err := os.WriteFile(filepath.Join(workDir, ".ezh.toml"), []byte(projectTOML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"doctor"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		out := stdout.String()
+		if !strings.Contains(out, "[mcp.servers.spannercg]") || !strings.Contains(out, "deprecated") {
+			t.Fatalf("missing deprecation notice:\n%s", out)
+		}
+		if !strings.Contains(out, "ezh mcp config --server spannercg") || strings.Contains(out, "problem:") {
+			t.Fatalf("notice must be snippet-only guidance, not a problem:\n%s", out)
+		}
+		if err := os.Remove(filepath.Join(workDir, ".ezh.toml")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(configPath); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("broken mcp config is a problem", func(t *testing.T) {
+		configPath := filepath.Join(os.Getenv("EZH_HOME"), "config", "config.toml")
+		if err := os.WriteFile(configPath, []byte("[mcp.servers.broken]\nenabled = true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"doctor"}, &stdout, &stderr); code != 1 {
+			t.Fatalf("exit = %d, want 1 (stderr %q)", code, stderr.String())
+		}
+		out := stdout.String()
+		if !strings.Contains(out, "problem:") || !strings.Contains(out, "broken") || !strings.Contains(out, "command") {
+			t.Fatalf("doctor output = %q", out)
+		}
+	})
+}
+
 func TestAgentPresetShorthand(t *testing.T) {
 	t.Setenv("EZH_HOME", t.TempDir())
 	t.Setenv("EZH_SESSION", "preset-test")
