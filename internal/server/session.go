@@ -42,6 +42,17 @@ type Options struct {
 	Debuggers map[string]config.Debugger // DAP adapters by name; defaults when nil
 	Databases map[string]config.Database // database tool window connections
 	SpannerCG config.SpannerCG
+	// MCP is the shared [mcp] server set (docs/tasks/24-shared-mcp.md): one
+	// declarative list filtered by profile/offline and passed to ACP agents in
+	// session/new mcpServers. The legacy SpannerCG section keeps working as
+	// the lowest layer for the server name "spannercg".
+	MCP config.MCP
+	// MCPProfile is the session-level profile selection (EZH_MCP_PROFILE);
+	// a per-agent --mcp-profile flag overrides it when set.
+	MCPProfile string
+	// MCPOffline excludes servers without an authoritative allow_offline
+	// (EZH_MCP_OFFLINE=1); project config can never disable it.
+	MCPOffline bool
 	// Version is the ezh version ACP agents see in clientInfo; empty means
 	// "dev", so an agent that requires the field still connects.
 	Version string

@@ -398,18 +398,21 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 		name = server.NameForDir(dir)
 	}
 	s, err := server.New(server.Options{
-		Paths:     p,
-		Name:      name,
-		Path:      abs,
-		Dir:       dir,
-		Editor:    cfg.Editor,
-		Agents:    cfg.Agents,
-		Languages: cfg.Languages,
-		Debuggers: cfg.Debuggers,
-		Databases: cfg.Databases,
-		SpannerCG: cfg.SpannerCG,
-		Version:   version,
-		Notify:    agent.NotifySystem,
+		Paths:      p,
+		Name:       name,
+		Path:       abs,
+		Dir:        dir,
+		Editor:     cfg.Editor,
+		Agents:     cfg.Agents,
+		Languages:  cfg.Languages,
+		Debuggers:  cfg.Debuggers,
+		Databases:  cfg.Databases,
+		SpannerCG:  cfg.SpannerCG,
+		MCP:        cfg.MCP,
+		MCPProfile: os.Getenv("EZH_MCP_PROFILE"),
+		MCPOffline: os.Getenv("EZH_MCP_OFFLINE") == "1",
+		Version:    version,
+		Notify:     agent.NotifySystem,
 	})
 	if err != nil {
 		if errors.Is(err, server.ErrRunning) {

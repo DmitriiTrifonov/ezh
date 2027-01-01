@@ -193,6 +193,14 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 			return agent.Info{}, err
 		}
 	}
+	// Resolve the shared MCP server set for this agent's workspace (its
+	// worktree dir when present) before anything is published: a resolve
+	// error fails the start fast, and the snapshot below is immutable from
+	// here on (clearSession reuses it without re-reading config).
+	mcpServers, err := s.agentMCPServers(dir, "")
+	if err != nil {
+		return agent.Info{}, err
+	}
 	id := s.nextACPID(command[0])
 	logPath := filepath.Join(s.opts.Paths.State, "agents", id+".log")
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
@@ -202,7 +210,6 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 	if err != nil {
 		return agent.Info{}, err
 	}
-	mcpServers := s.agentMCPServers()
 	a := &acpAgent{
 		s: s, id: id, command: append([]string(nil), command...), dir: dir, worktree: worktree,
 		permissions: permissions, replyNewline: presetOpts.ReplyNewline, log: logFile,
@@ -276,6 +283,12 @@ func (s *Session) startACPAgent(command []string, worktree, permissions string) 
 		a.lines = append(a.lines, "debug log: "+logPath)
 	}
 	a.mu.Unlock()
+	if len(mcpServers) > 0 {
+		// Names only — never env values (they may hold expanded secrets).
+		names := strings.Join(mcpServerNames(mcpServers), ", ")
+		a.line("mcp: " + names)
+		s.journal.Append(agent.Entry{Agent: id, Method: "mcp.servers", Detail: names, Result: "ok"})
+	}
 	s.journal.Append(agent.Entry{Agent: id, Method: "acp.session", Detail: strings.Join(display, " "), Result: "ok"})
 	s.showChat(a)
 	s.syncAgentStatus()

@@ -16,6 +16,13 @@ import (
 
 func newGitTestSession(t *testing.T) (Options, *Session, func()) {
 	t.Helper()
+	return newGitTestSessionWith(t, nil)
+}
+
+// newGitTestSessionWith is newGitTestSession with a hook to change Options
+// (shared MCP config, agents, ...) before the session starts.
+func newGitTestSessionWith(t *testing.T, mutate func(*Options)) (Options, *Session, func()) {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is not installed")
 	}
@@ -47,6 +54,9 @@ func newGitTestSession(t *testing.T) (Options, *Session, func()) {
 	opt := Options{
 		Paths: paths, Name: "test", Path: path, Dir: repo,
 		Editor: config.Default().Editor,
+	}
+	if mutate != nil {
+		mutate(&opt)
 	}
 	s, err := New(opt)
 	if err != nil {
