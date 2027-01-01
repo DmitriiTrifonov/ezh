@@ -307,6 +307,39 @@ func TestAgentRPCRequiresCommand(t *testing.T) {
 	}
 }
 
+// TestAgentACPProfileFlag checks that ezh agent acp accepts --mcp-profile and
+// passes it through: with no session running the start fails after flag
+// parsing (exit 1), not with a flag/usage error (exit 2).
+func TestAgentACPProfileFlag(t *testing.T) {
+	t.Setenv("EZH_HOME", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"agent", "acp", "--session", "s13-nosuch", "--no-attach", "--mcp-profile", "coding", "kimi", "acp"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "flag provided but not defined") || strings.Contains(stderr.String(), "usage:") {
+		t.Fatalf("unexpected flag/usage error: %q", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "no session") {
+		t.Fatalf("missing no-session error: %q", stderr.String())
+	}
+}
+
+// TestAgentRPCRejectsProfileFlag checks that ezh agent rpc does not know
+// --mcp-profile in Stage 1: the flag package rejects it with a usage error.
+func TestAgentRPCRejectsProfileFlag(t *testing.T) {
+	t.Setenv("EZH_HOME", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"agent", "rpc", "--no-attach", "--mcp-profile", "coding", "pi"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "mcp-profile") {
+		t.Fatalf("missing flag rejection: %q", stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("unexpected RPC launch output: %q", stdout.String())
+	}
+}
+
 func TestAgentCommandDefaultAndOverride(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("EZH_HOME", home)

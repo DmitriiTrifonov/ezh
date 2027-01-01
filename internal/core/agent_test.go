@@ -42,6 +42,16 @@ func TestAgentCommandParsing(t *testing.T) {
 		t.Fatalf("acp with both flags: %+v, ok=%v", req, ok)
 	}
 
+	keys(c, ":agent acp --mcp-profile coding -- kimi acp<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentACP || req.MCPProfile != "coding" || strings.Join(req.Command, " ") != "kimi acp" {
+		t.Fatalf("acp with mcp profile: %+v, ok=%v", req, ok)
+	}
+
+	keys(c, ":agent acp -w review --mcp-profile coding -p auto antigravity<CR>")
+	if req, ok = c.TakeAgentRequest(); !ok || req.Worktree != "review" || req.Permissions != "auto" || req.MCPProfile != "coding" || strings.Join(req.Command, " ") != "antigravity" {
+		t.Fatalf("acp with all flags: %+v, ok=%v", req, ok)
+	}
+
 	keys(c, ":agent run<CR>")
 	if req, ok = c.TakeAgentRequest(); !ok || req.Action != AgentRun || len(req.Command) != 0 {
 		t.Fatalf("run with the default command: %+v, ok=%v", req, ok)
@@ -133,6 +143,8 @@ func TestAgentCommandErrors(t *testing.T) {
 		":agent list extra<CR>",
 		":agent acp --permissions chaos -- kimi acp<CR>",
 		":agent acp --permissions<CR>",
+		":agent acp --mcp-profile<CR>",
+		":agent rpc --mcp-profile coding pi<CR>",
 		":agent rpc<CR>",
 		":agent rpc --permissions semi -- pi<CR>",
 		":agent rpc --permissions<CR>",

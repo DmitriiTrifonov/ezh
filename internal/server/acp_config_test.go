@@ -20,7 +20,7 @@ func TestACPModelAndEffortDirectAndUsage(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 140, 26, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestACPModelAndEffortInteractivePicker(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 140, 26, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestACPModelLegacySetModelFallback(t *testing.T) {
 	_, s, _, cleanup := newTestSession(t, "package main\n")
 	defer cleanup()
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

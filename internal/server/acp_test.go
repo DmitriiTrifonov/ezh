@@ -481,7 +481,7 @@ func TestACPPresetAntigravity(t *testing.T) {
 	_, s, _, cleanup := newTestSession(t, "package main\n")
 	defer cleanup()
 
-	info, err := s.startACPAgent([]string{"antigravity"}, "", "")
+	info, err := s.startACPAgent([]string{"antigravity"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +509,7 @@ func TestACPAbsoluteCommandUsesBaseNameInTitle(t *testing.T) {
 	_, s, _, cleanup := newTestSession(t, "package main\n")
 	defer cleanup()
 
-	info, err := s.startACPAgent([]string{script, "acp"}, "", "")
+	info, err := s.startACPAgent([]string{script, "acp"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,7 +550,7 @@ func TestACPClientVersion(t *testing.T) {
 	})
 	defer cleanup()
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -579,7 +579,7 @@ func TestACPChatWindow(t *testing.T) {
 
 	// The ACP agent is started directly; the RPC path is covered by the CLI
 	// and by the chat test below.
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,7 +618,7 @@ func TestACPClearPromptClearsTranscript(t *testing.T) {
 	t.Setenv("GO_WANT_SERVER_ACP", "1")
 	_, s, _, cleanup := newTestSession(t, "package main\n")
 	defer cleanup()
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +666,7 @@ func TestACPPermissionUsesApprovalWindow(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 100, 20, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -693,7 +693,7 @@ func TestACPAutoPermissionSkipsApprovalWindow(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 100, 20, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -722,7 +722,7 @@ func TestACPSemiPermissionAsksForEdits(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 100, 20, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -800,7 +800,7 @@ func TestACPPermissionModeSwitchAtRuntime(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 100, 20, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -883,7 +883,7 @@ func TestACPPermissionAutoKeyFromApprovalWindow(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 100, 20, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -951,7 +951,7 @@ func TestACPPermissionModeOptions(t *testing.T) {
 
 func startACPTestAgent(t *testing.T, s *Session) *acpAgent {
 	t.Helper()
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1161,7 +1161,7 @@ func TestACPCtrlQXClosesTileWithoutCollapsedChip(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 100, 20, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1221,7 +1221,7 @@ func TestACPElicitationFormInteractive(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 110, 24, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAuto)
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAuto, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1274,7 +1274,7 @@ func TestACPElicitationCustomAnswer(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 110, 24, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAuto)
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAuto, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1323,7 +1323,7 @@ func TestACPChoicePermissionCustomFollowUp(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 110, 24, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAuto)
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAuto, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1365,7 +1365,7 @@ func TestACPChoicePermissionInteractiveInAutoMode(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 110, 24, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAuto)
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAuto, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1435,7 +1435,7 @@ func TestACPElicitationCancelOnEsc(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 110, 24, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAsk)
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAsk, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1481,7 +1481,7 @@ func TestACPCompactAndCompressForwardingAndAlias(t *testing.T) {
 			_, s, _, cleanup := newTestSession(t, "package main\n")
 			defer cleanup()
 
-			info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+			info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1533,7 +1533,7 @@ func TestACPUsageDoesNotBlockDuringTaskOrCompact(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 110, 26, "")
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

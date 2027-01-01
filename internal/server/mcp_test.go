@@ -99,7 +99,7 @@ func TestACPAgentSpannerCGMCPServers(t *testing.T) {
 			})
 			defer cleanup()
 
-			info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+			info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -231,7 +231,7 @@ func TestACPAgentMCPServersOrdered(t *testing.T) {
 	})
 	defer cleanup()
 
-	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestACPAgentMCPServersProfileFilter(t *testing.T) {
 			})
 			defer cleanup()
 
-			info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+			info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -370,7 +370,7 @@ func TestACPAgentMCPServersProfileFilter(t *testing.T) {
 		})
 		defer cleanup()
 
-		info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+		info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -382,6 +382,82 @@ func TestACPAgentMCPServersProfileFilter(t *testing.T) {
 		}
 		if want := []string{"dbtool"}; !reflect.DeepEqual(mcpNames(a.mcpServers), want) {
 			t.Fatalf("server names = %v, want %v", mcpNames(a.mcpServers), want)
+		}
+	})
+}
+
+// TestACPAgentMCPServersExplicitProfile covers the per-agent --mcp-profile
+// plumbing: an explicit profile overrides the session-level Options.MCPProfile
+// (EZH_MCP_PROFILE) and reaches the recorded session/new, while an unknown
+// profile fails the start fast.
+func TestACPAgentMCPServersExplicitProfile(t *testing.T) {
+	mcp := config.MCP{
+		Profiles: map[string]config.MCPProfile{
+			"coding": {Tags: []string{"code"}},
+			"db":     {Tags: []string{"db"}},
+		},
+		Servers: map[string]config.MCPServer{
+			"search": {Enabled: mcpBoolPtr(true), Command: []string{"search-cmd"}, Tags: []string{"code"}},
+			"dbtool": {Enabled: mcpBoolPtr(true), Command: []string{"dbtool-cmd"}, Tags: []string{"db"}},
+			"plain":  {Enabled: mcpBoolPtr(true), Command: []string{"plain-cmd"}},
+		},
+	}
+
+	t.Run("explicit profile overrides session profile", func(t *testing.T) {
+		t.Setenv("GO_WANT_SERVER_ACP", "1")
+		recordPath := filepath.Join(t.TempDir(), "session-new.jsonl")
+		t.Setenv("EZH_TEST_ACP_MCP_FILE", recordPath)
+
+		_, s, _, cleanup := newTestSessionWith(t, "package main\n", func(o *Options) {
+			o.MCP = mcp
+			o.MCPProfile = "db"
+		})
+		defer cleanup()
+
+		info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "coding")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.closeACPAgent(info.ID) }()
+
+		a := s.acpAgent(info.ID)
+		if a == nil {
+			t.Fatal("ACP agent not found")
+		}
+		if want := []string{"search"}; !reflect.DeepEqual(mcpNames(a.mcpServers), want) {
+			t.Fatalf("server names = %v, want %v", mcpNames(a.mcpServers), want)
+		}
+		records := readSessionNewRecords(t, recordPath)
+		if len(records) != 1 {
+			t.Fatalf("recorded %d session/new requests, want 1", len(records))
+		}
+		if !reflect.DeepEqual(mcpRecordServers(t, records[0]), a.mcpServers) {
+			t.Fatalf("wire servers = %v, want %v", mcpRecordServers(t, records[0]), a.mcpServers)
+		}
+	})
+
+	t.Run("unknown explicit profile fails start", func(t *testing.T) {
+		t.Setenv("GO_WANT_SERVER_ACP", "1")
+		recordPath := filepath.Join(t.TempDir(), "session-new.jsonl")
+		t.Setenv("EZH_TEST_ACP_MCP_FILE", recordPath)
+
+		_, s, _, cleanup := newTestSessionWith(t, "package main\n", func(o *Options) {
+			o.MCP = mcp
+		})
+		defer cleanup()
+
+		_, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "nope")
+		if err == nil || !strings.Contains(err.Error(), "unknown profile") {
+			t.Fatalf("startACPAgent error = %v, want one containing %q", err, "unknown profile")
+		}
+		s.acpMu.Lock()
+		published := len(s.acpSet)
+		s.acpMu.Unlock()
+		if published != 0 {
+			t.Fatal("a failed agent start published an agent")
+		}
+		if _, statErr := os.Stat(recordPath); !os.IsNotExist(statErr) {
+			t.Fatalf("session/new was recorded despite the resolve error: %v", statErr)
 		}
 	})
 }
@@ -411,7 +487,7 @@ func TestACPAgentMCPServersOffline(t *testing.T) {
 			})
 			defer cleanup()
 
-			info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+			info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -454,7 +530,7 @@ func TestACPAgentMCPServersWorktrees(t *testing.T) {
 
 	dirs := make(map[string]string)
 	for _, branch := range []string{"feature/one", "feature/two"} {
-		info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, branch, "")
+		info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, branch, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -601,7 +677,7 @@ func TestACPAgentMCPServersResolveErrorFailsStart(t *testing.T) {
 			_, s, _, cleanup := newTestSessionWith(t, "package main\n", tc.mutate)
 			defer cleanup()
 
-			_, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "")
+			_, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", "", "")
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("startACPAgent error = %v, want one containing %q", err, tc.want)
 			}

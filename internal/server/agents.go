@@ -50,7 +50,7 @@ func (s *Session) registerAgents(m *rpc.Mux) {
 		if err := json.Unmarshal(data, &in); err != nil {
 			return nil, rpc.InvalidParams(err)
 		}
-		info, err := s.startACPAgent(in.Command, in.Worktree, in.Permissions)
+		info, err := s.startACPAgent(in.Command, in.Worktree, in.Permissions, in.MCPProfile)
 		if err != nil {
 			var rerr *rpc.Error
 			if errors.As(err, &rerr) {
@@ -424,7 +424,7 @@ func (s *Session) handleAgentRequest(req core.AgentRequest) {
 	case core.AgentRun:
 		s.agentRun(req.Command, req.Worktree)
 	case core.AgentACP:
-		s.acpRun(req.Command, req.Worktree, req.Permissions)
+		s.acpRun(req.Command, req.Worktree, req.Permissions, req.MCPProfile)
 	case core.AgentRPC:
 		s.rpcRun(req.Command, req.Worktree, req.Permissions)
 	case core.AgentList:
@@ -475,15 +475,16 @@ func (s *Session) handleAgentRequest(req core.AgentRequest) {
 	}
 }
 
-// acpRun starts an ACP agent from :agent acp.
-func (s *Session) acpRun(command []string, worktree, permissions string) {
+// acpRun starts an ACP agent from :agent acp. mcpProfile narrows the shared
+// MCP server set to one [mcp] profile; empty uses the session default.
+func (s *Session) acpRun(command []string, worktree, permissions, mcpProfile string) {
 	if len(command) == 0 {
 		s.run(func(c *core.Core) {
-			c.Warn("usage: :agent acp [--worktree <branch>] [--permissions ask|semi|auto] -- <command>")
+			c.Warn("usage: :agent acp [--worktree <branch>] [--permissions ask|semi|auto] [--mcp-profile <name>] -- <command>")
 		})
 		return
 	}
-	info, err := s.startACPAgent(command, worktree, permissions)
+	info, err := s.startACPAgent(command, worktree, permissions, mcpProfile)
 	if err != nil {
 		s.run(func(c *core.Core) { c.Warn("agent: " + rpcText(err)) })
 		return

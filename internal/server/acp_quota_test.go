@@ -149,7 +149,7 @@ func TestACPUsageShowsAgyQuotaNonBlocking(t *testing.T) {
 	initialize(t, cli)
 	frames := attachTUI(t, cli, 110, 28, "")
 
-	info, err := s.startACPAgent([]string{agyBin, "acp"}, "", "")
+	info, err := s.startACPAgent([]string{agyBin, "acp"}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
