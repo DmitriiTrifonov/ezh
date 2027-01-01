@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -398,18 +399,21 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 		name = server.NameForDir(dir)
 	}
 	s, err := server.New(server.Options{
-		Paths:     p,
-		Name:      name,
-		Path:      abs,
-		Dir:       dir,
-		Editor:    cfg.Editor,
-		Agents:    cfg.Agents,
-		Languages: cfg.Languages,
-		Debuggers: cfg.Debuggers,
-		Databases: cfg.Databases,
-		SpannerCG: cfg.SpannerCG,
-		Version:   version,
-		Notify:    agent.NotifySystem,
+		Paths:      p,
+		Name:       name,
+		Path:       abs,
+		Dir:        dir,
+		Editor:     cfg.Editor,
+		Agents:     cfg.Agents,
+		Languages:  cfg.Languages,
+		Debuggers:  cfg.Debuggers,
+		Databases:  cfg.Databases,
+		SpannerCG:  cfg.SpannerCG,
+		MCP:        cfg.MCP,
+		MCPProfile: os.Getenv("EZH_MCP_PROFILE"),
+		MCPOffline: os.Getenv("EZH_MCP_OFFLINE") == "1",
+		Version:    version,
+		Notify:     agent.NotifySystem,
 	})
 	if err != nil {
 		if errors.Is(err, server.ErrRunning) {
@@ -496,14 +500,15 @@ func mcpCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func mcpConfigCmd(args []string, stdout, stderr io.Writer) int {
-	const usageLine = "usage: ezh mcp config [--session <s>] [--agent <name>] [--client antigravity|agy] [--server ezh|spannercg|all]"
+	const usageLine = "usage: ezh mcp config [--session <s>] [--agent <name>] [--client antigravity|agy] [--server ezh|spannercg|all|<name>] [--profile <name>]"
 	fs := flag.NewFlagSet("mcp config", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { fmt.Fprintln(stderr, usageLine) }
 	nameFlag := fs.String("session", "", "session name (default: $EZH_SESSION or the project folder name)")
 	agentFlag := fs.String("agent", "", "agent identity to put in the snippet")
 	clientFlag := fs.String("client", "", "print setup for a known client: antigravity or agy")
-	serverFlag := fs.String("server", "ezh", "MCP server(s) to include: ezh, spannercg or all")
+	serverFlag := fs.String("server", "ezh", "MCP server(s) to include: ezh, spannercg, all or a declared [mcp.servers] name")
+	profileFlag := fs.String("profile", "", "filter the shared server set by [mcp.profile] tags (--server all)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -512,13 +517,6 @@ func mcpConfigCmd(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	serverName := *serverFlag
-	switch serverName {
-	case "ezh", "spannercg", "all":
-	default:
-		fmt.Fprintf(stderr, "ezh mcp config: unknown server %q (supported: ezh, spannercg, all)\n", serverName)
-		fs.Usage()
-		return 2
-	}
 	if serverName == "ezh" {
 		name, err := namedSession(*nameFlag)
 		if err != nil {
@@ -588,19 +586,50 @@ func mcpConfigCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "ezh mcp config:", err)
 		return 1
 	}
-	sp := config.ResolveSpannerCG(cfg.SpannerCG, proj.SpannerCG)
-
-	type ezhEntry struct {
-		Command string   `json:"command"`
-		Args    []string `json:"args"`
+	switch serverName {
+	case "spannercg", "all":
+	default:
+		if _, ok := cfg.MCP.Servers[serverName]; !ok {
+			if _, ok := proj.MCP.Servers[serverName]; !ok {
+				fmt.Fprintf(stderr, "ezh mcp config: unknown server %q (supported: ezh, spannercg, all or a declared [mcp.servers] name)\n", serverName)
+				fs.Usage()
+				return 2
+			}
+		}
 	}
-	type spannerCGEntry struct {
+	if *profileFlag != "" {
+		if _, ok := cfg.MCP.Profiles[*profileFlag]; !ok {
+			if _, ok := proj.MCP.Profiles[*profileFlag]; !ok {
+				fmt.Fprintf(stderr, "ezh mcp config: unknown profile %q\n", *profileFlag)
+				fs.Usage()
+				return 2
+			}
+		}
+	}
+
+	// snippetServer is one mcpServers entry. The omitempty env keeps the
+	// task-23 byte output for ezh (never any env) and for servers without
+	// env; JSON marshals map keys sorted, so the snippet is deterministic.
+	type snippetServer struct {
 		Command string            `json:"command"`
 		Args    []string          `json:"args"`
 		Env     map[string]string `json:"env,omitempty"`
 	}
 	servers := map[string]any{}
+	legacy := config.ResolveSpannerCG(cfg.SpannerCG, proj.SpannerCG)
+	// Expand is false for snippets: $VAR/${VAR} references and the
+	// {workspace} token stay verbatim, so no secret is ever expanded into
+	// shell history or files (expansion happens in memory for the ACP wire
+	// only, internal/server/mcp.go).
+	sel := config.ResolveSel{Expand: false}
+	var resolved []config.ResolvedServer
 	if serverName == "all" {
+		sel.Profile = *profileFlag
+		resolved, err = config.ResolveMCP(cfg.MCP, proj.MCP, legacy, sel)
+		if err != nil {
+			fmt.Fprintln(stderr, "ezh mcp config:", err)
+			return 1
+		}
 		name, err := namedSession(*nameFlag)
 		if err != nil {
 			fmt.Fprintln(stderr, "ezh mcp config:", err)
@@ -610,12 +639,24 @@ func mcpConfigCmd(args []string, stdout, stderr io.Writer) int {
 		if *agentFlag != "" {
 			argsOut = append(argsOut, "--agent", *agentFlag)
 		}
-		servers["ezh"] = ezhEntry{Command: "ezh", Args: argsOut}
+		servers["ezh"] = snippetServer{Command: "ezh", Args: argsOut}
+	} else {
+		// A named server prints even when disabled (task-23 spannercg
+		// semantics): force enabled on every layer that declares it. The
+		// profile filter narrows the `all` set, never an explicit request.
+		var g, pr config.MCP
+		g, pr, legacy = mcpForceEnabled(cfg.MCP, proj.MCP, legacy, serverName)
+		resolved, err = config.ResolveMCP(g, pr, legacy, sel)
+		if err != nil {
+			fmt.Fprintln(stderr, "ezh mcp config:", err)
+			return 1
+		}
 	}
-	if serverName == "spannercg" || sp.IsEnabled() {
-		cmd := sp.MCPCommand()
-		servers["spannercg"] = spannerCGEntry{
-			Command: cmd[0], Args: append([]string{}, cmd[1:]...), Env: sp.MCPEnv(),
+	for _, srv := range resolved {
+		servers[srv.Name] = snippetServer{
+			Command: srv.Command[0],
+			Args:    append([]string{}, srv.Command[1:]...),
+			Env:     srv.Env,
 		}
 	}
 	snippet := struct {
@@ -628,6 +669,36 @@ func mcpConfigCmd(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// mcpForceEnabled prepares the [mcp] layers and the legacy [spannercg] for
+// `ezh mcp config --server <name>`: it forces enabled = true on every layer
+// that declares the named server so a disabled declaration still prints (the
+// task-23 spannercg semantics). For "spannercg" declared nowhere, a
+// synthetic legacy layer makes ResolveMCP fall back to the historical default
+// command ["spannercg", "serve", "--mcp"].
+func mcpForceEnabled(global, project config.MCP, legacy config.SpannerCG, name string) (config.MCP, config.MCP, config.SpannerCG) {
+	enabled := true
+	global.Servers = maps.Clone(global.Servers)
+	if srv, ok := global.Servers[name]; ok {
+		srv.Enabled = &enabled
+		global.Servers[name] = srv
+	}
+	project.Servers = maps.Clone(project.Servers)
+	if srv, ok := project.Servers[name]; ok {
+		srv.Enabled = &enabled
+		project.Servers[name] = srv
+	}
+	if name == config.SpannerCGServerName {
+		if legacy.Enabled != nil || len(legacy.Command) > 0 || len(legacy.Env) > 0 || legacy.Tools != "" {
+			legacy.Enabled = &enabled
+		} else if _, inGlobal := global.Servers[name]; !inGlobal {
+			if _, inProject := project.Servers[name]; !inProject {
+				legacy = config.SpannerCG{Enabled: &enabled}
+			}
+		}
+	}
+	return global, project, legacy
 }
 
 func namedSession(name string) (string, error) {
@@ -665,11 +736,56 @@ func doctorCmd(stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "session %s: pid %d, clients %d\n", l.Name, l.Info.PID, l.Info.Clients)
 		}
 	}
+	// Shared MCP check (task 24): resolve [mcp] + legacy [spannercg] the
+	// same way the ACP wire does (without expansion) and list resolve
+	// errors. Nothing is rewritten; migration is snippet-only guidance.
+	cfg, cfgErr := config.Load(p.ConfigFile())
+	if cfgErr != nil {
+		fmt.Fprintf(stdout, "problem: %s: %v\n", p.ConfigFile(), cfgErr)
+		problems++
+	}
+	proj, projErr := config.LoadProject(".")
+	if projErr != nil {
+		fmt.Fprintln(stdout, "problem: .ezh.toml:", projErr)
+		problems++
+	}
+	if cfgErr == nil && projErr == nil {
+		legacy := config.ResolveSpannerCG(cfg.SpannerCG, proj.SpannerCG)
+		if _, err := config.ResolveMCP(cfg.MCP, proj.MCP, legacy, config.ResolveSel{Expand: false}); err != nil {
+			fmt.Fprintf(stdout, "problem: %v\n", err)
+			problems++
+		}
+		if mcpLegacySpannerCGDefined(cfg, proj) && mcpNewSpannerCGDeclared(cfg, proj) {
+			fmt.Fprintln(stdout, "note: [spannercg] and [mcp.servers.spannercg] are both defined; [mcp.servers.spannercg] wins per field (legacy [spannercg] is deprecated)")
+			fmt.Fprintln(stdout, "note: migrate by moving the [spannercg] settings into [mcp.servers.spannercg] and removing [spannercg]; `ezh mcp config --server spannercg` prints the merged snippet (ezh never edits agent config files)")
+		}
+	}
 	if problems > 0 {
 		return 1
 	}
 	fmt.Fprintln(stdout, "ok")
 	return 0
+}
+
+// mcpLegacySpannerCGDefined reports whether either config layer carries a
+// non-empty legacy [spannercg] section.
+func mcpLegacySpannerCGDefined(cfg config.Config, proj config.Project) bool {
+	for _, s := range []config.SpannerCG{cfg.SpannerCG, proj.SpannerCG} {
+		if s.Enabled != nil || len(s.Command) > 0 || len(s.Env) > 0 || s.Tools != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// mcpNewSpannerCGDeclared reports whether either [mcp] layer declares a
+// [mcp.servers.spannercg] server.
+func mcpNewSpannerCGDeclared(cfg config.Config, proj config.Project) bool {
+	if _, ok := cfg.MCP.Servers[config.SpannerCGServerName]; ok {
+		return true
+	}
+	_, ok := proj.MCP.Servers[config.SpannerCGServerName]
+	return ok
 }
 
 func cleanCmd(stdout, stderr io.Writer) int {

@@ -24,6 +24,7 @@ type Config struct {
 	Plugins   Plugins             `toml:"plugins"`
 	Remote    Remote              `toml:"remote"`
 	SpannerCG SpannerCG           `toml:"spannercg"`
+	MCP       MCP                 `toml:"mcp"`
 }
 
 // SpannerCG configures the SpannerCG MCP server passed to ACP agents and
@@ -269,6 +270,7 @@ type Project struct {
 	Agents    ProjectAgents   `toml:"agents"`
 	Tasks     map[string]Task `toml:"tasks"`
 	SpannerCG SpannerCG       `toml:"spannercg"`
+	MCP       MCP             `toml:"mcp"`
 }
 
 // ProjectAgents is the [agents] section of .ezh.toml. Unlike config.toml it
@@ -616,6 +618,9 @@ func (c Config) validate(path string) error {
 	if err := validateSpannerCG(path, "spannercg", c.SpannerCG); err != nil {
 		return err
 	}
+	if err := validateMCP(path, "mcp", c.MCP, false); err != nil {
+		return err
+	}
 	for name, lang := range c.Languages {
 		if name == "" {
 			return fmt.Errorf("%s: languages: empty language name", path)
@@ -828,6 +833,9 @@ func LoadProject(root string) (Project, error) {
 		}
 	}
 	if err := validateSpannerCG(path, "spannercg", p.SpannerCG); err != nil {
+		return p, err
+	}
+	if err := validateMCP(path, "mcp", p.MCP, true); err != nil {
 		return p, err
 	}
 	return p, nil

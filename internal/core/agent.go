@@ -28,6 +28,7 @@ type AgentRequest struct {
 	Command     []string // AgentRun: command and arguments; empty uses agents.default
 	Worktree    string   // AgentRun: create this branch/worktree and run the agent there
 	Permissions string   // AgentACP: initial mode; AgentPermissions: ACP mode or PTY diff-review mode
+	MCPProfile  string   // AgentACP: [mcp] profile narrowing the shared MCP server set
 	ID          string   // AgentShow, AgentClose, AgentPermissions
 }
 
@@ -41,7 +42,7 @@ func (c *Core) TakeAgentRequest() (AgentRequest, bool) {
 	return req, true
 }
 
-const agentUsage = ":agent [run] [--worktree <branch>] [--] <command> · antigravity|agy|pi · acp [--worktree <branch>] [--permissions ask|semi|auto] -- <command> · acp antigravity|agy · rpc [--worktree <branch>] [--permissions ask|auto] -- <command> · rpc pi · permissions [<id>] ask|semi|auto · list · show <id> · log <id> · review [id] · close <id> · tile left|right|top|bottom · resize <cells> · full · hide · focus"
+const agentUsage = ":agent [run] [--worktree <branch>] [--] <command> · antigravity|agy|pi · acp [--worktree <branch>] [--permissions ask|semi|auto] [--mcp-profile <name>] -- <command> · acp antigravity|agy · rpc [--worktree <branch>] [--permissions ask|auto] -- <command> · rpc pi · permissions [<id>] ask|semi|auto · list · show <id> · log <id> · review [id] · close <id> · tile left|right|top|bottom · resize <cells> · full · hide · focus"
 
 // agentCommand parses the text after ":agent ". With no arguments it starts
 // agents.default; ":agent kimi" is shorthand for ":agent run -- kimi".
@@ -62,15 +63,15 @@ func (c *Core) agentCommand(arg string) {
 		}
 		c.agentReq = &AgentRequest{Action: AgentRun, Command: command, Worktree: worktree}
 	case "acp":
-		command, worktree, permissions, ok := c.agentACPArgs(f[1:])
+		command, worktree, permissions, mcpProfile, ok := c.agentACPArgs(f[1:])
 		if !ok {
 			return
 		}
 		if len(command) == 0 {
-			c.fail("usage: :agent acp [--worktree <branch>] [--permissions ask|semi|auto] -- <command>")
+			c.fail("usage: :agent acp [--worktree <branch>] [--permissions ask|semi|auto] [--mcp-profile <name>] -- <command>")
 			return
 		}
-		c.agentReq = &AgentRequest{Action: AgentACP, Command: command, Worktree: worktree, Permissions: permissions}
+		c.agentReq = &AgentRequest{Action: AgentACP, Command: command, Worktree: worktree, Permissions: permissions, MCPProfile: mcpProfile}
 	case "rpc":
 		command, worktree, permissions, ok := c.agentRPCArgs(f[1:])
 		if !ok {
@@ -213,9 +214,10 @@ func (c *Core) agentPermissionArgs(args []string) (id, mode string, ok bool) {
 	return id, mode, true
 }
 
-// agentACPArgs parses the optional --worktree and --permissions flags before
-// an ACP command. It returns ok=false after reporting a usage error.
-func (c *Core) agentACPArgs(args []string) (command []string, worktree, permissions string, ok bool) {
+// agentACPArgs parses the optional --worktree, --permissions and --mcp-profile
+// flags before an ACP command. It returns ok=false after reporting a usage
+// error.
+func (c *Core) agentACPArgs(args []string) (command []string, worktree, permissions, mcpProfile string, ok bool) {
 	command = args
 	for len(command) > 0 {
 		if command[0] == "--" {
@@ -226,27 +228,34 @@ func (c *Core) agentACPArgs(args []string) (command []string, worktree, permissi
 		case "--worktree", "-w":
 			if len(command) < 2 {
 				c.fail("usage: :agent acp [--worktree <branch>] [--permissions ask|semi|auto] -- <command>")
-				return nil, "", "", false
+				return nil, "", "", "", false
 			}
 			worktree = command[1]
 			command = command[2:]
 		case "--permissions", "-p":
 			if len(command) < 2 {
 				c.fail("usage: :agent acp [--permissions ask|semi|auto] -- <command>")
-				return nil, "", "", false
+				return nil, "", "", "", false
 			}
 			mode, err := config.ParseACPPermissions(command[1])
 			if err != nil {
 				c.fail(err.Error())
-				return nil, "", "", false
+				return nil, "", "", "", false
 			}
 			permissions = mode
 			command = command[2:]
+		case "--mcp-profile":
+			if len(command) < 2 {
+				c.fail("usage: :agent acp --mcp-profile <name> -- <command>")
+				return nil, "", "", "", false
+			}
+			mcpProfile = command[1]
+			command = command[2:]
 		default:
-			return command, worktree, permissions, true
+			return command, worktree, permissions, mcpProfile, true
 		}
 	}
-	return command, worktree, permissions, true
+	return command, worktree, permissions, mcpProfile, true
 }
 
 // agentRPCArgs parses the optional --worktree and --permissions flags before a
@@ -266,6 +275,11 @@ func (c *Core) agentRPCArgs(args []string) (command []string, worktree, permissi
 			}
 			worktree = command[1]
 			command = command[2:]
+		case "--mcp-profile":
+			// Stage 1 keeps :agent rpc without an MCP surface; the flag is
+			// ACP-only (:agent acp) until the Stage 2 proxy lands.
+			c.fail(":agent rpc does not accept --mcp-profile (ACP-only; see :agent acp)")
+			return nil, "", "", false
 		case "--permissions", "-p":
 			if len(command) < 2 {
 				c.fail("usage: :agent rpc [--permissions ask|auto] -- <command>")

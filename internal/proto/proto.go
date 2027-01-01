@@ -349,12 +349,16 @@ type SubscribeParams struct {
 
 // AgentRunParams starts a command in a server-owned PTY and shows its panel.
 // Worktree, when set, creates an isolated git worktree on a new branch of that
-// name and runs the agent with it as the working directory. Permissions is ACP
-// only: "ask", "semi" or "auto"; empty uses the configured default.
+// name and runs the agent with it as the working directory. Permissions and
+// MCPProfile are ACP only: Permissions is "ask", "semi" or "auto" (empty uses
+// the configured default); MCPProfile narrows the shared MCP server set to one
+// [mcp] profile, overriding the session-level selection (empty uses the
+// configured default_profile chain).
 type AgentRunParams struct {
 	Command     []string `json:"command"`
 	Worktree    string   `json:"worktree,omitempty"`
 	Permissions string   `json:"permissions,omitempty"`
+	MCPProfile  string   `json:"mcp_profile,omitempty"`
 }
 
 // AgentInfo describes a server-owned agent process.

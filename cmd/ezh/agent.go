@@ -111,12 +111,13 @@ func agentACPCmd(args []string, stdout, stderr io.Writer) int {
 	noAttach := fs.Bool("no-attach", false, "start the agent without opening its chat window")
 	worktreeFlag := fs.String("worktree", "", "create a git worktree on this new branch and run the agent there")
 	permissionsFlag := fs.String("permissions", "", "ACP permissions: ask, semi or auto (default: [agents.acp])")
+	mcpProfileFlag := fs.String("mcp-profile", "", "narrow the shared MCP servers to this [mcp] profile (default: $EZH_MCP_PROFILE or [mcp] default_profile)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	command := fs.Args()
 	if len(command) == 0 {
-		fmt.Fprintln(stderr, "usage: ezh agent acp [--session <s>] [--no-attach] [--worktree <branch>] [--permissions ask|semi|auto] -- <command> [args...]")
+		fmt.Fprintln(stderr, "usage: ezh agent acp [--session <s>] [--no-attach] [--worktree <branch>] [--permissions ask|semi|auto] [--mcp-profile <name>] -- <command> [args...]")
 		fmt.Fprintln(stderr, `for example: ezh agent acp -- kimi acp`)
 		fmt.Fprintln(stderr, `or:          ezh agent acp antigravity   (runs agy acp)`)
 		fmt.Fprintln(stderr, `or:          ezh agent acp agy           (same)`)
@@ -129,7 +130,7 @@ func agentACPCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	var started proto.AgentRunResult
 	err = agentCall(cli, proto.MethodAgentACP, proto.AgentRunParams{
-		Command: command, Worktree: *worktreeFlag, Permissions: *permissionsFlag,
+		Command: command, Worktree: *worktreeFlag, Permissions: *permissionsFlag, MCPProfile: *mcpProfileFlag,
 	}, &started)
 	cli.Close()
 	if err != nil {
@@ -588,7 +589,7 @@ func attachAgent(name, agentID string, stderr io.Writer) int {
 func agentUsage(w io.Writer) {
 	fmt.Fprint(w, `usage:
   ezh agent run [--session <s>] [--no-attach] [--worktree <branch>] -- <command> [args...]
-  ezh agent acp [--session <s>] [--no-attach] [--worktree <branch>] [--permissions ask|semi|auto] -- <command> [args...]
+  ezh agent acp [--session <s>] [--no-attach] [--worktree <branch>] [--permissions ask|semi|auto] [--mcp-profile <name>] -- <command> [args...]
   ezh agent rpc [--session <s>] [--no-attach] [--worktree <branch>] [--permissions ask|auto] -- <command> [args...]
   ezh agent antigravity      start Antigravity CLI (agy) in a panel
   ezh agent agy              same; alias for the binary name
