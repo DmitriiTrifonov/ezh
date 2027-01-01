@@ -22,6 +22,8 @@ The bridge exposes `session_info`, `buffer_list`/`buffer_read`/`buffer_edit`/`bu
 
 ### SpannerCG MCP server
 
+> **Migration note:** SpannerCG now also works as a regular shared MCP server via `[mcp.servers.spannercg]` (see §Shared MCP below). The legacy `[spannercg]` section keeps working unchanged and is merged as the base layer for the server name `spannercg`; to migrate, move the settings into `[mcp.servers.spannercg]` and remove `[spannercg]` — `ezh doctor` prints this notice when both exist. ezh never edits either file for you.
+
 SpannerCG (`github.com/cloudspannerecosystem/spannercg`) exposes `spannercg_explore` and `spannercg_list_repos` over Google Cloud Spanner or local Spanner Omni. It requires **Node.js >= 22.16.0** (it uses `node:sqlite` with FTS5). If the default `node` on `PATH` is older than 22.16.0, prepend a Node 22+ bin directory in `env.PATH` or point `command` at an absolute binary/wrapper that uses Node 22+.
 
 Configure `[spannercg]` in `~/.ezh/config/config.toml` and optionally override it per project in `.ezh.toml`:
@@ -81,7 +83,36 @@ spannercg explore "<question>"   # or: spannercg repos, spannercg sync
 
 SpannerCG was indexed with `--store-source` and without SCIP (best-effort name references); `spannercg index --scip ...` adds compiler-exact references, and `spannercg sync` updates changed files. Set `[spannercg] tools` (or `SPANNERCG_MCP_TOOLS` inside `env`) to expose extra MCP tools such as `explore,node,search,callers`; by default only `spannercg_explore` is advertised.
 
-Implementation wiring: `config.ResolveSpannerCG` merges global and project `[spannercg]` (project `enabled`/`command`/`tools` win, `env` maps merge); `server.agentMCPServers` returns the single `spannercg` `acp.MCPServer` (`env` sorted by name) when enabled, stored immutably on `acpAgent.mcpServers` (`a.mcpServers`) and passed to `NewSessionDetailed` for both the initial `session/new` and `/clear` (`clearSession`). See `docs/ARCHITECTURE.md` for the Russian design summary.
+Implementation wiring: `config.ResolveSpannerCG` merges global and project `[spannercg]` (project `enabled`/`command`/`tools` win, `env` maps merge); `server.agentMCPServers` (in `internal/server/mcp.go`, via `config.ResolveMCP`) returns the resolved shared server set — including the `spannercg` entry built from the legacy layer — with `env` sorted by name, stored immutably on `acpAgent.mcpServers` (`a.mcpServers`) and passed to `NewSessionDetailed` for both the initial `session/new` and `/clear` (`clearSession`). See `docs/ARCHITECTURE.md` for the Russian design summary.
+
+## Shared MCP
+
+The `[mcp]` section (task 24) declares one shared set of MCP servers for every agent, in both `~/.ezh/config/config.toml` and the project `.ezh.toml`:
+
+```toml
+[mcp]
+default_profile = "coding"   # optional session-level default
+
+[mcp.profile.coding]
+tags = ["db", "code-search"]  # profile tag "*" matches every server
+
+[mcp.servers.github]
+enabled = true               # *bool, default false at every layer
+command = ["npx", "-y", "@mcp/server-github"]
+tags = ["code-search"]
+# allow_offline = true       # may be passed with EZH_MCP_OFFLINE=1
+
+[mcp.servers.github.env]
+GITHUB_TOKEN = "$GITHUB_TOKEN"   # env reference, never a literal secret
+```
+
+- **Merge:** per server name, `legacy [spannercg]` (only for `spannercg`) → global `[mcp]` → project `[mcp]`; `enabled`/`command` win top-down, `env` maps merge with higher layers winning, `tags` replace when non-empty.
+- **Profiles/tags:** with a profile selected, a server is included only when its tags intersect the profile's tags; untagged servers are excluded (anti-bloat for local models). Selection precedence: `--mcp-profile` flag → `EZH_MCP_PROFILE` env → project `default_profile` → global `default_profile`.
+- **ACP:** every enabled, filtered server is passed to ACP agents in `session/new` `mcpServers` (sorted by name, `args`/`env` always arrays, no `type` field) and re-applied from the immutable snapshot on `/clear`. `{workspace}` in args/env expands to the agent's own directory (its worktree dir with `--worktree`).
+- **Offline guard:** `EZH_MCP_OFFLINE=1` excludes servers without an authoritative `allow_offline = true` and logs the exclusion to the agent transcript. This is declarative filtering only; a committed `.ezh.toml` can never relax it, and real per-request enforcement lands with the optional Stage 2 proxy.
+- **Secrets:** `$VAR`/`${VAR}` references are expanded in memory only for the ACP wire. `ezh mcp config` snippets keep raw references (no expanded secrets), the agent journal records server names only, and `.ezh.toml` rejects literal secret-shaped env values (`token|secret|password|api[_-]?key|passwd`).
+
+For PTY or external MCP agents, `ezh mcp config` renders the same resolved set without a session: `--server ezh|spannercg|all|<name>` (any declared server, even disabled) and `--profile <name>` to preview what one profile would deliver. Unknown names exit with code 2. `ezh doctor` runs the `[mcp]` resolve check and prints a deprecation notice when legacy `[spannercg]` and `[mcp.servers.spannercg]` coexist.
 
 ## Running agents in tiled panels
 
