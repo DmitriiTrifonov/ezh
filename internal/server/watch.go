@@ -20,8 +20,85 @@ type fileWatcher struct {
 	openDirs     map[string]struct{}
 	projDirs     map[string]struct{}
 	files        map[string]string // resolved event path -> path used by core
+	skipRoots    []string          // resolved absolute dirs always ignored by project watching
 	projOrig     string            // original project root (e.g. s.dir)
 	projResolved string            // symlink-resolved project root
+}
+
+// setSkipRoots registers absolute directory trees (such as EZH_HOME) that
+// project-wide external-edit watching must always ignore.
+func (w *fileWatcher) setSkipRoots(paths ...string) {
+	if w == nil {
+		return
+	}
+	w.skipRoots = w.skipRoots[:0]
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if resolved := resolveWatchPath(p); resolved != "" {
+			w.skipRoots = append(w.skipRoots, resolved)
+		}
+	}
+}
+
+func resolveWatchPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	clean := filepath.Clean(path)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	// Resolve the deepest existing ancestor so non-existent targets under
+	// symlinked roots (e.g. /var -> /private/var on macOS) still match.
+	var suffix []string
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, len(suffix)+1)
+			parts = append(parts, filepath.Clean(resolved))
+			for i := len(suffix) - 1; i >= 0; i-- {
+				parts = append(parts, suffix[i])
+			}
+			return filepath.Join(parts...)
+		}
+	}
+}
+
+// shouldWatchProjectRoot reports whether dir is a safe project root for
+// recursive external-edit watching. Broad roots like $HOME or the filesystem
+// root receive constant unrelated writes (logs, shell history, XDG state) and
+// must never auto-open diff reviews for unopened files.
+func shouldWatchProjectRoot(dir string) bool {
+	clean := resolveWatchPath(dir)
+	if clean == "" {
+		return false
+	}
+	if filepath.Dir(clean) == clean {
+		return false
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if clean == resolveWatchPath(home) {
+			return false
+		}
+	}
+	return true
+}
+
+func (w *fileWatcher) isSkippedPath(clean string) bool {
+	for _, root := range w.skipRoots {
+		if clean == root || strings.HasPrefix(clean, root+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func newWatcher() (*fileWatcher, error) {
@@ -70,7 +147,7 @@ func (w *fileWatcher) sync(paths []string, projectRoot string) {
 				resolved = r
 			}
 			w.projResolved = filepath.Clean(resolved)
-			w.projDirs = collectProjectDirs(w.projResolved, maxProjectWatchDirs)
+			w.projDirs = w.collectProjectDirs(w.projResolved, maxProjectWatchDirs)
 		}
 	}
 	if !projChanged && equalFiles(w.files, files) {
@@ -107,7 +184,7 @@ func (w *fileWatcher) reconcileDirs() {
 	}
 }
 
-func collectProjectDirs(root string, limit int) map[string]struct{} {
+func (w *fileWatcher) collectProjectDirs(root string, limit int) map[string]struct{} {
 	dirs := make(map[string]struct{})
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -116,13 +193,14 @@ func collectProjectDirs(root string, limit int) map[string]struct{} {
 		if !d.IsDir() {
 			return nil
 		}
-		if path != root && skipWatchDir(d.Name()) {
+		clean := filepath.Clean(path)
+		if path != root && (skipWatchDir(d.Name()) || w.isSkippedPath(clean)) {
 			return filepath.SkipDir
 		}
 		if len(dirs) >= limit {
 			return filepath.SkipDir
 		}
-		dirs[filepath.Clean(path)] = struct{}{}
+		dirs[clean] = struct{}{}
 		return nil
 	})
 	return dirs
@@ -132,7 +210,8 @@ func skipWatchDir(name string) bool {
 	switch name {
 	case ".git", ".hg", ".svn", "node_modules", "vendor", "target",
 		"dist", "build", ".next", ".nuxt", ".cache", ".venv", "venv",
-		"__pycache__", ".idea", ".vscode", ".ezh":
+		"__pycache__", ".idea", ".vscode", ".ezh",
+		".local", ".config", ".state", ".spannercg":
 		return true
 	}
 	return false
@@ -206,7 +285,7 @@ func (w *fileWatcher) handleEvent(ev fsnotify.Event) (openPath string, projectPa
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", nil
 	}
-	if w.hasSkippedAncestor(rel) {
+	if w.hasSkippedAncestor(rel) || w.isSkippedPath(clean) {
 		return "", nil
 	}
 	if ev.Op&fsnotify.Create != 0 {
@@ -231,7 +310,7 @@ func (w *fileWatcher) watchNewProjectDir(dir string) []string {
 		}
 		clean := filepath.Clean(path)
 		if d.IsDir() {
-			if skipWatchDir(d.Name()) || len(w.projDirs) >= maxProjectWatchDirs {
+			if skipWatchDir(d.Name()) || w.isSkippedPath(clean) || len(w.projDirs) >= maxProjectWatchDirs {
 				return filepath.SkipDir
 			}
 			w.projDirs[clean] = struct{}{}

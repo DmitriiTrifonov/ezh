@@ -310,9 +310,11 @@ can be switched with :agent permissions [<id>] ask|semi|auto (without an id it
 targets the chat opened last). In an ACP approval, "a" allows the request and
 switches that agent to auto, while "s" allows it and switches to semi.
 For a PTY, auto accepts pending and future file diffs only for this session;
-ask restores review. In a PTY diff review, "a" or [Auto session] switches to
-auto right from the diff. Without an id, the focused PTY is targeted. This does
-not answer permission prompts inside the terminal application itself.
+ask restores review. In a diff review for a PTY, ACP or Pi RPC agent, "a" or
+[Auto session] accepts pending diffs and disables diff review for this session
+(for ACP, tool permission prompts keep their ask/semi mode; :agent permissions
+ask|semi restores diff review). Without an id, the focused PTY is targeted.
+This does not answer permission prompts inside a PTY application itself.
 
 ` + agentHelpText() + `
 ## Git

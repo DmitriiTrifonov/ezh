@@ -116,6 +116,14 @@ debug = true               # log incoming ACP messages to state/agents/<id>.log
   to `auto` also accepts and closes the diffs the agent accumulated before
   the switch; other agents' changesets stay untouched.
 
+In a filesystem diff review opened for an ACP agent, pressing `a` or clicking
+`[Auto session]` accepts pending diffs and disables diff review for the rest of
+this session without changing the agent's ACP tool permission mode (`ask` or
+`semi` stays active). Running `:agent permissions [<id>] ask|semi` restores
+diff review. Project-wide watching for unopened agent edits is skipped when ezh
+is started directly in `$HOME` or `/` and ignores runtime/state directories
+(`.local`, `.config`, `.state`, `.cache`, `.ezh`, `.spannercg` and `EZH_HOME`).
+
 The mode can be overridden per run (`--permissions`), switched at runtime
 with `:agent permissions [<id>] ask|semi|auto` (no id: the last opened ACP
 chat) or `ezh agent permissions <id> <mode>`. Auto-approved requests are

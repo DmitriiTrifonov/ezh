@@ -19,7 +19,7 @@ type agentChange struct {
 	baseVersion uint64
 	version     uint64
 	created     bool // newly created file; declining all removes it from disk
-	sessionAuto bool // PTY agent supports session-scoped auto-accept from diff
+	sessionAuto bool // agent supports session-scoped auto-accept from diff
 }
 
 type changesetState struct {
@@ -85,7 +85,7 @@ func (c *Core) MarkAgentCreated(agentName, path string) {
 }
 
 // MarkAgentSessionAuto marks a pending changeset entry as belonging to a
-// running PTY agent whose diff review can switch to session-scoped auto-accept.
+// running agent whose diff review can switch to session-scoped auto-accept.
 func (c *Core) MarkAgentSessionAuto(agentName, path string) {
 	if ch := c.changeset.files[agentName][path]; ch != nil {
 		ch.sessionAuto = true
@@ -96,7 +96,7 @@ func (c *Core) MarkAgentSessionAuto(agentName, path string) {
 	}
 }
 
-// clearAgentSessionAuto disables the session auto-accept option once a PTY
+// clearAgentSessionAuto disables the session auto-accept option once an
 // agent has exited or been closed.
 func (c *Core) clearAgentSessionAuto(agentName string) {
 	for _, ch := range c.changeset.files[agentName] {

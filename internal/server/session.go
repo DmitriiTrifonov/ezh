@@ -193,6 +193,7 @@ func New(opt Options) (*Session, error) {
 		return nil, err
 	}
 	w, _ := newWatcher()
+	w.setSkipRoots(opt.Paths.Home)
 	s := &Session{
 		opts:           opt,
 		core:           c,
@@ -692,10 +693,10 @@ func (s *Session) loop() {
 }
 
 // syncWatch follows opened, closed and replaced editor buffers, plus the
-// project tree while an external review agent is running.
+// project tree while an external review agent is running in a project root.
 func (s *Session) syncWatch() {
 	projRoot := ""
-	if s.externalReviewAgent() != "" {
+	if s.externalReviewAgent() != "" && shouldWatchProjectRoot(s.dir) {
 		projRoot = s.dir
 	}
 	s.w.sync(s.core.WatchPaths(), projRoot)

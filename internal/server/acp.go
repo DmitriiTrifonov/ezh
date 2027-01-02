@@ -51,6 +51,7 @@ type acpAgent struct {
 	dir          string
 	worktree     string
 	permissions  string
+	diffAuto     bool // session-local auto-accept for filesystem diff reviews
 	replyNewline bool
 	mcpServers   []acp.MCPServer
 	cli          *acp.Session
@@ -117,6 +118,7 @@ func (s *Session) setAgentPermissions(id, permissions string) error {
 			return fmt.Errorf("ACP agent %s has exited", id)
 		}
 		a.permissions = mode
+		a.diffAuto = false
 		a.mu.Unlock()
 	case r != nil:
 		if mode != config.ACPAuto && mode != config.ACPAsk {
@@ -383,10 +385,16 @@ func (s *Session) isPTYAgent(id string) bool {
 }
 
 // isSessionAutoAgent reports whether id is a running agent whose diff review
-// supports the session-local `[Auto session]` toggle (PTY or Pi RPC).
+// supports the session-local `[Auto session]` toggle (PTY, ACP, or Pi RPC).
 func (s *Session) isSessionAutoAgent(id string) bool {
 	if s.isPTYAgent(id) {
 		return true
+	}
+	if a := s.acpAgent(id); a != nil {
+		a.mu.Lock()
+		running := !a.closed
+		a.mu.Unlock()
+		return running
 	}
 	if r := s.rpcAgent(id); r != nil {
 		r.mu.Lock()
@@ -397,7 +405,35 @@ func (s *Session) isSessionAutoAgent(id string) bool {
 	return false
 }
 
+func (s *Session) acpDiffAuto(id string) bool {
+	a := s.acpAgent(id)
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.closed && a.diffAuto
+}
+
 func (s *Session) enableReviewSessionAuto(id string) {
+	if a := s.acpAgent(id); a != nil {
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			s.run(func(c *core.Core) { c.Warn(fmt.Sprintf("agent: ACP agent %s has exited", id)) })
+			return
+		}
+		a.diffAuto = true
+		a.mu.Unlock()
+		s.run(func(c *core.Core) {
+			c.AcceptAgentChanges(id)
+			c.Info("agent " + id + ": auto-accepting diffs for this session")
+		})
+		s.invalidateClients()
+		a.line("diff review: auto (this session)")
+		s.journal.Append(agent.Entry{Agent: id, Method: "agent.diff_auto", Detail: "auto", Result: "ok"})
+		return
+	}
 	if err := s.setAgentPermissions(id, config.ACPAuto); err != nil {
 		s.run(func(c *core.Core) { c.Warn("agent: " + rpcText(err)) })
 		return
@@ -408,6 +444,9 @@ func (s *Session) enableReviewSessionAuto(id string) {
 }
 
 func (s *Session) agentAuto(id string) bool {
+	if s.acpDiffAuto(id) {
+		return true
+	}
 	for _, info := range s.allAgents() {
 		if info.ID == id {
 			return info.Running && info.Permissions == config.ACPAuto
@@ -422,7 +461,7 @@ func (s *Session) agentAuto(id string) bool {
 func (s *Session) externalReviewAgent() string {
 	id := ""
 	for _, info := range s.allAgents() {
-		if !info.Running || info.Dir != s.dir || info.Worktree != "" || info.Permissions == config.ACPAuto {
+		if !info.Running || info.Dir != s.dir || info.Worktree != "" || info.Permissions == config.ACPAuto || s.acpDiffAuto(info.ID) {
 			continue
 		}
 		if id != "" {

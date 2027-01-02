@@ -57,7 +57,7 @@ type reviewState struct {
 	version     uint64
 	hunks       []changesetHunk
 	selected    int
-	sessionAuto bool // PTY agent supports session-scoped auto-accept from diff
+	sessionAuto bool // agent supports session-scoped auto-accept from diff
 
 	// General diff view (reviewDiff).
 	rows       []diffRow // side-by-side display rows

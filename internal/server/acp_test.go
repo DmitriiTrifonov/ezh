@@ -874,6 +874,110 @@ func TestACPPermissionModeSwitchAtRuntime(t *testing.T) {
 	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
 }
 
+func TestACPDiffAutoSessionKeepsToolPermissions(t *testing.T) {
+	t.Setenv("GO_WANT_SERVER_ACP", "1")
+	opt, s, _, cleanup := newTestSession(t, "package main\n")
+	defer cleanup()
+	cli := dialSession(t, opt.Paths, opt.Name)
+	defer cli.Close()
+	initialize(t, cli)
+	frames := attachTUI(t, cli, 110, 20, "")
+
+	info, err := s.startACPAgent([]string{os.Args[0], "-test.run=TestACPServerHelperProcess"}, "", config.ACPAsk, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "connected to")
+	a := s.acpAgent(info.ID)
+	if a == nil {
+		t.Fatal("ACP agent is not running")
+	}
+	if !s.isSessionAutoAgent(info.ID) {
+		t.Fatal("running ACP agent should support session-auto diff review")
+	}
+
+	read := callT[proto.BufferReadResult](t, cli, proto.MethodBufferRead, proto.BufferReadParams{})
+	// 1. Disk edit while ACP agent runs opens a diff with [Auto session] and `a auto`.
+	if err := os.WriteFile(read.Buffer.Path, []byte("package main\n// one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "[Auto session]")
+
+	// Pressing 'a' accepts the diff and disables diff review for this session
+	// WITHOUT escalating ACP tool permissions to auto.
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "a"})
+	waitForFrame(t, frames, "auto-accepting diffs for this session")
+	if !s.agentAuto(info.ID) {
+		t.Fatal("ACP agent diff auto was not enabled after pressing 'a'")
+	}
+	if got := s.externalReviewAgent(); got != "" {
+		t.Fatalf("externalReviewAgent with diffAuto = %q, want empty", got)
+	}
+	if got := a.permissionMode(); got != config.ACPAsk {
+		t.Fatalf("ACP permissionMode escalated to %q, want %q", got, config.ACPAsk)
+	}
+
+	// Incoming ACP tool permission request must STILL ask for approval.
+	req := acp.PermissionRequest{}
+	req.ToolCall.Kind = "execute"
+	req.ToolCall.Title = "rm -rf /tmp/demo"
+	req.Options = []acp.PermissionOption{
+		{OptionID: "once", Kind: "allow_once"},
+		{OptionID: "no", Kind: "reject_once"},
+	}
+	outcome := make(chan acp.PermissionOutcome, 1)
+	go func() { outcome <- a.permission(req) }()
+	waitForApprovals(t, s, 1)
+	notify(t, cli, proto.MethodInputKey, proto.InputKey{Key: "y"})
+	select {
+	case out := <-outcome:
+		if out.OptionID != "once" {
+			t.Fatalf("permission outcome = %+v, want once", out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ACP permission request was not answered")
+	}
+
+	// Subsequent disk edit reloads silently without opening a diff review.
+	if err := os.WriteFile(read.Buffer.Path, []byte("package main\n// two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		updated := callT[proto.BufferReadResult](t, cli, proto.MethodBufferRead, proto.BufferReadParams{})
+		if updated.Text == "package main\n// two\n" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("second edit did not reload: %q", updated.Text)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.run(func(c *core.Core) {
+		if _, active := c.ActiveReview(); active {
+			t.Fatal("second edit opened a diff review while diffAuto was active")
+		}
+	})
+
+	// 2. Switching permissions back to ask restores diff review; clicking
+	// [Auto session] re-enables diffAuto without changing permissionMode.
+	callT[bool](t, cli, proto.MethodAgentPermissions, proto.AgentPermissionsParams{
+		ID: info.ID, Permissions: config.ACPAsk,
+	})
+	if s.agentAuto(info.ID) {
+		t.Fatal("agentAuto stayed true after :agent permissions ask")
+	}
+	if got := s.externalReviewAgent(); got != info.ID {
+		t.Fatalf("externalReviewAgent after ask = %q, want %q", got, info.ID)
+	}
+	if err := os.WriteFile(read.Buffer.Path, []byte("package main\n// three\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForFrame(t, frames, "[Auto session]")
+
+	callT[bool](t, cli, proto.MethodAgentClose, proto.AgentParams{ID: info.ID})
+}
+
 func TestACPPermissionAutoKeyFromApprovalWindow(t *testing.T) {
 	t.Setenv("GO_WANT_SERVER_ACP", "1")
 	opt, s, _, cleanup := newTestSession(t, "package main\n")
